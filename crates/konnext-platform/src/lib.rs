@@ -1,9 +1,12 @@
+pub mod audio_media;
+pub mod camera_gamepad;
 pub mod clipboard;
 pub mod display_kvm;
 pub mod error;
 pub mod keystore;
 pub mod logging;
 pub mod os_open;
+pub mod pty_terminal;
 pub mod single_instance;
 pub mod theme;
 pub mod tray_notify;

@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod av_pty;
 pub mod clipboard;
 pub mod drop_room;
 pub mod engine;

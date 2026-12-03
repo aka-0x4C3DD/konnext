@@ -146,6 +146,7 @@ async fn dropping_the_session_kills_and_reaps_the_child() {
     let program = PtyProgram::Exec(vec!["sleep".into(), "1000".into()]);
     let (session, mut rx) = PtySession::spawn(&program, 80, 24).unwrap();
     let pid = session.process_id().expect("child pid");
+    assert!(pid > 0);
     #[cfg(target_os = "linux")]
     assert!(std::path::Path::new(&format!("/proc/{pid}")).exists());
     drop(session);

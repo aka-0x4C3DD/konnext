@@ -83,6 +83,7 @@ pub(crate) fn valid_path(p: &str) -> bool {
         && !p.starts_with('/')
         && !p.contains('\\')
         && !p.contains('\0')
+        && !p.contains(':')
         && p.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
 }
 
@@ -149,5 +150,20 @@ impl MountOffer {
             port_ok && valid_name(&e.share_name),
             "mount endpoint port or share name invalid",
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_path;
+
+    #[test]
+    fn valid_path_rejects_drive_prefixes_and_ntfs_streams() {
+        assert!(valid_path("docs/report.txt"));
+        assert!(!valid_path("C:foo"));
+        assert!(!valid_path("report.txt:secret"));
+        assert!(!valid_path("a/b:c/d"));
+        assert!(!valid_path("../x"));
+        assert!(!valid_path("/abs"));
     }
 }

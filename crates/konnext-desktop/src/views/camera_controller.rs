@@ -686,9 +686,8 @@ mod tests {
         assert!(!pad.sharing);
     }
 
-    #[test]
-    fn view_renders_every_state_across_all_eight_native_palettes_with_wcag_aa() {
-        let states = [
+    fn sample_states() -> [CameraControllerViewState; 6] {
+        [
             CameraControllerViewState {
                 status: PageLoadState::Loading,
                 ..Default::default()
@@ -716,71 +715,83 @@ mod tests {
                 },
                 ..Default::default()
             },
-            CameraControllerViewState {
-                status: PageLoadState::Ready,
-                camera_peer: PeerCapabilityState::DisabledByPeer {
-                    peer_name: "Laptop".into(),
-                },
-                controller_peer: PeerCapabilityState::Allowed {
-                    peer_name: "Laptop".into(),
-                },
-                cameras: vec![CameraCardItem {
-                    device_id: "/dev/video0".into(),
-                    name: "Integrated Camera".into(),
-                    max_width: 1280,
-                    max_height: 720,
-                    max_fps: 30,
-                    sharing: false,
-                }],
-                virtual_camera: VirtualCameraState::Ready {
-                    device_path: "/dev/video2".into(),
-                    card_name: "Konnext Camera".into(),
-                    format_label: "YUYV".into(),
-                },
-                gamepads: vec![
-                    GamepadCardItem {
-                        controller_id: 0,
-                        name: "Xbox Wireless Controller".into(),
-                        connected: true,
-                        sharing: true,
-                    },
-                    GamepadCardItem {
-                        controller_id: 1,
-                        name: "8BitDo Pro 2".into(),
-                        connected: false,
-                        sharing: false,
-                    },
-                ],
-                injector: GamepadInjectorState::Ready,
-            },
-            CameraControllerViewState {
-                status: PageLoadState::Ready,
-                camera_peer: PeerCapabilityState::Allowed {
-                    peer_name: "Workstation".into(),
-                },
-                controller_peer: PeerCapabilityState::DisabledByPeer {
-                    peer_name: "Workstation".into(),
-                },
-                cameras: vec![CameraCardItem {
-                    device_id: "/dev/video0".into(),
-                    name: "Brio 4K".into(),
-                    max_width: 3840,
-                    max_height: 2160,
-                    max_fps: 30,
-                    sharing: true,
-                }],
-                virtual_camera: VirtualCameraState::Active {
-                    device_path: "/dev/video2".into(),
-                    card_name: "Konnext Camera".into(),
-                    width: 1280,
-                    height: 720,
-                    format_label: "YUYV".into(),
-                },
-                gamepads: vec![],
-                injector: GamepadInjectorState::Ready,
-            },
-        ];
+            populated_disabled_camera_state(),
+            populated_active_camera_state(),
+        ]
+    }
 
+    fn populated_disabled_camera_state() -> CameraControllerViewState {
+        CameraControllerViewState {
+            status: PageLoadState::Ready,
+            camera_peer: PeerCapabilityState::DisabledByPeer {
+                peer_name: "Laptop".into(),
+            },
+            controller_peer: PeerCapabilityState::Allowed {
+                peer_name: "Laptop".into(),
+            },
+            cameras: vec![CameraCardItem {
+                device_id: "/dev/video0".into(),
+                name: "Integrated Camera".into(),
+                max_width: 1280,
+                max_height: 720,
+                max_fps: 30,
+                sharing: false,
+            }],
+            virtual_camera: VirtualCameraState::Ready {
+                device_path: "/dev/video2".into(),
+                card_name: "Konnext Camera".into(),
+                format_label: "YUYV".into(),
+            },
+            gamepads: vec![
+                GamepadCardItem {
+                    controller_id: 0,
+                    name: "Xbox Wireless Controller".into(),
+                    connected: true,
+                    sharing: true,
+                },
+                GamepadCardItem {
+                    controller_id: 1,
+                    name: "8BitDo Pro 2".into(),
+                    connected: false,
+                    sharing: false,
+                },
+            ],
+            injector: GamepadInjectorState::Ready,
+        }
+    }
+
+    fn populated_active_camera_state() -> CameraControllerViewState {
+        CameraControllerViewState {
+            status: PageLoadState::Ready,
+            camera_peer: PeerCapabilityState::Allowed {
+                peer_name: "Workstation".into(),
+            },
+            controller_peer: PeerCapabilityState::DisabledByPeer {
+                peer_name: "Workstation".into(),
+            },
+            cameras: vec![CameraCardItem {
+                device_id: "/dev/video0".into(),
+                name: "Brio 4K".into(),
+                max_width: 3840,
+                max_height: 2160,
+                max_fps: 30,
+                sharing: true,
+            }],
+            virtual_camera: VirtualCameraState::Active {
+                device_path: "/dev/video2".into(),
+                card_name: "Konnext Camera".into(),
+                width: 1280,
+                height: 720,
+                format_label: "YUYV".into(),
+            },
+            gamepads: vec![],
+            injector: GamepadInjectorState::Ready,
+        }
+    }
+
+    #[test]
+    fn view_renders_every_state_across_all_eight_native_palettes_with_wcag_aa() {
+        let states = sample_states();
         for tokens in all_profiles() {
             assert!(wcag_contrast(tokens.text_primary, tokens.card_bg) >= 4.5);
             assert!(wcag_contrast(tokens.text_muted, tokens.card_bg) >= 4.5);

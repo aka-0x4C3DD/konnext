@@ -1,5 +1,9 @@
-//! Real PTY tests (Tier 1): every test drives the user's real login shell or a real child
-//! process through a real OS pseudo-terminal.
+//! Real PTY, Audio/MPRIS, and Camera/Gamepad platform tests (Tiers 1, 2, 3, and 4).
+
+#[path = "pty_av_cam_tdd/audio_media.rs"]
+mod audio_media;
+#[path = "pty_av_cam_tdd/camera_gamepad.rs"]
+mod camera_gamepad;
 
 use std::time::{Duration, Instant};
 

@@ -2921,6 +2921,7 @@ dependencies = [
  "ksni",
  "libc",
  "notify-rust",
+ "objc2-core-audio",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "portable-pty",

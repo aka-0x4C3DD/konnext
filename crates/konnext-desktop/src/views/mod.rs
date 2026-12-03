@@ -1,5 +1,7 @@
 pub mod about;
 pub mod activity;
+pub mod audio;
+pub mod camera_controller;
 pub mod clipboard;
 pub mod connection;
 pub mod drop;

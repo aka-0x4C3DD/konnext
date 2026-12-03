@@ -26,6 +26,7 @@ dark-light = "3.0"
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.7", features = ["wayland-data-control"] }
 ashpd = { version = "0.14", default-features = false, features = ["async-io", "settings", "input_capture", "remote_desktop", "screencast", "background", "notification"] }
+pipewire = "0.10"
 zbus = "6.6"
 ksni = { version = "0.3", default-features = false, features = ["async-io"] }
 reis = { version = "0.7", features = ["tokio"] }

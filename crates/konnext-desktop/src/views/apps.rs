@@ -297,8 +297,8 @@ fn view_window_row(
         .monitors
         .get(usize::try_from(win.monitor_id).unwrap_or(usize::MAX))
         .map_or_else(
-            || format!("Monitor #{}", win.monitor_id + 1),
-            |m| format!("Monitor {} · {}", win.monitor_id + 1, m.name),
+            || format!("M{}", win.monitor_id + 1),
+            |m| format!("M{} · {}", win.monitor_id + 1, truncate_chars(&m.name, 16)),
         );
 
     let mut badges_row = row![
@@ -310,7 +310,7 @@ fn view_window_row(
             tokens.text_muted
         ),
     ]
-    .spacing(8)
+    .spacing(6)
     .align_y(Alignment::Center);
 
     if state.selected == Some(wid) {
@@ -319,6 +319,7 @@ fn view_window_row(
     if state.streaming_window == Some(wid) {
         badges_row = badges_row.push(badge(tokens, "Streaming", tokens.success));
     }
+    let badges_line: Element<'static, AppsMsg> = badges_row.wrap().into();
 
     let selected_choice = choices
         .iter()
@@ -345,7 +346,7 @@ fn view_window_row(
 
     row![
         column![
-            badges_row,
+            badges_line,
             text(win_title).size(12).color(tokens.text_muted)
         ]
         .spacing(3)

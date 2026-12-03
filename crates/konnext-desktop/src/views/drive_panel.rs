@@ -137,7 +137,7 @@ pub enum DriveMsg {
 }
 
 #[must_use]
-pub fn view(tokens: ThemeTokens, model: &DriveViewModel) -> Element<'_, DriveMsg> {
+pub fn view_inline(tokens: ThemeTokens, model: &DriveViewModel) -> Element<'_, DriveMsg> {
     let mut body = column![header(tokens), policy_note(tokens)].spacing(14);
     if let Some(err) = &model.error {
         body = body.push(error_card(tokens, err));
@@ -148,7 +148,12 @@ pub fn view(tokens: ThemeTokens, model: &DriveViewModel) -> Element<'_, DriveMsg
     if !model.folders.is_empty() {
         body = body.push(conflicts_section(tokens, model));
     }
-    scrollable(body).height(Fill).into()
+    body.into()
+}
+
+#[must_use]
+pub fn view(tokens: ThemeTokens, model: &DriveViewModel) -> Element<'_, DriveMsg> {
+    scrollable(view_inline(tokens, model)).height(Fill).into()
 }
 
 fn header<'a>(tokens: ThemeTokens) -> Element<'a, DriveMsg> {

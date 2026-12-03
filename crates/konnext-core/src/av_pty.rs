@@ -134,6 +134,17 @@ impl TerminalHost {
         self.inner.lock().keys().filter(|(p, _)| p == peer).count()
     }
 
+    #[must_use]
+    pub fn total_session_count(&self) -> usize {
+        self.inner.lock().len()
+    }
+
+    pub fn close_all(&self) {
+        for (_, s) in self.inner.lock().drain() {
+            s.close();
+        }
+    }
+
     /// Close every session of `peer` (disconnect or capability revocation).
     pub fn close_peer(&self, peer: &CertFingerprint) {
         self.inner.lock().retain(|(p, _), s| {
@@ -325,7 +336,7 @@ pub enum SessionState {
 }
 
 /// One terminal tab owned by this device.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ClientSession {
     pub peer: CertFingerprint,
     pub state: SessionState,
@@ -334,7 +345,7 @@ pub struct ClientSession {
 }
 
 /// Viewer side: tracks sessions this device opened and renders their output.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct TerminalClient {
     sessions: HashMap<Uuid, ClientSession>,
     order: Vec<Uuid>,

@@ -5,6 +5,7 @@ pub mod drive;
 pub mod drive_sync;
 pub mod drop_room;
 pub mod engine;
+mod engine_phase2;
 pub mod error;
 pub mod kvm;
 pub mod modmap;

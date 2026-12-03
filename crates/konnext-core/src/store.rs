@@ -35,6 +35,17 @@ pub enum ColorModePreference {
     Dark,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct AllowIncomingTerminal(pub bool);
+
+impl AllowIncomingTerminal {
+    #[must_use]
+    pub const fn is_enabled(self) -> bool {
+        self.0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
     pub device_name: String,
@@ -48,6 +59,8 @@ pub struct AppConfig {
     pub auto_accept_cap_bytes: u64,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub allow_incoming_terminal: AllowIncomingTerminal,
     #[serde(default)]
     pub disabled_modules: BTreeSet<ToggleableModule>,
     #[serde(default)]
@@ -83,6 +96,7 @@ impl AppConfig {
             receive_dir,
             auto_accept_cap_bytes: DEFAULT_AUTO_ACCEPT_CAP_BYTES,
             auto_check_updates: true,
+            allow_incoming_terminal: AllowIncomingTerminal(false),
             disabled_modules: BTreeSet::new(),
             mouse: MouseConfig::default(),
             keyboard: KeyboardConfig::default(),

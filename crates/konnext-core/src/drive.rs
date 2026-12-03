@@ -678,6 +678,15 @@ struct DriveState {
     conflicts: Vec<DriveConflictNotice>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriveFolderSummary {
+    pub folder_id: Uuid,
+    pub name: String,
+    pub path: PathBuf,
+    pub read_only: bool,
+    pub file_count: usize,
+}
+
 /// Up to [`MAX_SHARED_FOLDERS`] shared folders plus the conflicts seen so far,
 /// persisted as one JSON file.
 pub struct DriveManager {
@@ -855,6 +864,48 @@ impl DriveManager {
             self.conflicts.remove(0);
         }
         self.conflicts.push(notice);
+    }
+
+    #[must_use]
+    pub fn summaries(&self) -> Vec<DriveFolderSummary> {
+        self.folders
+            .iter()
+            .map(|f| DriveFolderSummary {
+                folder_id: f.meta.folder_id,
+                name: f.meta.name.clone(),
+                path: f.path.clone(),
+                read_only: f.meta.read_only,
+                file_count: f.entries.values().filter(|e| !e.record.deleted).count(),
+            })
+            .collect()
+    }
+
+    pub fn set_read_only(
+        &mut self,
+        folder_id: Uuid,
+        read_only: bool,
+    ) -> Result<DriveFolderMeta, DriveError> {
+        let folder = self.folder_mut(folder_id)?;
+        folder.root = SharedRoot::open(&folder.path, read_only)?;
+        folder.meta.read_only = read_only;
+        let updated = folder.meta.clone();
+        self.save()?;
+        Ok(updated)
+    }
+
+    pub fn dismiss_conflict(
+        &mut self,
+        folder_id: Uuid,
+        conflict_copy_path: &str,
+    ) -> Result<bool, DriveError> {
+        let before = self.conflicts.len();
+        self.conflicts
+            .retain(|c| !(c.folder_id == folder_id && c.conflict_copy_path == conflict_copy_path));
+        let changed = self.conflicts.len() != before;
+        if changed {
+            self.save()?;
+        }
+        Ok(changed)
     }
 
     #[must_use]

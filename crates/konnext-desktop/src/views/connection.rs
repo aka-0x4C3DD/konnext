@@ -1,4 +1,6 @@
-use iced::widget::{checkbox, column, container, qr_code, row, scrollable, text, text_input};
+use iced::widget::{
+    checkbox, column, container, qr_code, row, scrollable, text, text_input, toggler,
+};
 use iced::{Alignment, Element, Fill};
 use konnext_proto::Capability;
 
@@ -18,11 +20,46 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
     let host_card = view_host_card(app, tokens);
     let join_card = view_join_card(app, tokens);
     let peers_card = view_paired_peers(app, tokens);
+    let term_card = view_terminal_policy_card(app, tokens);
     let doctor_card = view_troubleshooter(app, tokens);
 
-    scrollable(column![header, host_card, join_card, peers_card, doctor_card].spacing(14))
-        .height(Fill)
-        .into()
+    scrollable(
+        column![
+            header,
+            host_card,
+            join_card,
+            peers_card,
+            term_card,
+            doctor_card
+        ]
+        .spacing(14),
+    )
+    .height(Fill)
+    .into()
+}
+
+fn view_terminal_policy_card(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    let allowed = app.config.allow_incoming_terminal.is_enabled();
+    let status_pill = if allowed {
+        badge(tokens, "Incoming Allowed", tokens.warning)
+    } else {
+        badge(tokens, "Off by Default", tokens.success)
+    };
+    section_card(
+        tokens,
+        Some("Remote Terminal Host Policy"),
+        vec![settings_row(
+            tokens,
+            "Allow incoming remote terminal sessions",
+            "Require both per-peer Terminal permission and this host switch before spawning a login shell.",
+            row![
+                status_pill,
+                toggler(allowed).on_toggle(Message::ToggleAllowIncomingTerminal),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )],
+    )
 }
 
 fn view_host_card(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
@@ -84,34 +121,55 @@ fn view_join_card(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message>
         })
         .collect();
 
-    let caps_row = row![
-        cap_box(
-            "KVM",
-            Capability::Kvm,
-            app.join_caps.contains(Capability::Kvm)
-        ),
-        cap_box(
-            "Clipboard",
-            Capability::Clipboard,
-            app.join_caps.contains(Capability::Clipboard)
-        ),
-        cap_box(
-            "Files",
-            Capability::Files,
-            app.join_caps.contains(Capability::Files)
-        ),
-        cap_box(
-            "Screen",
-            Capability::Screen,
-            app.join_caps.contains(Capability::Screen)
-        ),
-        cap_box(
-            "Power",
-            Capability::Power,
-            app.join_caps.contains(Capability::Power)
-        ),
+    let caps_row = column![
+        row![
+            cap_box(
+                "KVM",
+                Capability::Kvm,
+                app.join_caps.contains(Capability::Kvm)
+            ),
+            cap_box(
+                "Clipboard",
+                Capability::Clipboard,
+                app.join_caps.contains(Capability::Clipboard)
+            ),
+            cap_box(
+                "Files",
+                Capability::Files,
+                app.join_caps.contains(Capability::Files)
+            ),
+            cap_box(
+                "Screen",
+                Capability::Screen,
+                app.join_caps.contains(Capability::Screen)
+            ),
+        ]
+        .spacing(12),
+        row![
+            cap_box(
+                "Audio",
+                Capability::Audio,
+                app.join_caps.contains(Capability::Audio)
+            ),
+            cap_box(
+                "Camera",
+                Capability::Camera,
+                app.join_caps.contains(Capability::Camera)
+            ),
+            cap_box(
+                "Terminal",
+                Capability::Terminal,
+                app.join_caps.contains(Capability::Terminal)
+            ),
+            cap_box(
+                "Power",
+                Capability::Power,
+                app.join_caps.contains(Capability::Power)
+            ),
+        ]
+        .spacing(12),
     ]
-    .spacing(12);
+    .spacing(6);
 
     let err_line: Element<'_, Message> = match &app.join_error {
         Some(err) => text(err.as_str()).size(12).color(tokens.danger).into(),
@@ -202,6 +260,23 @@ fn view_paired_peers(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Messa
                         checkbox(peer.granted_caps.contains(Capability::Files))
                             .label("Files")
                             .on_toggle(move |v| Message::TogglePeerCap(fp, Capability::Files, v)),
+                        checkbox(peer.granted_caps.contains(Capability::Screen))
+                            .label("Screen")
+                            .on_toggle(move |v| Message::TogglePeerCap(fp, Capability::Screen, v)),
+                    ]
+                    .spacing(12),
+                    row![
+                        checkbox(peer.granted_caps.contains(Capability::Audio))
+                            .label("Audio")
+                            .on_toggle(move |v| Message::TogglePeerCap(fp, Capability::Audio, v)),
+                        checkbox(peer.granted_caps.contains(Capability::Camera))
+                            .label("Camera")
+                            .on_toggle(move |v| Message::TogglePeerCap(fp, Capability::Camera, v)),
+                        checkbox(peer.granted_caps.contains(Capability::Terminal))
+                            .label("Terminal")
+                            .on_toggle(move |v| {
+                                Message::TogglePeerCap(fp, Capability::Terminal, v)
+                            }),
                         checkbox(peer.auto_accept_files)
                             .label("Auto-accept files (<= 2 GiB)")
                             .on_toggle(move |v| Message::TogglePeerAutoAccept(fp, v)),

@@ -18,9 +18,11 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
     let offer_card = view_pending_offers(app, tokens);
     let shelf_card = view_shelf(app, tokens);
     let transfer_card = view_transfers(app, tokens);
-    let drive_note = section_card(
+    let sync_action = (!app.phase2.drive.folders.is_empty() && app.active_peer().is_some())
+        .then_some(Message::DriveSyncNow);
+    let receive_card = section_card(
         tokens,
-        Some("Receive & Drive"),
+        Some("Receive & Sync"),
         vec![
             settings_row(
                 tokens,
@@ -34,16 +36,28 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
             ),
             settings_row(
                 tokens,
-                "Konnext Drive & Shared Folders",
-                "Continuous multi-folder version-vector sync with OS Trash safety.",
-                badge(tokens, "Phase 2 Roadmap", tokens.accent),
+                "Two-way Peer Sync",
+                "Exchange version-vector manifests and BLAKE3 deltas with the active connected peer.",
+                primary_btn(tokens, "Sync Shared Folders", sync_action),
             ),
         ],
     );
+    let drive_section =
+        crate::views::drive_panel::view_inline(tokens, &app.phase2.drive).map(Message::Drive);
 
-    scrollable(column![header, offer_card, shelf_card, transfer_card, drive_note].spacing(14))
-        .height(Fill)
-        .into()
+    scrollable(
+        column![
+            header,
+            offer_card,
+            shelf_card,
+            transfer_card,
+            receive_card,
+            drive_section
+        ]
+        .spacing(14),
+    )
+    .height(Fill)
+    .into()
 }
 
 fn view_pending_offers(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {

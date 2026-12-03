@@ -11,18 +11,29 @@ use konnext_net::files::{ReceiveSandbox, receive_file_from_connection, send_file
 use konnext_net::quic::{KonnextEndpoint, LocalDeviceMeta, QuicPeerSession};
 use konnext_platform::display_kvm::{MonitorInfo, enumerate_monitors};
 use konnext_platform::keystore::IdentityKeystore;
+use konnext_proto::drive::{DriveConflictNotice, MountEndpointInfo, MountProtocol};
 use konnext_proto::identity::{CertFingerprint, DeviceIdentity};
+use konnext_proto::media::{
+    CameraDeviceInfo, CameraFrameMeta, CameraStreamControl, MixerAppEntry, MixerUpdateCommand,
+    MprisControlCommand, MprisNowPlaying,
+};
 use konnext_proto::message::{
     Envelope, FileEntryMeta, KvmDatagram, KvmReliableEvent, PeerOs, ScreenEdge,
 };
 use konnext_proto::pairing::{PairQrPayload, generate_sas_code};
+use konnext_proto::screen::{
+    AnnotationAction, AppWindowInfo, MoveWindowCommand, ScreenStreamStart, VirtualDisplayConfig,
+};
 use konnext_proto::transport::PeerTransport as _;
 use konnext_proto::{Capability, CapabilitySet, PROTOCOL_VERSION};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use crate::av_pty::TerminalClient;
 use crate::clipboard::{ClipboardEntry, ClipboardTracker};
+use crate::drive::{DriveFolderSummary, DriveManager};
 use crate::drop_room::{DropItem, DropRoom};
+use crate::engine_phase2::{DriveOp, EnginePhase2, LocalDisplayOp};
 use crate::error::CoreError;
 use crate::kvm::{
     DatagramSequenceFilter, LayoutMap, ModifierGuard, MonitorRect, PeerDockPlacement,
@@ -32,10 +43,11 @@ use crate::notifications::{
     MirroredNotification, NotifDelivery, current_minute_of_day, evaluate_notification,
 };
 use crate::otp::extract_otp;
+use crate::screen_apps::ReceivedFrame;
 use crate::shelf::{
     OfferDisposition, PendingFileOffer, TransferRecord, TransferStatus, evaluate_incoming_offer,
 };
-use crate::store::{AppConfig, CoreStore, PairedPeer};
+use crate::store::{AllowIncomingTerminal, AppConfig, CoreStore, PairedPeer};
 
 #[derive(Debug, Clone)]
 pub struct DiscoveredPeer {
@@ -53,9 +65,12 @@ pub struct EngineSnapshot {
     pub quic_addr: SocketAddr,
     pub config_dir: PathBuf,
     pub config: AppConfig,
+    pub allow_incoming_terminal: bool,
     pub peers: Vec<PairedPeer>,
     pub local_monitors: Vec<MonitorInfo>,
     pub drop_items: Vec<DropItem>,
+    pub drive_folders: Vec<DriveFolderSummary>,
+    pub drive_conflicts: Vec<DriveConflictNotice>,
 }
 
 #[derive(Debug, Clone)]
@@ -127,6 +142,99 @@ pub enum EngineCommand {
     DeleteDropItem {
         id: Uuid,
     },
+    SetAllowIncomingTerminal(bool),
+    TerminateHostedTerminals,
+    TerminalOpen {
+        peer_fp: CertFingerprint,
+        cols: u16,
+        rows: u16,
+    },
+    TerminalInput {
+        session_id: Uuid,
+        bytes: Vec<u8>,
+    },
+    TerminalResize {
+        session_id: Uuid,
+        cols: u16,
+        rows: u16,
+    },
+    TerminalClose {
+        session_id: Uuid,
+    },
+    DriveAddFolder {
+        path: PathBuf,
+        name: String,
+        read_only: bool,
+    },
+    DriveRemoveFolder {
+        folder_id: Uuid,
+    },
+    DriveSetReadOnly {
+        folder_id: Uuid,
+        read_only: bool,
+    },
+    DriveDismissConflict {
+        folder_id: Uuid,
+        conflict_copy_path: String,
+    },
+    DriveRescan,
+    DriveSyncPeer {
+        peer_fp: CertFingerprint,
+    },
+    MountStartHost {
+        folder_id: Uuid,
+        protocol: MountProtocol,
+        read_only: bool,
+    },
+    MountStopHost,
+    MountExpectOffer {
+        peer_fp: CertFingerprint,
+    },
+    ScreenStartMirror {
+        peer_fp: CertFingerprint,
+        start: ScreenStreamStart,
+    },
+    ScreenStopMirror {
+        peer_fp: CertFingerprint,
+        stream_id: Uuid,
+    },
+    ScreenAnnotate {
+        peer_fp: CertFingerprint,
+        stream_id: Uuid,
+        action: AnnotationAction,
+    },
+    ShareApplyVirtualDisplay(VirtualDisplayConfig),
+    ShareRemoveVirtualDisplay(u8),
+    ShareSetExtended(bool),
+    AppsRequestWindows {
+        peer_fp: CertFingerprint,
+    },
+    AppsMoveWindow {
+        peer_fp: CertFingerprint,
+        cmd: MoveWindowCommand,
+    },
+    AudioSetStream {
+        peer_fp: CertFingerprint,
+        is_output: bool,
+        enabled: bool,
+        device_id: Option<String>,
+    },
+    AudioRemoteMixer {
+        peer_fp: CertFingerprint,
+        cmd: MixerUpdateCommand,
+    },
+    AudioRemoteMpris {
+        peer_fp: CertFingerprint,
+        cmd: MprisControlCommand,
+    },
+    CameraRequestRemote {
+        peer_fp: CertFingerprint,
+        control: CameraStreamControl,
+    },
+    GamepadSendDatagram {
+        peer_fp: CertFingerprint,
+        dgram: KvmDatagram,
+    },
     BroadcastDiscovery,
     Shutdown,
 }
@@ -160,6 +268,37 @@ pub enum EngineEvent {
         peer_fp: CertFingerprint,
         dx: i32,
         dy: i32,
+    },
+    DriveStateUpdated {
+        folders: Vec<DriveFolderSummary>,
+        conflicts: Vec<DriveConflictNotice>,
+    },
+    MountHostChanged {
+        port: Option<u16>,
+        token: Option<String>,
+        error: Option<String>,
+    },
+    MountOfferReceived {
+        peer_fp: CertFingerprint,
+        endpoint: MountEndpointInfo,
+    },
+    ScreenFrameReceived(ReceivedFrame),
+    ScreenAnnotationReceived(AnnotationAction),
+    AppWindowsReceived {
+        peer_fp: CertFingerprint,
+        windows: Vec<AppWindowInfo>,
+    },
+    AudioMixerReceived(Vec<MixerAppEntry>),
+    NowPlayingReceived(MprisNowPlaying),
+    CameraDevicesReceived(Vec<CameraDeviceInfo>),
+    CameraFrameReceived {
+        meta: CameraFrameMeta,
+        payload: Vec<u8>,
+    },
+    TerminalUpdated {
+        allow_incoming: bool,
+        hosted_count: usize,
+        client: TerminalClient,
     },
     Notice(String),
     Error(String),
@@ -221,6 +360,7 @@ struct EngineRuntime {
     mod_mapper: StatefulModifierMapper,
     pending_outgoing: HashMap<Uuid, PendingOutgoing>,
     pending_incoming: HashMap<Uuid, PendingFileOffer>,
+    phase2: EnginePhase2,
     ev_tx: mpsc::UnboundedSender<EngineEvent>,
     int_tx: mpsc::UnboundedSender<InternalEvent>,
 }
@@ -242,19 +382,29 @@ impl KonnextEngine {
         let (store, identity, pinned_peers, endpoint, discovery, mdns) =
             init_network(&config_dir, quic_port_override).await?;
         let drop_room = DropRoom::load_or_init(&config_dir)?;
+        let device_id = identity.device_id();
+        let drive_mgr =
+            DriveManager::load_or_init(&config_dir, &device_id, &store.config.device_name)
+                .map_err(|e| CoreError::Io(std::io::Error::other(e.to_string())))?;
+        let allow_term = store.config.allow_incoming_terminal.is_enabled();
+        let phase2 = EnginePhase2::new(drive_mgr, allow_term);
+        let (drive_folders, drive_conflicts) = phase2.drive_snapshot();
         let quic_addr = endpoint.local_addr()?;
         let local_monitors = enumerate_monitors();
         let primary_rect = primary_monitor_rect(&local_monitors);
 
         let snapshot = EngineSnapshot {
             identity_fp: identity.fingerprint(),
-            device_id: identity.device_id(),
+            device_id,
             quic_addr,
             config_dir,
             config: store.config.clone(),
+            allow_incoming_terminal: phase2.terminal_host.allow_incoming(),
             peers: store.peers(),
             local_monitors,
             drop_items: drop_room.items().to_vec(),
+            drive_folders,
+            drive_conflicts,
         };
 
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -277,6 +427,7 @@ impl KonnextEngine {
             mod_mapper: StatefulModifierMapper::default(),
             pending_outgoing: HashMap::new(),
             pending_incoming: HashMap::new(),
+            phase2,
             ev_tx,
             int_tx,
         };
@@ -479,6 +630,7 @@ impl EngineRuntime {
             }
             EngineCommand::DisconnectPeer { peer_fp } => {
                 self.sessions.remove(&peer_fp);
+                self.phase2.on_peer_disconnected(peer_fp).await;
                 let _ = self.ev_tx.send(EngineEvent::SessionDisconnected(peer_fp));
             }
             EngineCommand::UpdatePeerCaps { peer_fp, caps } => {
@@ -496,7 +648,7 @@ impl EngineRuntime {
                         .send(EngineEvent::PeersUpdated(self.store.peers()));
                 }
             }
-            EngineCommand::ForgetPeer { peer_fp } => self.forget_peer(peer_fp),
+            EngineCommand::ForgetPeer { peer_fp } => self.forget_peer(peer_fp).await,
             EngineCommand::SendClipboardText { text } => self.send_clipboard_text(&text).await,
             EngineCommand::SendFiles {
                 peer_fp,
@@ -532,8 +684,11 @@ impl EngineRuntime {
                 }
             }
             EngineCommand::SaveConfig(new_cfg) => {
+                let allow_term = new_cfg.allow_incoming_terminal.is_enabled();
                 self.store.config = new_cfg;
                 let _ = self.store.save();
+                self.phase2.terminal_host.set_allow_incoming(allow_term);
+                self.phase2.emit_terminal_state(&self.ev_tx);
             }
             EngineCommand::SendNotification {
                 app_name,
@@ -545,11 +700,218 @@ impl EngineRuntime {
             }
             EngineCommand::DeleteDropItem { id } => self.delete_drop_item(id).await,
             EngineCommand::BroadcastDiscovery => self.broadcast_discovery().await,
+            other => self.handle_phase2_command(other).await,
         }
     }
 
-    fn forget_peer(&mut self, peer_fp: CertFingerprint) {
+    async fn handle_phase2_command(&mut self, cmd: EngineCommand) {
+        match cmd {
+            EngineCommand::SetAllowIncomingTerminal(on) => {
+                self.store.config.allow_incoming_terminal = AllowIncomingTerminal(on);
+                let _ = self.store.save();
+                self.phase2.terminal_host.set_allow_incoming(on);
+                self.phase2.emit_terminal_state(&self.ev_tx);
+            }
+            EngineCommand::TerminateHostedTerminals => {
+                self.phase2.terminal_host.close_all();
+                self.phase2.emit_terminal_state(&self.ev_tx);
+            }
+            EngineCommand::TerminalOpen {
+                peer_fp,
+                cols,
+                rows,
+            } => {
+                let sess = self.sessions.get(&peer_fp).cloned();
+                self.phase2
+                    .terminal_open(peer_fp, cols, rows, sess.as_ref(), &self.ev_tx)
+                    .await;
+            }
+            EngineCommand::TerminalInput { session_id, bytes } => {
+                self.phase2
+                    .terminal_input(session_id, &bytes, &self.sessions, &self.ev_tx)
+                    .await;
+            }
+            EngineCommand::TerminalResize {
+                session_id,
+                cols,
+                rows,
+            } => {
+                self.phase2
+                    .terminal_resize(session_id, cols, rows, &self.sessions, &self.ev_tx)
+                    .await;
+            }
+            EngineCommand::TerminalClose { session_id } => {
+                self.phase2
+                    .terminal_close(session_id, &self.sessions, &self.ev_tx)
+                    .await;
+            }
+            other => self.handle_phase2_storage_media(other).await,
+        }
+    }
+
+    async fn handle_phase2_storage_media(&mut self, cmd: EngineCommand) {
+        match cmd {
+            EngineCommand::DriveAddFolder {
+                path,
+                name,
+                read_only,
+            } => {
+                self.phase2
+                    .drive_mutate(
+                        DriveOp::Add {
+                            path,
+                            name,
+                            read_only,
+                        },
+                        &self.ev_tx,
+                    )
+                    .await;
+            }
+            EngineCommand::DriveRemoveFolder { folder_id } => {
+                self.phase2
+                    .drive_mutate(DriveOp::Remove(folder_id), &self.ev_tx)
+                    .await;
+            }
+            EngineCommand::DriveSetReadOnly {
+                folder_id,
+                read_only,
+            } => {
+                self.phase2
+                    .drive_mutate(DriveOp::SetReadOnly(folder_id, read_only), &self.ev_tx)
+                    .await;
+            }
+            EngineCommand::DriveDismissConflict {
+                folder_id,
+                conflict_copy_path,
+            } => {
+                self.phase2
+                    .drive_mutate(
+                        DriveOp::DismissConflict(folder_id, conflict_copy_path),
+                        &self.ev_tx,
+                    )
+                    .await;
+            }
+            EngineCommand::DriveRescan => {
+                self.phase2.drive_mutate(DriveOp::Rescan, &self.ev_tx).await;
+            }
+            EngineCommand::DriveSyncPeer { peer_fp } => {
+                let sess = self.sessions.get(&peer_fp).cloned();
+                self.phase2
+                    .drive_announce_to_peer(sess.as_ref(), &self.ev_tx)
+                    .await;
+            }
+            EngineCommand::MountStartHost {
+                folder_id,
+                protocol,
+                read_only,
+            } => {
+                self.phase2
+                    .mount_start_host(folder_id, protocol, read_only, &self.sessions, &self.ev_tx)
+                    .await;
+            }
+            EngineCommand::MountStopHost => {
+                self.phase2
+                    .mount_stop_host(&self.sessions, &self.ev_tx)
+                    .await;
+            }
+            EngineCommand::MountExpectOffer { peer_fp } => {
+                let paired = self.store.pinned_fingerprint_set();
+                let _ = self.phase2.mount_registry.expect_offer_from(
+                    &paired,
+                    peer_fp,
+                    std::time::Instant::now(),
+                );
+            }
+            other => self.handle_phase2_av_screen(other).await,
+        }
+    }
+
+    async fn handle_phase2_av_screen(&mut self, cmd: EngineCommand) {
+        match cmd {
+            EngineCommand::ScreenStartMirror { peer_fp, start } => {
+                let sess = self.sessions.get(&peer_fp).cloned();
+                self.phase2
+                    .screen_start_mirror(peer_fp, start, sess.as_ref(), &self.ev_tx)
+                    .await;
+            }
+            EngineCommand::ScreenStopMirror { peer_fp, stream_id } => {
+                let sess = self.sessions.get(&peer_fp).cloned();
+                self.phase2
+                    .screen_stop_mirror(peer_fp, stream_id, sess.as_ref())
+                    .await;
+            }
+            EngineCommand::ScreenAnnotate {
+                peer_fp,
+                stream_id,
+                action,
+            } => {
+                EnginePhase2::screen_annotate(peer_fp, stream_id, action, &self.sessions).await;
+            }
+            EngineCommand::ShareApplyVirtualDisplay(cfg) => {
+                self.phase2
+                    .apply_local_virtual_display(LocalDisplayOp::Apply(cfg), &self.ev_tx)
+                    .await;
+            }
+            EngineCommand::ShareRemoveVirtualDisplay(id) => {
+                self.phase2
+                    .apply_local_virtual_display(LocalDisplayOp::Remove(id), &self.ev_tx)
+                    .await;
+            }
+            EngineCommand::ShareSetExtended(on) => {
+                self.phase2
+                    .apply_local_virtual_display(LocalDisplayOp::SetExtended(on), &self.ev_tx)
+                    .await;
+            }
+            EngineCommand::AppsRequestWindows { peer_fp } => {
+                let sess = self.sessions.get(&peer_fp).cloned();
+                self.phase2
+                    .apps_request(peer_fp, sess.as_ref(), &self.ev_tx)
+                    .await;
+            }
+            EngineCommand::AppsMoveWindow { peer_fp, cmd } => {
+                let sess = self.sessions.get(&peer_fp).cloned();
+                self.phase2
+                    .apps_move(peer_fp, cmd, sess.as_ref(), &self.ev_tx)
+                    .await;
+            }
+            EngineCommand::AudioSetStream {
+                peer_fp,
+                is_output,
+                enabled,
+                device_id,
+            } => {
+                let sess = self.sessions.get(&peer_fp).cloned();
+                self.phase2
+                    .audio_set_stream(is_output, enabled, device_id, sess.as_ref(), &self.ev_tx)
+                    .await;
+            }
+            EngineCommand::AudioRemoteMixer { peer_fp, cmd } => {
+                if let Some(sess) = self.sessions.get(&peer_fp) {
+                    let _ = sess.send_control(&Envelope::MixerUpdate(cmd)).await;
+                }
+            }
+            EngineCommand::AudioRemoteMpris { peer_fp, cmd } => {
+                if let Some(sess) = self.sessions.get(&peer_fp) {
+                    let _ = sess.send_control(&Envelope::MprisControl(cmd)).await;
+                }
+            }
+            EngineCommand::CameraRequestRemote { peer_fp, control } => {
+                if let Some(sess) = self.sessions.get(&peer_fp) {
+                    let _ = sess.send_control(&Envelope::CameraControl(control)).await;
+                }
+            }
+            EngineCommand::GamepadSendDatagram { peer_fp, dgram } => {
+                if let Some(sess) = self.sessions.get(&peer_fp) {
+                    let _ = sess.send_datagram(&dgram);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    async fn forget_peer(&mut self, peer_fp: CertFingerprint) {
         self.sessions.remove(&peer_fp);
+        self.phase2.on_peer_disconnected(peer_fp).await;
         self.store.remove_peer(&peer_fp);
         if let Ok(mut pins) = self.pinned_peers.write() {
             pins.remove(&peer_fp);
@@ -598,6 +960,10 @@ impl EngineRuntime {
             let _ = self
                 .ev_tx
                 .send(EngineEvent::PeersUpdated(self.store.peers()));
+        }
+        if !caps.contains(Capability::Terminal) {
+            self.phase2.terminal_host.close_peer(&peer_fp);
+            self.phase2.emit_terminal_state(&self.ev_tx);
         }
         if let Some(sess) = self.sessions.get(&peer_fp) {
             let _ = sess
@@ -747,6 +1113,7 @@ impl EngineRuntime {
             }
             InternalEvent::SessionClosed { peer_fp } => {
                 self.sessions.remove(&peer_fp);
+                self.phase2.on_peer_disconnected(peer_fp).await;
                 self.mod_mapper.clear();
                 if let Some(release) = self.modifier_guard.release_all_event() {
                     let _ = self.ev_tx.send(EngineEvent::KvmReceived {
@@ -757,17 +1124,19 @@ impl EngineRuntime {
                 let _ = self.ev_tx.send(EngineEvent::SessionDisconnected(peer_fp));
             }
             InternalEvent::DatagramInbound { peer_fp, dgram } => {
-                if self
+                let granted = self
                     .store
                     .peer(&peer_fp)
-                    .is_some_and(|p| p.granted_caps.contains(Capability::Kvm))
-                {
+                    .map_or_else(CapabilitySet::empty, |p| p.granted_caps);
+                if granted.contains(Capability::Kvm) {
                     let filter = self.datagram_filter.entry(peer_fp).or_default();
                     if let Some((dx, dy)) = filter.apply(&dgram) {
                         let _ =
                             self.ev_tx
                                 .send(EngineEvent::KvmPointerReceived { peer_fp, dx, dy });
                     }
+                    self.phase2
+                        .handle_gamepad_datagram(peer_fp, granted, &dgram);
                 }
             }
             InternalEvent::SessionInbound { peer_fp, envelope } => {
@@ -849,7 +1218,17 @@ impl EngineRuntime {
                         .send(EngineEvent::DropUpdated(self.drop_room.items().to_vec()));
                 }
             }
-            _ => {}
+            other => {
+                let granted = self
+                    .store
+                    .peer(&peer_fp)
+                    .map_or_else(CapabilitySet::empty, |p| p.granted_caps);
+                let paired_set = self.store.pinned_fingerprint_set();
+                let sess = self.sessions.get(&peer_fp).cloned();
+                self.phase2
+                    .dispatch_inbound(peer_fp, granted, &paired_set, other, sess, &self.ev_tx)
+                    .await;
+            }
         }
     }
 

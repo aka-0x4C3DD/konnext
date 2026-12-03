@@ -202,13 +202,16 @@ pub fn sidebar_view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Messag
     let groups: &[&[Page]] = &[
         &[Page::Overview, Page::Connection],
         &[Page::Mouse, Page::Keyboard, Page::Remote],
+        &[Page::Mirroring, Page::ShareScreen, Page::Apps],
         &[
             Page::Activity,
             Page::Clipboard,
             Page::Notifications,
             Page::Files,
+            Page::Mount,
+            Page::Drop,
         ],
-        &[Page::Drop],
+        &[Page::Audio, Page::CameraController, Page::Terminal],
         &[Page::General, Page::About],
     ];
 
@@ -290,7 +293,7 @@ fn nav_button(app: &KonnextApp, tokens: ThemeTokens, page: Page) -> Element<'_, 
         .spacing(8)
         .align_y(Alignment::Center);
 
-    if page == Page::Activity {
+    if matches!(page, Page::Activity | Page::CameraController) {
         content = content.push(badge(tokens, "New", tokens.accent));
     } else if page == Page::Connection && !app.connected.is_empty() {
         content = content.push(badge(

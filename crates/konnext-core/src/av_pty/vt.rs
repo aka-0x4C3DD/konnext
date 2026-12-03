@@ -59,7 +59,7 @@ struct Saved {
     pen: Cell,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TermGrid {
     cols: usize,
     rows: usize,

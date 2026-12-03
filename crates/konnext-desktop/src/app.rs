@@ -20,6 +20,7 @@ use konnext_platform::updater::check_github_latest_release;
 use konnext_proto::message::{KvmReliableEvent, MAX_DROP_FILE_BYTES, MouseButton};
 use uuid::Uuid;
 
+use crate::app_phase2::{apply_phase2_engine_event, sync_phase2_peer_context, update_phase2};
 use crate::state::{
     DropTargetScope, KonnextApp, KvmActivity, Message, ModSlot, Page, TroubleshooterView,
     UpdateCheckState,
@@ -124,20 +125,29 @@ pub fn run_gui(opts: LaunchOptions) -> iced::Result {
 }
 
 fn subscription(app: &KonnextApp) -> Subscription<Message> {
-    let engine_poll = time::every(Duration::from_millis(80)).map(|_| Message::EngineTick);
-    let clip_poll = time::every(Duration::from_millis(900)).map(|_| Message::ClipboardPollTick);
-    let close_req = window::close_requests().map(Message::WindowCloseRequested);
-    let events = iced::event::listen_with(|event, _, _| match event {
-        iced::Event::Keyboard(kb) => Some(Message::KeyShortcut(kb)),
-        iced::Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
-        _ => None,
-    });
-    if app.config.auto_check_updates {
-        let updates = time::every(Duration::from_hours(6)).map(|_| Message::AutoUpdateTick);
-        Subscription::batch([engine_poll, clip_poll, updates, close_req, events])
-    } else {
-        Subscription::batch([engine_poll, clip_poll, close_req, events])
+    let mut subs = vec![
+        time::every(Duration::from_millis(80)).map(|_| Message::EngineTick),
+        time::every(Duration::from_millis(900)).map(|_| Message::ClipboardPollTick),
+        window::close_requests().map(Message::WindowCloseRequested),
+        iced::event::listen_with(|event, _, _| match event {
+            iced::Event::Keyboard(kb) => Some(Message::KeyShortcut(kb)),
+            iced::Event::Window(window::Event::FileDropped(path)) => {
+                Some(Message::FileDropped(path))
+            }
+            _ => None,
+        }),
+    ];
+    if !app.phase2.shared_gamepads.is_empty() {
+        subs.push(time::every(Duration::from_millis(50)).map(|_| Message::GamepadPollTick));
     }
+    if app.config.auto_check_updates {
+        subs.push(time::every(Duration::from_hours(6)).map(|_| Message::AutoUpdateTick));
+    }
+    Subscription::batch(subs)
+}
+
+pub fn update_app(app: &mut KonnextApp, message: Message) -> Task<Message> {
+    update(app, message)
 }
 
 fn update(app: &mut KonnextApp, message: Message) -> Task<Message> {
@@ -149,13 +159,19 @@ fn update(app: &mut KonnextApp, message: Message) -> Task<Message> {
         }
         Message::WindowCloseRequested(id) => handle_close_request(app, id),
         Message::Navigate(page) => {
-            app.page = page;
+            if app.is_page_enabled(page) {
+                app.page = page;
+            }
             app.search_open = false;
             Task::none()
         }
         Message::SelectPeer(fp) => {
             app.selected_peer = Some(fp);
             app.search_open = false;
+            sync_phase2_peer_context(app);
+            if !app.is_page_enabled(app.page) {
+                app.page = Page::Overview;
+            }
             Task::none()
         }
         Message::EngineTick => drain_background(app),
@@ -238,6 +254,9 @@ fn handle_user_action(app: &mut KonnextApp, msg: Message) -> Task<Message> {
     {
         return Task::none();
     }
+    if let Some(task) = update_phase2(app, msg.clone()) {
+        return task;
+    }
     handle_files_settings_about(app, msg)
 }
 
@@ -270,7 +289,10 @@ fn handle_peer_action(app: &mut KonnextApp, msg: &Message) -> bool {
                 .engine
                 .send(EngineCommand::DisconnectPeer { peer_fp: *fp });
         }
-        Message::TogglePeerCap(fp, cap, on) => toggle_peer_cap(app, *fp, *cap, *on),
+        Message::TogglePeerCap(fp, cap, on) => {
+            toggle_peer_cap(app, *fp, *cap, *on);
+            sync_phase2_peer_context(app);
+        }
         Message::TogglePeerAutoAccept(fp, auto_accept) => {
             let _ = app.engine.send(EngineCommand::SetPeerAutoAcceptFiles {
                 peer_fp: *fp,
@@ -546,7 +568,7 @@ fn handle_comms_action(app: &mut KonnextApp, msg: &Message) -> bool {
     true
 }
 
-fn copy_without_rebroadcast(app: &mut KonnextApp, text: &str) {
+pub(crate) fn copy_without_rebroadcast(app: &mut KonnextApp, text: &str) {
     app.last_local_clip_hash = Some(*blake3::hash(text.as_bytes()).as_bytes());
     if let Ok(mut cb) = PlatformClipboard::new() {
         let _ = cb.set_text(text);
@@ -673,8 +695,18 @@ fn handle_files_settings_about(app: &mut KonnextApp, msg: Message) -> Task<Messa
             } else {
                 app.config.disabled_modules.insert(module);
             }
+            if !app.is_page_enabled(app.page) {
+                app.page = Page::Overview;
+            }
             save_config(app);
         }
+        other => return handle_about_search_action(app, other),
+    }
+    Task::none()
+}
+
+fn handle_about_search_action(app: &mut KonnextApp, msg: Message) -> Task<Message> {
+    match msg {
         Message::CheckUpdatesNow => return trigger_update_check(app),
         Message::UpdateCheckFinished(res) => apply_update_result(app, res),
         Message::ToggleAutoCheckUpdates(on) => {
@@ -945,28 +977,18 @@ fn apply_engine_event(app: &mut KonnextApp, ev: EngineEvent) {
                 app.discovered.push(d);
             }
         }
-        EngineEvent::PeerPaired(peer) => {
-            app.host_sas = None;
-            app.host_qr = None;
-            app.selected_peer = Some(peer.fingerprint);
-            let msg = format!("Paired with {}", peer.device_name);
-            app.banner = Some((false, msg.clone()));
-            send_notification("Konnext", &msg);
-            app.activity.push(ActivityItem {
-                id: Uuid::new_v4(),
-                category: ActivityCategory::Security,
-                title: "Device paired".to_string(),
-                detail: msg,
-                copy_payload: None,
-                timestamp_ms: now_millis(),
-            });
+        EngineEvent::PeerPaired(peer) => record_paired_peer_event(app, &peer),
+        EngineEvent::PeersUpdated(list) => {
+            app.peers = list;
+            sync_phase2_peer_context(app);
         }
-        EngineEvent::PeersUpdated(list) => app.peers = list,
         EngineEvent::SessionConnected(fp) => {
             app.connected.insert(fp);
+            sync_phase2_peer_context(app);
         }
         EngineEvent::SessionDisconnected(fp) => {
             app.connected.remove(&fp);
+            sync_phase2_peer_context(app);
         }
         EngineEvent::ClipboardUpdated(entry) => apply_remote_clipboard(app, entry),
         EngineEvent::NotificationReceived(notif) => {
@@ -975,19 +997,7 @@ fn apply_engine_event(app: &mut KonnextApp, ev: EngineEvent) {
             }
             record_notification(app, notif);
         }
-        EngineEvent::DropUpdated(items) => {
-            if let Some(newest) = items.first() {
-                app.activity.push(ActivityItem {
-                    id: Uuid::new_v4(),
-                    category: ActivityCategory::Drop,
-                    title: format!("Drop note from {}", newest.from_name),
-                    detail: newest.text.chars().take(90).collect(),
-                    copy_payload: Some(newest.text.clone()),
-                    timestamp_ms: newest.timestamp_ms,
-                });
-            }
-            app.drop_items = items;
-        }
+        EngineEvent::DropUpdated(items) => apply_drop_updated(app, items),
         EngineEvent::IncomingFileOffer(offer) => {
             send_notification(
                 "Konnext File Offer",
@@ -1001,17 +1011,7 @@ fn apply_engine_event(app: &mut KonnextApp, ev: EngineEvent) {
             app.transfers.insert(0, rec);
         }
         EngineEvent::FileTransferCompleted { dest_path, .. } => {
-            let detail = format!("Saved to {}", dest_path.display());
-            send_notification("Konnext File Received", &detail);
-            app.banner = Some((false, format!("Verified & saved {}", dest_path.display())));
-            app.activity.push(ActivityItem {
-                id: Uuid::new_v4(),
-                category: ActivityCategory::Files,
-                title: "File transfer verified".to_string(),
-                detail,
-                copy_payload: None,
-                timestamp_ms: now_millis(),
-            });
+            record_completed_transfer(app, &dest_path);
         }
         EngineEvent::KvmReceived { event, .. } => {
             if !app.kvm_activity.is_paused()
@@ -1029,7 +1029,56 @@ fn apply_engine_event(app: &mut KonnextApp, ev: EngineEvent) {
         }
         EngineEvent::Notice(msg) => app.banner = Some((false, msg)),
         EngineEvent::Error(msg) => app.banner = Some((true, msg)),
+        other => {
+            let _ = apply_phase2_engine_event(app, other);
+        }
     }
+}
+
+fn record_paired_peer_event(app: &mut KonnextApp, peer: &konnext_core::store::PairedPeer) {
+    app.host_sas = None;
+    app.host_qr = None;
+    app.selected_peer = Some(peer.fingerprint);
+    let msg = format!("Paired with {}", peer.device_name);
+    app.banner = Some((false, msg.clone()));
+    send_notification("Konnext", &msg);
+    app.activity.push(ActivityItem {
+        id: Uuid::new_v4(),
+        category: ActivityCategory::Security,
+        title: "Device paired".to_string(),
+        detail: msg,
+        copy_payload: None,
+        timestamp_ms: now_millis(),
+    });
+    sync_phase2_peer_context(app);
+}
+
+fn apply_drop_updated(app: &mut KonnextApp, items: Vec<konnext_core::drop_room::DropItem>) {
+    if let Some(newest) = items.first() {
+        app.activity.push(ActivityItem {
+            id: Uuid::new_v4(),
+            category: ActivityCategory::Drop,
+            title: format!("Drop note from {}", newest.from_name),
+            detail: newest.text.chars().take(90).collect(),
+            copy_payload: Some(newest.text.clone()),
+            timestamp_ms: newest.timestamp_ms,
+        });
+    }
+    app.drop_items = items;
+}
+
+fn record_completed_transfer(app: &mut KonnextApp, dest_path: &std::path::Path) {
+    let detail = format!("Saved to {}", dest_path.display());
+    send_notification("Konnext File Received", &detail);
+    app.banner = Some((false, format!("Verified & saved {}", dest_path.display())));
+    app.activity.push(ActivityItem {
+        id: Uuid::new_v4(),
+        category: ActivityCategory::Files,
+        title: "File transfer verified".to_string(),
+        detail,
+        copy_payload: None,
+        timestamp_ms: now_millis(),
+    });
 }
 
 fn record_notification(app: &mut KonnextApp, notif: MirroredNotification) {
@@ -1070,6 +1119,11 @@ fn apply_remote_clipboard(app: &mut KonnextApp, entry: konnext_core::clipboard::
 }
 
 fn view(app: &KonnextApp, _window: window::Id) -> Element<'_, Message> {
+    view_root(app)
+}
+
+#[must_use]
+pub fn view_root(app: &KonnextApp) -> Element<'_, Message> {
     let tokens = app.tokens();
     let page_body = match app.page {
         Page::Overview => views::overview::view(app, tokens),
@@ -1077,11 +1131,26 @@ fn view(app: &KonnextApp, _window: window::Id) -> Element<'_, Message> {
         Page::Mouse => views::mouse::view(app, tokens),
         Page::Keyboard => views::keyboard::view(app, tokens),
         Page::Remote => views::remote::view(app, tokens),
+        Page::Mirroring => app.phase2.mirroring.view(tokens).map(Message::Mirroring),
+        Page::ShareScreen => app
+            .phase2
+            .share_screen
+            .view(tokens)
+            .map(Message::ShareScreen),
+        Page::Apps => app.phase2.apps.view(tokens).map(Message::Apps),
         Page::Activity => views::activity::view(app, tokens),
         Page::Clipboard => views::clipboard::view(app, tokens),
         Page::Notifications => views::notifications::view(app, tokens),
         Page::Files => views::files::view(app, tokens),
+        Page::Mount => views::mount::view(tokens, &app.phase2.mount).map(Message::Mount),
         Page::Drop => views::drop::view(app, tokens),
+        Page::Audio => views::audio::view(tokens, &app.phase2.audio, Message::Audio),
+        Page::CameraController => {
+            views::camera_controller::view(&app.phase2.camera, tokens, Message::Camera)
+        }
+        Page::Terminal => {
+            views::terminal::view(tokens, &app.phase2.terminal).map(Message::Terminal)
+        }
         Page::General => views::general::view(app, tokens),
         Page::About => views::about::view(app, tokens),
     };

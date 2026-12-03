@@ -1,6 +1,6 @@
 # Konnext — Master Architecture & Phased Plan
 
-**Current Status:** Phase 1 (`feat/phase-1-desktop-core`) complete & verified with full TwinDesk v3.3.1 desktop parity (all 8 parity items implemented; **Konnext Web explicitly excluded**); **Phase 2 (`feat/phase-2-media-virtual`) in progress — foundation contract landed** (wire types, `Capability::Terminal`, `ToggleableModule` entries, dependency pins, CI tier features); feature authors build on it.
+**Current Status:** Phase 1 (`feat/phase-1-desktop-core`) and **Phase 2 (`feat/phase-2-media-virtual`) complete & verified** across all 8 Phase 2 media, virtual display, Drive/Mount, audio/camera/gamepad, and remote PTY terminal modules with zero `#[ignore]` tests, zero mocks, and 4-tier real CI verification (**Konnext Web explicitly excluded**); ready for Phase 3 (`feat/phase-3-mobile-slint`).
 
 ---
 
@@ -131,7 +131,7 @@ flowchart TD
      - **`Drop`**: decentralized scratchpad/chat room (`<= 8000` chars notes & links + quick files `<= 5 MiB`), peer targeting, `Uuid` dedup, and tombstone deletion.
      - **`General`**: `Auto / GNOME Adwaita / KDE Breeze / Windows 11 Fluent / macOS HIG`, `System / Light / Dark`, Subtle Glass, tray close behavior, device identity, and **`Modules`** visibility toggles.
      - **`About`**: 5-section layout (`Hero`, `Updates` live TLS GitHub Releases `Check now` + `Check automatically`, `Project & Logs` with `Open log folder`, `Editions` Standard vs Professional `konnextd`, and `This computer`).
-- **Phase 2 (`feat/phase-2-media-virtual`):**
+- **Phase 2 (`feat/phase-2-media-virtual` — Complete):**
   - `Mirroring` (receive screen + laser pointer/pen overlay), `Share screen` (extended displays + up to 10 virtual displays), `Apps` (remote app windows + Move Windows).
   - `File Sharing › Konnext Drive & Shared Folders` (up to 10 folders, `{ device_id: counter }` version vectors + BLAKE3 hash, conflict copies `name (conflict from Device YYYY-MM-DD HHMM).ext`, deletions never beat edits, OS Trash instead of `unlink`).
   - `Mount` (WebDAV/SFTP/FUSE), `Audio` (bidirectional sound/mic + per-app mixer + MPRIS Now Playing), `Camera & Controller` (`New` badge: camera, virtual camera, gamepad sharing), and remote `Terminal`.

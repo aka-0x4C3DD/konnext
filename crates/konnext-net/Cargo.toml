@@ -32,6 +32,7 @@ subtle.workspace = true
 futures-util = "0.3"
 
 [dev-dependencies]
+hyper = { workspace = true, features = ["client"] }
 tempfile.workspace = true
 
 [lints]

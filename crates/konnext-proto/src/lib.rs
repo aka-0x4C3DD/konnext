@@ -1,7 +1,11 @@
+pub mod drive;
 pub mod error;
 pub mod identity;
+pub mod media;
 pub mod message;
 pub mod pairing;
+pub mod screen;
+pub mod terminal;
 pub mod transport;
 
 use serde::{Deserialize, Serialize};
@@ -23,6 +27,7 @@ pub enum Capability {
     Camera = 1 << 5,
     Power = 1 << 6,
     Unlock = 1 << 7,
+    Terminal = 1 << 8,
 }
 
 const KNOWN_CAPABILITY_MASK: u16 = (Capability::Kvm as u16)
@@ -32,7 +37,8 @@ const KNOWN_CAPABILITY_MASK: u16 = (Capability::Kvm as u16)
     | (Capability::Audio as u16)
     | (Capability::Camera as u16)
     | (Capability::Power as u16)
-    | (Capability::Unlock as u16);
+    | (Capability::Unlock as u16)
+    | (Capability::Terminal as u16);
 
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error("peer lacks required capability: {0:?}")]
@@ -121,7 +127,8 @@ mod tests {
     fn unknown_bits_are_masked_and_roundtrip_preserves_grants() {
         let masked = CapabilitySet::from_bits_truncate(0xFFFF);
         assert!(masked.contains(Capability::Unlock));
-        assert_eq!(masked, CapabilitySet::from_bits_truncate(0x00FF));
+        assert!(masked.contains(Capability::Terminal));
+        assert_eq!(masked, CapabilitySet::from_bits_truncate(0x01FF));
 
         let mut caps = CapabilitySet::empty();
         caps.grant(Capability::Files);
@@ -159,5 +166,26 @@ mod tests {
             caps.require(Capability::Unlock),
             Err(AccessDenied(Capability::Unlock))
         );
+    }
+
+    #[test]
+    fn terminal_is_denied_by_default_and_needs_explicit_grant() {
+        assert_eq!(Capability::Terminal as u16, 1 << 8);
+        assert_eq!(
+            CapabilitySet::default_desk().require(Capability::Terminal),
+            Err(AccessDenied(Capability::Terminal))
+        );
+        assert!(!CapabilitySet::empty().contains(Capability::Terminal));
+
+        let mut caps = CapabilitySet::default_desk();
+        caps.grant(Capability::Terminal);
+        assert!(caps.require(Capability::Terminal).is_ok());
+        let json = serde_json::to_string(&caps).expect("serialize capability set");
+        let decoded: CapabilitySet = serde_json::from_str(&json).expect("deserialize");
+        assert!(decoded.contains(Capability::Terminal));
+        assert_eq!(decoded, caps);
+
+        caps.revoke(Capability::Terminal);
+        assert_eq!(caps, CapabilitySet::default_desk());
     }
 }

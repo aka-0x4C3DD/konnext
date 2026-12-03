@@ -45,6 +45,13 @@ objc2-core-foundation = { version = "0.3", features = ["CFCGTypes"] }
 objc2-core-graphics = { version = "0.3", features = ["CGEvent", "CGEventTypes", "CGRemoteOperation", "CGDirectDisplay", "CGDisplayConfiguration", "CGError", "libc"] }
 tray-icon = "0.28"
 
+[features]
+# CI tiers (docs/plan.md "Real CI architecture"): each gates real tests that need
+# a privileged runner, a live desktop session, or physical hardware.
+tier-privileged = []
+tier-desktop-session = []
+tier-hil = []
+
 [dev-dependencies]
 tempfile.workspace = true
 rcgen.workspace = true

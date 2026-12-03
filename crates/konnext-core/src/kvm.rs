@@ -161,13 +161,17 @@ pub struct DatagramSequenceFilter {
 }
 
 impl DatagramSequenceFilter {
+    /// Pointer deltas only; `GamepadInput` datagrams are sequenced by the gamepad consumer.
     pub fn apply(&mut self, dgram: &KvmDatagram) -> Option<(i32, i32)> {
         let KvmDatagram::PointerRunningTotal {
             session_epoch,
             seq,
             total_dx,
             total_dy,
-        } = *dgram;
+        } = *dgram
+        else {
+            return None;
+        };
 
         if session_epoch > self.epoch {
             self.epoch = session_epoch;

@@ -12,6 +12,8 @@ pub enum ProtoError {
     InvalidQr(String),
     #[error("wire frame exceeds maximum size ({size} > {max})")]
     FrameTooLarge { size: usize, max: usize },
+    #[error("invalid wire message: {0}")]
+    Invalid(String),
     #[error("wire serialization failed: {0}")]
     Wire(#[from] postcard::Error),
     #[error("transport closed: {0}")]

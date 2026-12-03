@@ -1,9 +1,23 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::CapabilitySet;
+use crate::drive::{
+    DriveConflictNotice, DriveFolderMeta, DriveRequestFile, DriveSyncManifest, MAX_SHARED_FOLDERS,
+    MountOffer,
+};
 use crate::error::ProtoError;
 use crate::identity::CertFingerprint;
+use crate::media::{
+    AudioPcmPacket, AudioStreamConfig, CameraDeviceInfo, CameraFrameMeta, CameraStreamControl,
+    MAX_CAMERA_DEVICES, MAX_MIXER_APPS, MixerAppEntry, MixerUpdateCommand, MprisControlCommand,
+    MprisNowPlaying,
+};
+use crate::screen::{
+    AppWindowList, LaserAnnotationEvent, MoveWindowCommand, ScreenFrameMeta, ScreenStreamStart,
+    ScreenStreamStop, VirtualDisplayConfig, check,
+};
+use crate::terminal::{PtyClosed, PtyInput, PtyOpenDecision, PtyOpenRequest, PtyOutput, PtyResize};
+use crate::{Capability, CapabilitySet};
 
 pub const MAX_CONTROL_FRAME_BYTES: usize = 256 * 1024;
 pub const MAX_CLIPBOARD_IMAGE_BYTES: usize = 16 * 1024 * 1024;
@@ -171,6 +185,168 @@ pub enum Envelope {
     DropDelete {
         id: Uuid,
     },
+    // Screen / apps / virtual displays (`Capability::Screen`)
+    ScreenStreamStart(ScreenStreamStart),
+    ScreenStreamStop(ScreenStreamStop),
+    ScreenFrame(ScreenFrameMeta),
+    ScreenAnnotation(LaserAnnotationEvent),
+    VirtualDisplay(VirtualDisplayConfig),
+    AppWindowListRequest,
+    AppWindows(AppWindowList),
+    MoveWindow(MoveWindowCommand),
+    // Konnext Drive / mounts (`Capability::Files`)
+    DriveFolders(Vec<DriveFolderMeta>),
+    DriveManifest(DriveSyncManifest),
+    DriveRequest(DriveRequestFile),
+    DriveConflict(DriveConflictNotice),
+    MountOffer(MountOffer),
+    MountRevoke {
+        offer_id: Uuid,
+    },
+    // Audio (`Capability::Audio`)
+    AudioConfig(AudioStreamConfig),
+    AudioPcm(AudioPcmPacket),
+    MixerState(Vec<MixerAppEntry>),
+    MixerUpdate(MixerUpdateCommand),
+    NowPlaying(MprisNowPlaying),
+    MprisControl(MprisControlCommand),
+    // Camera (`Capability::Camera`)
+    CameraDevices(Vec<CameraDeviceInfo>),
+    CameraControl(CameraStreamControl),
+    CameraFrame(CameraFrameMeta),
+    // Terminal (`Capability::Terminal`)
+    PtyOpen(PtyOpenRequest),
+    PtyDecision(PtyOpenDecision),
+    PtyOutput(PtyOutput),
+    PtyInput(PtyInput),
+    PtyResize(PtyResize),
+    PtyClosed(PtyClosed),
+}
+
+impl Envelope {
+    /// Capability class of this message, `None` for handshake/control/notification traffic.
+    /// The match is exhaustive on purpose: a new variant must pick its capability.
+    #[must_use]
+    pub const fn required_capability(&self) -> Option<Capability> {
+        match self {
+            Self::Hello { .. }
+            | Self::Welcome { .. }
+            | Self::PairInit { .. }
+            | Self::PairReply { .. }
+            | Self::PairFinalize { .. }
+            | Self::PairOutcome { .. }
+            | Self::Idle { .. }
+            | Self::Ping { .. }
+            | Self::Pong { .. }
+            | Self::CapabilityUpdate { .. }
+            | Self::Notification { .. }
+            | Self::DropEntry { .. }
+            | Self::DropDelete { .. } => None,
+            Self::Kvm(_) => Some(Capability::Kvm),
+            Self::ClipText { .. } | Self::ClipImageMeta { .. } => Some(Capability::Clipboard),
+            Self::FileOffer { .. }
+            | Self::FileDecision { .. }
+            | Self::FileRangeHeader { .. }
+            | Self::FileComplete { .. }
+            | Self::DriveFolders(_)
+            | Self::DriveManifest(_)
+            | Self::DriveRequest(_)
+            | Self::DriveConflict(_)
+            | Self::MountOffer(_)
+            | Self::MountRevoke { .. } => Some(Capability::Files),
+            Self::ScreenStreamStart(_)
+            | Self::ScreenStreamStop(_)
+            | Self::ScreenFrame(_)
+            | Self::ScreenAnnotation(_)
+            | Self::VirtualDisplay(_)
+            | Self::AppWindowListRequest
+            | Self::AppWindows(_)
+            | Self::MoveWindow(_) => Some(Capability::Screen),
+            Self::AudioConfig(_)
+            | Self::AudioPcm(_)
+            | Self::MixerState(_)
+            | Self::MixerUpdate(_)
+            | Self::NowPlaying(_)
+            | Self::MprisControl(_) => Some(Capability::Audio),
+            Self::CameraDevices(_) | Self::CameraControl(_) | Self::CameraFrame(_) => {
+                Some(Capability::Camera)
+            }
+            Self::PtyOpen(_)
+            | Self::PtyDecision(_)
+            | Self::PtyOutput(_)
+            | Self::PtyInput(_)
+            | Self::PtyResize(_)
+            | Self::PtyClosed(_) => Some(Capability::Terminal),
+        }
+    }
+
+    /// `true` when the sender asks *this* device to act or expose a resource, so the
+    /// dispatcher must `CapabilitySet::require(required_capability())` against what this
+    /// device granted that peer. `false` for data/answers flowing back to a requester
+    /// (frames, window lists, `PtyOutput`, offers): the remote side already enforced its own ACL.
+    #[must_use]
+    pub const fn is_host_request(&self) -> bool {
+        matches!(
+            self,
+            Self::ScreenStreamStart(_)
+                | Self::ScreenStreamStop(_)
+                | Self::ScreenAnnotation(_)
+                | Self::VirtualDisplay(_)
+                | Self::AppWindowListRequest
+                | Self::MoveWindow(_)
+                | Self::DriveManifest(_)
+                | Self::DriveRequest(_)
+                | Self::DriveConflict(_)
+                | Self::MountRevoke { .. }
+                | Self::AudioConfig(_)
+                | Self::MixerUpdate(_)
+                | Self::MprisControl(_)
+                | Self::CameraControl(_)
+                | Self::PtyOpen(_)
+                | Self::PtyInput(_)
+                | Self::PtyResize(_)
+        )
+    }
+
+    /// Bounds-check Phase 2 payloads; run on both encode and decode.
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        match self {
+            Self::ScreenStreamStart(m) => m.validate(),
+            Self::ScreenFrame(m) => m.validate(),
+            Self::ScreenAnnotation(m) => m.validate(),
+            Self::VirtualDisplay(m) => m.validate(),
+            Self::AppWindows(m) => m.validate(),
+            Self::DriveFolders(v) => {
+                check(v.len() <= MAX_SHARED_FOLDERS, "too many shared folders")?;
+                v.iter().try_for_each(DriveFolderMeta::validate)
+            }
+            Self::DriveManifest(m) => m.validate(),
+            Self::DriveRequest(m) => m.validate(),
+            Self::DriveConflict(m) => m.validate(),
+            Self::MountOffer(m) => m.validate(),
+            Self::AudioConfig(m) => m.validate(),
+            Self::AudioPcm(m) => m.validate(),
+            Self::MixerState(v) => {
+                check(v.len() <= MAX_MIXER_APPS, "too many mixer apps")?;
+                v.iter().try_for_each(MixerAppEntry::validate)
+            }
+            Self::MixerUpdate(m) => m.validate(),
+            Self::NowPlaying(m) => m.validate(),
+            Self::MprisControl(m) => m.validate(),
+            Self::CameraDevices(v) => {
+                check(v.len() <= MAX_CAMERA_DEVICES, "too many camera devices")?;
+                v.iter().try_for_each(CameraDeviceInfo::validate)
+            }
+            Self::CameraControl(m) => m.validate(),
+            Self::CameraFrame(m) => m.validate(),
+            Self::PtyOpen(m) => m.validate(),
+            Self::PtyDecision(m) => m.validate(),
+            Self::PtyOutput(m) => m.validate(),
+            Self::PtyInput(m) => m.validate(),
+            Self::PtyResize(m) => m.validate(),
+            _ => Ok(()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,9 +357,30 @@ pub enum KvmDatagram {
         total_dx: i64,
         total_dy: i64,
     },
+    GamepadInput {
+        controller_id: u8,
+        seq: u64,
+        buttons_mask: u32,
+        lx: i16,
+        ly: i16,
+        rx: i16,
+        ry: i16,
+        lt: u8,
+        rt: u8,
+    },
+}
+
+impl KvmDatagram {
+    #[must_use]
+    pub const fn required_capability(&self) -> Capability {
+        match self {
+            Self::PointerRunningTotal { .. } | Self::GamepadInput { .. } => Capability::Kvm,
+        }
+    }
 }
 
 pub fn encode_envelope(env: &Envelope) -> Result<Vec<u8>, ProtoError> {
+    env.validate()?;
     let bytes = postcard::to_allocvec(env)?;
     if bytes.len() > MAX_CONTROL_FRAME_BYTES {
         return Err(ProtoError::FrameTooLarge {
@@ -201,7 +398,9 @@ pub fn decode_envelope(bytes: &[u8]) -> Result<Envelope, ProtoError> {
             max: MAX_CONTROL_FRAME_BYTES,
         });
     }
-    Ok(postcard::from_bytes(bytes)?)
+    let env: Envelope = postcard::from_bytes(bytes)?;
+    env.validate()?;
+    Ok(env)
 }
 
 pub fn encode_datagram(dgram: &KvmDatagram) -> Result<Vec<u8>, ProtoError> {

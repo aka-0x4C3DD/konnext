@@ -2,16 +2,38 @@ use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
 
+use konnext_proto::drive::{
+    DriveConflictNotice, DriveFileRecord, DriveFolderMeta, DriveRequestFile, DriveSyncManifest,
+    MAX_DRIVE_MANIFEST_RECORDS, MAX_DRIVE_PATH_BYTES, MAX_SHARED_FOLDERS,
+    MAX_VERSION_VECTOR_ENTRIES, MountEndpointInfo, MountOffer, MountProtocol,
+};
 use konnext_proto::identity::{CertFingerprint, DeviceIdentity, PinnedPeerVerifier, VerifyMode};
+use konnext_proto::media::{
+    AudioPcmPacket, AudioSampleFormat, AudioStreamConfig, CameraDeviceInfo, CameraFrameMeta,
+    CameraStreamControl, MAX_AUDIO_PACKET_BYTES, MixerAppEntry, MixerUpdateCommand, MprisAction,
+    MprisControlCommand, MprisNowPlaying,
+};
 use konnext_proto::message::{
     Envelope, KvmDatagram, KvmReliableEvent, MAX_CONTROL_FRAME_BYTES, MAX_DROP_FILE_BYTES,
     MAX_DROP_TEXT_BYTES, PeerOs, ScreenEdge, decode_datagram, decode_envelope, encode_datagram,
     encode_envelope,
 };
 use konnext_proto::pairing::{PairQrPayload, SpakePairing, generate_sas_code};
+use konnext_proto::screen::{
+    AnnotationAction, AppWindowInfo, AppWindowList, FrameFormat, LaserAnnotationEvent,
+    MAX_APP_WINDOWS, MAX_FRAME_PAYLOAD_BYTES, MAX_NAME_BYTES, MAX_TITLE_BYTES,
+    MAX_VIRTUAL_DISPLAYS, MoveWindowCommand, ScreenFrameMeta, ScreenSource, ScreenStreamStart,
+    ScreenStreamStop, VirtualDisplayConfig,
+};
+use konnext_proto::terminal::{
+    MAX_PTY_CHUNK_BYTES, PtyClosed, PtyInput, PtyOpenDecision, PtyOpenRequest, PtyOutput, PtyResize,
+};
+use konnext_proto::{Capability, CapabilitySet};
 use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::server::danger::ClientCertVerifier;
+use std::collections::BTreeMap;
+use uuid::Uuid;
 
 #[test]
 fn identity_pem_bundle_preserves_exact_fingerprint_and_pinned_verifier_rejects_stranger() {
@@ -198,4 +220,867 @@ fn notification_and_drop_envelopes_roundtrip_and_enforce_bounds() {
         decode_envelope(&encode_envelope(&drop_del).unwrap()).unwrap(),
         drop_del
     );
+}
+
+const SID: Uuid = Uuid::from_u128(0x1234_5678_9abc_def0);
+
+/// One sample per `Envelope` variant, in declaration order, with its expected
+/// `(required_capability, is_host_request)`.
+type Sample = (Envelope, Option<Capability>, bool);
+
+fn hash() -> [u8; 32] {
+    *blake3::hash(b"phase2").as_bytes()
+}
+
+fn core_samples() -> Vec<Sample> {
+    let caps = CapabilitySet::default_desk();
+    let fp = CertFingerprint::from_der(b"peer");
+    let (id, name, os) = (
+        "knx-0123456789abcdef".to_string(),
+        "Desk".to_string(),
+        PeerOs::Linux,
+    );
+    vec![
+        (
+            Envelope::Hello {
+                protocol_version: 1,
+                device_id: id.clone(),
+                device_name: name.clone(),
+                os,
+            },
+            None,
+            false,
+        ),
+        (
+            Envelope::Welcome {
+                protocol_version: 1,
+                device_id: id.clone(),
+                device_name: name.clone(),
+                os,
+                granted_to_peer: caps,
+            },
+            None,
+            false,
+        ),
+        (
+            Envelope::PairInit {
+                device_id: id.clone(),
+                device_name: name.clone(),
+                os,
+                spake_msg: vec![1],
+            },
+            None,
+            false,
+        ),
+        (
+            Envelope::PairReply {
+                device_id: id,
+                device_name: name,
+                os,
+                spake_msg: vec![2],
+                confirm_mac: hash(),
+            },
+            None,
+            false,
+        ),
+        (
+            Envelope::PairFinalize {
+                confirm_mac: hash(),
+                requested_caps: caps,
+            },
+            None,
+            false,
+        ),
+        (
+            Envelope::PairOutcome {
+                accepted: true,
+                granted_to_peer: caps,
+                peer_fingerprint: fp,
+                reason: None,
+            },
+            None,
+            false,
+        ),
+        (Envelope::Idle { on: true }, None, false),
+        (Envelope::Ping { seq: 1 }, None, false),
+        (Envelope::Pong { seq: 1 }, None, false),
+        (
+            Envelope::CapabilityUpdate {
+                granted_to_peer: caps,
+            },
+            None,
+            false,
+        ),
+    ]
+}
+
+fn clip_file_samples() -> Vec<Sample> {
+    vec![
+        (
+            Envelope::Kvm(KvmReliableEvent::JumpHere),
+            Some(Capability::Kvm),
+            false,
+        ),
+        (
+            Envelope::ClipText {
+                seq: 1,
+                blake3_hash: hash(),
+                text: "x".into(),
+            },
+            Some(Capability::Clipboard),
+            false,
+        ),
+        (
+            Envelope::ClipImageMeta {
+                seq: 1,
+                width: 1,
+                height: 1,
+                png_len: 1,
+                blake3_hash: hash(),
+            },
+            Some(Capability::Clipboard),
+            false,
+        ),
+        (
+            Envelope::FileOffer {
+                transfer_id: SID,
+                files: vec![],
+                shelf_only: false,
+            },
+            Some(Capability::Files),
+            false,
+        ),
+        (
+            Envelope::FileDecision {
+                transfer_id: SID,
+                accepted: true,
+            },
+            Some(Capability::Files),
+            false,
+        ),
+        (
+            Envelope::FileRangeHeader {
+                transfer_id: SID,
+                file_index: 0,
+                offset: 0,
+                len: 1,
+            },
+            Some(Capability::Files),
+            false,
+        ),
+        (
+            Envelope::FileComplete {
+                transfer_id: SID,
+                file_index: 0,
+                blake3_hash: hash(),
+            },
+            Some(Capability::Files),
+            false,
+        ),
+        (
+            Envelope::Notification {
+                id: SID,
+                app_name: "a".into(),
+                title: "t".into(),
+                body: "b".into(),
+                timestamp_ms: 1,
+            },
+            None,
+            false,
+        ),
+        (
+            Envelope::DropEntry {
+                id: SID,
+                from_name: "n".into(),
+                text: "t".into(),
+                timestamp_ms: 1,
+            },
+            None,
+            false,
+        ),
+        (Envelope::DropDelete { id: SID }, None, false),
+    ]
+}
+
+fn screen_samples() -> Vec<Sample> {
+    let s = Some(Capability::Screen);
+    let source = ScreenSource::Monitor { monitor_id: 1 };
+    vec![
+        (
+            Envelope::ScreenStreamStart(ScreenStreamStart {
+                stream_id: SID,
+                source,
+                format: FrameFormat::Jpeg,
+                max_fps: 30,
+                max_width: 1920,
+                max_height: 1080,
+            }),
+            s,
+            true,
+        ),
+        (
+            Envelope::ScreenStreamStop(ScreenStreamStop { stream_id: SID }),
+            s,
+            true,
+        ),
+        (
+            Envelope::ScreenFrame(ScreenFrameMeta {
+                stream_id: SID,
+                seq: 1,
+                source,
+                format: FrameFormat::Jpeg,
+                width: 1920,
+                height: 1080,
+                payload_len: 4096,
+                blake3_hash: hash(),
+            }),
+            s,
+            false,
+        ),
+        (
+            Envelope::ScreenAnnotation(LaserAnnotationEvent {
+                stream_id: SID,
+                action: AnnotationAction::Laser {
+                    x_norm: 0.5,
+                    y_norm: 0.25,
+                    active: true,
+                },
+            }),
+            s,
+            true,
+        ),
+        (Envelope::VirtualDisplay(vdisplay(0)), s, true),
+        (Envelope::AppWindowListRequest, s, true),
+        (
+            Envelope::AppWindows(AppWindowList {
+                windows: vec![window(1)],
+            }),
+            s,
+            false,
+        ),
+        (
+            Envelope::MoveWindow(MoveWindowCommand {
+                window_id: 7,
+                target_monitor_id: 2,
+                x: -10,
+                y: 20,
+                stream_to_peer: true,
+            }),
+            s,
+            true,
+        ),
+    ]
+}
+
+fn vdisplay(id: u8) -> VirtualDisplayConfig {
+    VirtualDisplayConfig {
+        id,
+        name: "Virtual 1".into(),
+        width: 1920,
+        height: 1080,
+        refresh_hz: 60,
+        scale_percent: 100,
+        enabled: true,
+    }
+}
+
+fn window(window_id: u64) -> AppWindowInfo {
+    AppWindowInfo {
+        window_id,
+        app_name: "Firefox".into(),
+        title: "Konnext".into(),
+        monitor_id: 0,
+        x: 0,
+        y: 0,
+        width: 800,
+        height: 600,
+    }
+}
+
+fn record(path: &str) -> DriveFileRecord {
+    DriveFileRecord {
+        relative_path: path.into(),
+        size: 42,
+        modified_ms: 1_700_000_000_000,
+        blake3_hash: hash(),
+        version_vector: BTreeMap::from([("knx-aaaa".to_string(), 3), ("knx-bbbb".to_string(), 1)]),
+        deleted: false,
+        origin_device_name: "Laptop".into(),
+    }
+}
+
+fn webdav_offer() -> MountOffer {
+    MountOffer {
+        offer_id: SID,
+        endpoint: MountEndpointInfo {
+            protocol: MountProtocol::WebDav,
+            port: 47_950,
+            auth_token_hash: hash(),
+            share_name: "Docs".into(),
+            read_only: true,
+        },
+    }
+}
+
+fn drive_mount_samples() -> Vec<Sample> {
+    let f = Some(Capability::Files);
+    vec![
+        (
+            Envelope::DriveFolders(vec![DriveFolderMeta {
+                folder_id: SID,
+                name: "Docs".into(),
+                read_only: false,
+            }]),
+            f,
+            false,
+        ),
+        (
+            Envelope::DriveManifest(DriveSyncManifest {
+                folder_id: SID,
+                part: 0,
+                last: true,
+                records: vec![record("a/b.txt")],
+            }),
+            f,
+            true,
+        ),
+        (
+            Envelope::DriveRequest(DriveRequestFile {
+                folder_id: SID,
+                relative_path: "a/b.txt".into(),
+                transfer_id: SID,
+            }),
+            f,
+            true,
+        ),
+        (
+            Envelope::DriveConflict(DriveConflictNotice {
+                folder_id: SID,
+                relative_path: "a/b.txt".into(),
+                conflict_copy_path: "a/b (conflict Laptop).txt".into(),
+                remote_device_name: "Laptop".into(),
+            }),
+            f,
+            true,
+        ),
+        (Envelope::MountOffer(webdav_offer()), f, false),
+        (Envelope::MountRevoke { offer_id: SID }, f, true),
+    ]
+}
+
+fn audio_camera_samples() -> Vec<Sample> {
+    let a = Some(Capability::Audio);
+    vec![
+        (
+            Envelope::AudioConfig(AudioStreamConfig {
+                stream_id: SID,
+                sample_rate: 48_000,
+                channels: 2,
+                format: AudioSampleFormat::S16Le,
+                enabled: true,
+            }),
+            a,
+            true,
+        ),
+        (
+            Envelope::AudioPcm(AudioPcmPacket {
+                stream_id: SID,
+                seq: 1,
+                timestamp_ms: 20,
+                data: vec![0; 3840],
+            }),
+            a,
+            false,
+        ),
+        (
+            Envelope::MixerState(vec![MixerAppEntry {
+                app_id: "firefox".into(),
+                name: "Firefox".into(),
+                volume_percent: 80,
+                muted: false,
+            }]),
+            a,
+            false,
+        ),
+        (
+            Envelope::MixerUpdate(MixerUpdateCommand {
+                app_id: "firefox".into(),
+                volume_percent: 100,
+                muted: true,
+            }),
+            a,
+            true,
+        ),
+        (
+            Envelope::NowPlaying(MprisNowPlaying {
+                player_id: "spotify".into(),
+                title: "T".into(),
+                artist: "A".into(),
+                album: "B".into(),
+                playing: true,
+                position_ms: 1,
+                length_ms: 2,
+            }),
+            a,
+            false,
+        ),
+        (
+            Envelope::MprisControl(MprisControlCommand {
+                player_id: "spotify".into(),
+                action: MprisAction::SeekTo { position_ms: 5 },
+            }),
+            a,
+            true,
+        ),
+    ]
+}
+
+fn camera_samples() -> Vec<Sample> {
+    let c = Some(Capability::Camera);
+    vec![
+        (
+            Envelope::CameraDevices(vec![CameraDeviceInfo {
+                device_id: "/dev/video0".into(),
+                name: "Cam".into(),
+                max_width: 1920,
+                max_height: 1080,
+                max_fps: 30,
+            }]),
+            c,
+            false,
+        ),
+        (
+            Envelope::CameraControl(CameraStreamControl {
+                stream_id: SID,
+                device_id: "/dev/video0".into(),
+                enabled: true,
+                format: FrameFormat::Jpeg,
+                width: 1280,
+                height: 720,
+                fps: 30,
+            }),
+            c,
+            true,
+        ),
+        (
+            Envelope::CameraFrame(CameraFrameMeta {
+                stream_id: SID,
+                seq: 1,
+                format: FrameFormat::Jpeg,
+                width: 1280,
+                height: 720,
+                payload_len: 2048,
+                blake3_hash: hash(),
+            }),
+            c,
+            false,
+        ),
+    ]
+}
+
+fn pty_samples() -> Vec<Sample> {
+    let t = Some(Capability::Terminal);
+    vec![
+        (
+            Envelope::PtyOpen(PtyOpenRequest {
+                session_id: SID,
+                cols: 80,
+                rows: 24,
+            }),
+            t,
+            true,
+        ),
+        (
+            Envelope::PtyDecision(PtyOpenDecision {
+                session_id: SID,
+                accepted: false,
+                reason: Some("host declined".into()),
+            }),
+            t,
+            false,
+        ),
+        (
+            Envelope::PtyOutput(PtyOutput {
+                session_id: SID,
+                seq: 1,
+                data: b"$ ".to_vec(),
+            }),
+            t,
+            false,
+        ),
+        (
+            Envelope::PtyInput(PtyInput {
+                session_id: SID,
+                data: b"ls\n".to_vec(),
+            }),
+            t,
+            true,
+        ),
+        (
+            Envelope::PtyResize(PtyResize {
+                session_id: SID,
+                cols: 120,
+                rows: 40,
+            }),
+            t,
+            true,
+        ),
+        (
+            Envelope::PtyClosed(PtyClosed {
+                session_id: SID,
+                exit_code: Some(0),
+            }),
+            t,
+            false,
+        ),
+    ]
+}
+
+fn all_samples() -> Vec<Sample> {
+    [
+        core_samples(),
+        clip_file_samples(),
+        screen_samples(),
+        drive_mount_samples(),
+        audio_camera_samples(),
+        camera_samples(),
+        pty_samples(),
+    ]
+    .concat()
+}
+
+#[test]
+fn every_envelope_variant_roundtrips_and_maps_to_its_capability() {
+    let samples = all_samples();
+    for (idx, (env, cap, host_request)) in samples.iter().enumerate() {
+        let bytes = encode_envelope(env).expect("encode sample");
+        assert_eq!(
+            usize::from(bytes[0]),
+            idx,
+            "sample order must follow declaration order: {env:?}"
+        );
+        assert_eq!(&decode_envelope(&bytes).expect("decode sample"), env);
+        assert_eq!(env.required_capability(), *cap, "{env:?}");
+        assert_eq!(env.is_host_request(), *host_request, "{env:?}");
+        if *host_request {
+            assert!(
+                cap.is_some(),
+                "host requests must name a capability: {env:?}"
+            );
+        }
+    }
+    // The next variant tag does not exist, so the table above covers every variant.
+    let past_end = u8::try_from(samples.len()).expect("fewer than 256 variants");
+    assert!(
+        decode_envelope(&[past_end]).is_err(),
+        "sample table is missing a new Envelope variant"
+    );
+}
+
+#[test]
+fn host_requests_are_denied_without_grant_and_terminal_is_off_by_default() {
+    let desk = CapabilitySet::default_desk();
+    for (env, cap, host_request) in all_samples() {
+        let Some(cap) = cap.filter(|_| host_request) else {
+            continue;
+        };
+        let allowed = desk.require(cap).is_ok();
+        let default_ok = matches!(
+            cap,
+            Capability::Kvm | Capability::Clipboard | Capability::Files
+        );
+        assert_eq!(allowed, default_ok, "{env:?}");
+    }
+    let mut granted = desk;
+    granted.grant(Capability::Terminal);
+    assert!(
+        granted
+            .require(
+                Envelope::PtyOpen(PtyOpenRequest {
+                    session_id: SID,
+                    cols: 80,
+                    rows: 24
+                })
+                .required_capability()
+                .unwrap()
+            )
+            .is_ok()
+    );
+}
+
+#[test]
+fn gamepad_datagram_roundtrips_fits_a_datagram_and_requires_kvm() {
+    let pad = KvmDatagram::GamepadInput {
+        controller_id: 1,
+        seq: u64::MAX,
+        buttons_mask: 0xFFFF_FFFF,
+        lx: i16::MIN,
+        ly: i16::MAX,
+        rx: -1,
+        ry: 1,
+        lt: 255,
+        rt: 0,
+    };
+    let bytes = encode_datagram(&pad).expect("encode gamepad");
+    assert!(
+        bytes.len() <= 40,
+        "gamepad datagram must fit a single QUIC datagram, got {}",
+        bytes.len()
+    );
+    assert_eq!(decode_datagram(&bytes).expect("decode gamepad"), pad);
+    assert_eq!(pad.required_capability(), Capability::Kvm);
+    let ptr = KvmDatagram::PointerRunningTotal {
+        session_epoch: 1,
+        seq: 1,
+        total_dx: 0,
+        total_dy: 0,
+    };
+    assert_eq!(ptr.required_capability(), Capability::Kvm);
+}
+
+fn rejects(env: &Envelope) {
+    assert!(encode_envelope(env).is_err(), "encode must reject {env:?}");
+}
+
+#[test]
+fn screen_and_virtual_display_bounds_are_enforced_on_encode_and_decode() {
+    assert_eq!(MAX_VIRTUAL_DISPLAYS, 10);
+    let mut bad = vdisplay(u8::try_from(MAX_VIRTUAL_DISPLAYS).unwrap());
+    rejects(&Envelope::VirtualDisplay(bad.clone()));
+    bad = vdisplay(0);
+    bad.scale_percent = 10;
+    rejects(&Envelope::VirtualDisplay(bad.clone()));
+    bad.scale_percent = 100;
+    bad.width = 0;
+    rejects(&Envelope::VirtualDisplay(bad));
+    assert!(encode_envelope(&Envelope::VirtualDisplay(vdisplay(9))).is_ok());
+
+    let meta = ScreenFrameMeta {
+        stream_id: SID,
+        seq: 1,
+        source: ScreenSource::Window { window_id: 3 },
+        format: FrameFormat::Png,
+        width: 10,
+        height: 10,
+        payload_len: MAX_FRAME_PAYLOAD_BYTES,
+        blake3_hash: hash(),
+    };
+    assert!(encode_envelope(&Envelope::ScreenFrame(meta.clone())).is_ok());
+    rejects(&Envelope::ScreenFrame(ScreenFrameMeta {
+        payload_len: MAX_FRAME_PAYLOAD_BYTES + 1,
+        ..meta
+    }));
+
+    for action in [
+        AnnotationAction::Laser {
+            x_norm: 1.5,
+            y_norm: 0.0,
+            active: true,
+        },
+        AnnotationAction::StrokePoint {
+            stroke_id: 1,
+            x_norm: f32::NAN,
+            y_norm: 0.0,
+        },
+    ] {
+        rejects(&Envelope::ScreenAnnotation(LaserAnnotationEvent {
+            stream_id: SID,
+            action,
+        }));
+    }
+    for action in [
+        AnnotationAction::StrokeStart {
+            stroke_id: 1,
+            x_norm: 0.0,
+            y_norm: 1.0,
+            color_rgba: 0xFF00_00FF,
+            width_px: 4,
+        },
+        AnnotationAction::StrokeEnd { stroke_id: 1 },
+        AnnotationAction::Clear,
+    ] {
+        let env = Envelope::ScreenAnnotation(LaserAnnotationEvent {
+            stream_id: SID,
+            action,
+        });
+        assert_eq!(
+            decode_envelope(&encode_envelope(&env).unwrap()).unwrap(),
+            env
+        );
+    }
+}
+
+#[test]
+fn worst_case_app_window_list_fits_the_control_frame() {
+    let full = AppWindowInfo {
+        app_name: "a".repeat(MAX_NAME_BYTES),
+        title: "t".repeat(MAX_TITLE_BYTES),
+        ..window(u64::MAX)
+    };
+    let list = AppWindowList {
+        windows: vec![full.clone(); MAX_APP_WINDOWS],
+    };
+    let bytes = encode_envelope(&Envelope::AppWindows(list)).expect("max window list fits");
+    assert!(bytes.len() <= MAX_CONTROL_FRAME_BYTES);
+    rejects(&Envelope::AppWindows(AppWindowList {
+        windows: vec![full; MAX_APP_WINDOWS + 1],
+    }));
+}
+
+#[test]
+fn drive_paths_are_sandboxed_and_worst_case_manifest_fits_the_control_frame() {
+    assert_eq!(MAX_SHARED_FOLDERS, 10);
+    for bad in [
+        "",
+        "/etc/passwd",
+        "../x",
+        "a/../../x",
+        "a//b",
+        "./a",
+        "a\\b",
+        "a\0b",
+    ] {
+        rejects(&Envelope::DriveRequest(DriveRequestFile {
+            folder_id: SID,
+            relative_path: bad.into(),
+            transfer_id: SID,
+        }));
+    }
+    rejects(&Envelope::DriveRequest(DriveRequestFile {
+        folder_id: SID,
+        relative_path: "a".repeat(MAX_DRIVE_PATH_BYTES + 1),
+        transfer_id: SID,
+    }));
+
+    let folders = |n: usize| {
+        (0..n)
+            .map(|i| DriveFolderMeta {
+                folder_id: Uuid::from_u128(i as u128),
+                name: format!("f{i}"),
+                read_only: false,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(encode_envelope(&Envelope::DriveFolders(folders(MAX_SHARED_FOLDERS))).is_ok());
+    rejects(&Envelope::DriveFolders(folders(MAX_SHARED_FOLDERS + 1)));
+
+    let mut worst = record(&"p".repeat(MAX_DRIVE_PATH_BYTES));
+    worst.origin_device_name = "o".repeat(MAX_NAME_BYTES);
+    worst.version_vector = (0..MAX_VERSION_VECTOR_ENTRIES)
+        .map(|i| (format!("{i:0>MAX_NAME_BYTES$}"), u64::MAX))
+        .collect();
+    let manifest = |n| DriveSyncManifest {
+        folder_id: SID,
+        part: 0,
+        last: false,
+        records: vec![worst.clone(); n],
+    };
+    let bytes = encode_envelope(&Envelope::DriveManifest(manifest(
+        MAX_DRIVE_MANIFEST_RECORDS,
+    )))
+    .expect("max manifest part fits");
+    assert!(
+        bytes.len() <= MAX_CONTROL_FRAME_BYTES,
+        "{} bytes",
+        bytes.len()
+    );
+    rejects(&Envelope::DriveManifest(manifest(
+        MAX_DRIVE_MANIFEST_RECORDS + 1,
+    )));
+}
+
+#[test]
+fn mount_offer_validates_protocol_ports_and_share_name() {
+    assert!(encode_envelope(&Envelope::MountOffer(webdav_offer())).is_ok());
+    let mut zero_port = webdav_offer();
+    zero_port.endpoint.port = 0;
+    rejects(&Envelope::MountOffer(zero_port));
+    let mut fuse = webdav_offer();
+    fuse.endpoint.protocol = MountProtocol::Fuse;
+    rejects(&Envelope::MountOffer(fuse.clone()));
+    fuse.endpoint.port = 0;
+    let env = Envelope::MountOffer(fuse);
+    assert_eq!(
+        decode_envelope(&encode_envelope(&env).unwrap()).unwrap(),
+        env
+    );
+    let mut sftp = webdav_offer();
+    sftp.endpoint.protocol = MountProtocol::Sftp;
+    sftp.endpoint.share_name.clear();
+    rejects(&Envelope::MountOffer(sftp));
+}
+
+#[test]
+fn audio_and_pty_payload_caps_fit_the_control_frame() {
+    const { assert!(MAX_AUDIO_PACKET_BYTES + 256 <= MAX_CONTROL_FRAME_BYTES) };
+    const { assert!(MAX_PTY_CHUNK_BYTES + 256 <= MAX_CONTROL_FRAME_BYTES) };
+    let pcm = |n| {
+        Envelope::AudioPcm(AudioPcmPacket {
+            stream_id: SID,
+            seq: 1,
+            timestamp_ms: 1,
+            data: vec![7; n],
+        })
+    };
+    assert!(
+        encode_envelope(&pcm(MAX_AUDIO_PACKET_BYTES)).unwrap().len() <= MAX_CONTROL_FRAME_BYTES
+    );
+    rejects(&pcm(MAX_AUDIO_PACKET_BYTES + 1));
+    rejects(&pcm(0));
+    let out = |n| {
+        Envelope::PtyOutput(PtyOutput {
+            session_id: SID,
+            seq: 1,
+            data: vec![b'x'; n],
+        })
+    };
+    assert!(encode_envelope(&out(MAX_PTY_CHUNK_BYTES)).is_ok());
+    rejects(&out(MAX_PTY_CHUNK_BYTES + 1));
+    rejects(&Envelope::PtyInput(PtyInput {
+        session_id: SID,
+        data: vec![0; MAX_PTY_CHUNK_BYTES + 1],
+    }));
+    rejects(&Envelope::PtyOpen(PtyOpenRequest {
+        session_id: SID,
+        cols: 0,
+        rows: 24,
+    }));
+    rejects(&Envelope::PtyResize(PtyResize {
+        session_id: SID,
+        cols: 80,
+        rows: 5000,
+    }));
+    rejects(&Envelope::AudioConfig(AudioStreamConfig {
+        stream_id: SID,
+        sample_rate: 1,
+        channels: 2,
+        format: AudioSampleFormat::F32Le,
+        enabled: true,
+    }));
+    rejects(&Envelope::MixerUpdate(MixerUpdateCommand {
+        app_id: String::new(),
+        volume_percent: 100,
+        muted: false,
+    }));
+    rejects(&Envelope::CameraControl(CameraStreamControl {
+        stream_id: SID,
+        device_id: "d".into(),
+        enabled: true,
+        format: FrameFormat::Rgba8,
+        width: 640,
+        height: 480,
+        fps: 0,
+    }));
+}
+
+#[test]
+fn decode_rejects_out_of_bounds_payloads_from_a_hostile_peer() {
+    // Bypass encode-side validation by serializing straight with postcard.
+    let hostile = Envelope::PtyInput(PtyInput {
+        session_id: SID,
+        data: vec![0; MAX_PTY_CHUNK_BYTES + 1],
+    });
+    let raw = postcard::to_allocvec(&hostile).unwrap();
+    assert!(raw.len() < MAX_CONTROL_FRAME_BYTES);
+    assert!(decode_envelope(&raw).is_err());
 }

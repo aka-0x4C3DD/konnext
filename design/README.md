@@ -4,7 +4,7 @@ Konnext renders via `iced 0.14` (desktop) and `slint 1.19` (mobile/TV) while ada
 
 ---
 
-## Jobs Map (Phase 1 Desktop Screens)
+## Jobs Map (Phase 1 + Phase 2 Desktop Screens)
 
 | User Job | Screen | The Screen's One Question | Primary Action |
 |---|---|---|---|
@@ -20,6 +20,14 @@ Konnext renders via `iced 0.14` (desktop) and `slint 1.19` (mobile/TV) while ada
 | Post persistent cross-device notes & snippets | **Drop** | What note, link, or quick snippet do I want available everywhere? | Post Drop note / Copy or Delete entry |
 | Customize theme, identity, & enabled modules | **General** | How does Konnext look, behave, and which sidebar modules are active? | Choose OS style / Toggle `Modules` visibility |
 | Check updates, inspect logs, & compare editions | **About** | Am I on the latest version and where do logs or source live? | `Check now` (GitHub) / `Open log folder` |
+| View a peer's screen & annotate it | **Mirroring** (Phase 2) | Is the peer's screen readable here, and can I point at things? | Start/Stop mirror / Laser pointer & pen |
+| Share my screen or add virtual displays | **Share screen** (Phase 2) | What am I sharing and which virtual displays exist (max 10)? | Share monitor/window / Add virtual display |
+| Browse and move a peer's app windows | **Apps** (Phase 2) | Which windows are on the peer and where should they go? | Move window to monitor / Stream window |
+| Sync folders and mount a peer's files | **File Sharing › Konnext Drive & Shared Folders** (Phase 2) | Which folders (max 10) are in sync and are there conflicts? | Add shared folder / Resolve conflict copy |
+| Mount a peer's share as a drive | **Mount** (Phase 2) | Which share is mounted over WebDAV, SFTP, or FUSE and is it read-only? | Mount / Unmount |
+| Route sound and control media | **Audio** (Phase 2) | Where does sound and mic go and what is playing? | Pick output/mic / Per-app volume / Play-Pause |
+| Use a peer camera and share gamepads | **Camera & Controller** (`New`, Phase 2) | Which camera and controller are shared and with whom? | Start virtual camera / Share controller |
+| Run a shell on a peer | **Terminal** (Phase 2) | Did the host allow this session and what is it running? | Open terminal / Close session |
 | Jump straight to any setting, module, or peer | **Quick Search (`Ctrl/Cmd+K`)** | What setting, page, or device do I want to open right now? | Select matching command/page |
 
 ---

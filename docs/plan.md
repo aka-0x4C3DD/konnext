@@ -1,6 +1,6 @@
 # Konnext — Master Architecture & Phased Plan
 
-**Current Status:** Phase 1 (`feat/phase-1-desktop-core`) complete & verified with full TwinDesk v3.3.1 desktop parity (all 8 parity items implemented; **Konnext Web explicitly excluded**); ready for Phase 2 (`feat/phase-2-media-virtual`).
+**Current Status:** Phase 1 (`feat/phase-1-desktop-core`) complete & verified with full TwinDesk v3.3.1 desktop parity (all 8 parity items implemented; **Konnext Web explicitly excluded**); **Phase 2 (`feat/phase-2-media-virtual`) in progress — foundation contract landed** (wire types, `Capability::Terminal`, `ToggleableModule` entries, dependency pins, CI tier features); feature authors build on it.
 
 ---
 
@@ -15,13 +15,42 @@
 | **Desktop UI** | `iced 0.14` | Single GPU-accelerated Rust UI adapting at runtime to KDE Breeze, GNOME Adwaita, Windows 11 Fluent 2 (+ Mica), and macOS HIG (+ Vibrancy). |
 | **Mobile & TV UI** | `slint 1.19` | Android 10+ (`material`), Android TV (D-pad), iOS / iPadOS 16+ (`cupertino`) with Kotlin/JNI and Swift/UniFFI OS bridges. |
 | **Protocol** | Konnext-first QUIC (`47900`) + mDNS/LAN (`47901`) | Mutual TLS with pinned Ed25519 certs, SPAKE2 + 6-digit SAS pairing, unreliable datagrams for zero-HoL KVM/gamepad, parallel BLAKE3 streams for files, `PeerTransport` trait seam for Phase 4 optional TwinDesk v3.3 interop. |
-| **Testing Policy** | **Zero mocks — real implementations only** | Every automated test runs real crypto, real loopback QUIC/mDNS, real filesystems, and real OS APIs (`dbus-run-session` / `xvfb-run` in CI; interactive portal consent marked `#[ignore]`). |
+| **Testing Policy** | **Zero mocks, zero `#[ignore]` — real implementations in 4 mandatory CI tiers** | Every automated test runs real crypto, real loopback QUIC/mDNS, real filesystems, and real OS APIs. No `#[ignore]` anywhere: tests needing privilege, a desktop session, or hardware are gated by `tier-privileged` / `tier-desktop-session` / `tier-hil` Cargo features and run for real in Tier 2/3/4 (see *Real CI Architecture*). |
 | **Scope vs TwinDesk v3.3.1** | Full 1:1 parity except **Konnext Web** | **Konnext Web (`TwinDesk Web`) is explicitly excluded** by owner decision. Every other TwinDesk v3.3.1 module (Drop, Activity, Notifications + OTP + CLI alerts, split Mouse/Keyboard + modifier mapper, Desktop Remote, Connection Troubleshooter, 4-card About + GitHub Releases updater + rolling logs, `General › Modules`, Konnext Drive + Shared Folders, Mesh, ReZume, Deck, `konnextd`, AirPlay/SMB, iPhone IPA signer) is included across Phases 1–5. |
 | **Phase 1 Linux KVM** | XDG Portals (`InputCapture` + `RemoteDesktop` + `reis`) + X11 (`x11rb`) | Works natively on GNOME/KDE Wayland and X11 without root; wlroots & `uinput`/`evdev` deferred to Phase 4 `konnextd`. |
 | **Branch & CI Workflow** | Stacked phase branches + CI on all branches | `feat/phase-1-desktop-core` branches off `chore/phase-0-scaffold` (`main` untouched until PR requested); GitHub Actions CI runs on every pushed branch. |
 | **Pairing Default Grants** | `CapabilitySet::default_desk()` (`Kvm`, `Clipboard`, `Files`) pre-checked | Pairing consent dialog shows explicit capability checkboxes with everyday desk basics pre-checked and sensitive ones (`Screen`, `Audio`, `Camera`, `Power`, `Unlock`) unchecked. |
 | **Desktop Close & Tray** | Hide to tray when tray host exists; else quit cleanly | Hides on close when `org.kde.StatusNotifierWatcher` / Win32 / macOS StatusBar is available (using XDG Background Portal + single-instance window raise), and quits cleanly if no tray host exists; configurable in `General`. |
 | **Incoming File Consent** | Hybrid: per-peer auto-accept + `2 GiB` cap | Per-peer `"Auto-accept files"` toggle: prompts `Accept / Decline` when off; auto-saves into sandboxed `~/Downloads/Konnext` up to configurable cap (`2 GiB` default, prompting above cap) with atomic `.part` + BLAKE3 verify, OS notification, and File Shelf entry when on. |
+
+---
+
+## Real CI Architecture (4 Tiers — all mandatory merge/release gates)
+
+| Tier | Feature flag | Environment | Scope |
+|---|---|---|---|
+| **1 Standard CI** | none | `ubuntu` + `windows` + `macos` runners (`xvfb-run dbus-run-session` on Linux) | Loopback QUIC/TLS, WebDAV + SFTP servers, PTY, filesystem sandbox + Trash, D-Bus, single-instance IPC |
+| **2 Privileged** | `tier-privileged` | Linux runner with root/`sudo` | Real FUSE mount, `v4l2loopback` real virtual-camera E2E |
+| **3 Desktop-session** | `tier-desktop-session` | Linux runner with a real Wayland compositor, XDG portals, PipeWire | `live_wayland_input_capture_portal_opens_eis` (body unchanged), screen capture, audio, input, clipboard, display, camera permission |
+| **4 Hardware-in-the-loop** | `tier-hil` | Self-hosted runner with physical camera/mic/display | Reports **BLOCKED / NOT EXECUTED** (job fails the gate, never passes) when hardware is absent |
+
+The features are declared in `crates/konnext-platform/Cargo.toml`; a tier job runs `cargo test --workspace --features konnext-platform/tier-<name>`. `grep -rn "#\[ignore" crates/` must return nothing.
+
+## Phase 2 Dependency Pins (`[workspace.dependencies]`, verified with `cargo info` + `cargo deny check`)
+
+| Crate | Version | Why |
+|---|---|---|
+| `portable-pty` | 0.9 | Cross-platform PTY (Unix ptys + Windows ConPTY) for `Terminal`; MIT. |
+| `trash` | 5.4 | OS Trash on Linux (freedesktop), Windows, macOS so Drive deletions never `unlink`; MIT. |
+| `cpal` | 0.18 | Cross-platform audio capture/playback; Apache-2.0. **Linux needs `libasound2-dev` in CI.** |
+| `gilrs` | 0.11 | Gamepad input for `Camera & Controller`; Apache-2.0/MIT. **Linux needs `libudev-dev` in CI.** |
+| `fuser` | 0.19, `default-features = false` | Pure-Rust FUSE client/server (Linux/macOS only → author puts it under `[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]`). Without `libfuse`/`libfuse3` features it needs **no `libfuse3-dev`/pkg-config**, so plain CI builds stay green; mounting uses `fusermount3` at runtime (Tier 2); MIT. |
+| `russh` 0.65 + `russh-sftp` 4.0 | `default-features = false, features = ["ring","flate2"]` | Pure-Rust SSH/SFTP server for `Mount`. `ring` matches the rest of the stack (no `aws-lc` cmake/NASM on Windows) and the `rsa` feature is left off (RUSTSEC-2023-0071); Ed25519 only; Apache-2.0. |
+| `dav-server` 0.12 | `default-features = false` | WebDAV protocol engine (PROPFIND/PUT/MOVE/…); the author implements `DavFileSystem` over the sandboxed share root so the built-in `localfs` (which would `unlink`) is off; Apache-2.0. |
+| `hyper` 1.13 + `hyper-util` 0.1 + `http-body-util` 0.1 | `server, http1` / `tokio` | HTTP/1 transport that serves `dav-server` on a loopback/LAN TCP listener; MIT. |
+| `time` 0.3 | `formatting` | UTC `YYYY-MM-DD HHMM` stamp in Drive conflict-copy names (already in the lockfile transitively); MIT/Apache-2.0. |
+
+`cargo deny check` is green with no `deny.toml` change (all licenses already allowed). The pins are workspace-only: each author adds `<crate>.workspace = true` only to the crate that uses it, so there are no unused-dependency warnings on any OS. Authors regenerate `Cargo.lock`; the integrator resolves lockfile merges with `cargo update -w`.
 
 ---
 

@@ -10,10 +10,17 @@ pub enum ToggleableModule {
     Notifications,
     Files,
     Drop,
+    Mirroring,
+    ShareScreen,
+    Apps,
+    Mount,
+    Audio,
+    CameraController,
+    Terminal,
 }
 
 impl ToggleableModule {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 15] = [
         Self::Mouse,
         Self::Keyboard,
         Self::Remote,
@@ -22,6 +29,13 @@ impl ToggleableModule {
         Self::Notifications,
         Self::Files,
         Self::Drop,
+        Self::Mirroring,
+        Self::ShareScreen,
+        Self::Apps,
+        Self::Mount,
+        Self::Audio,
+        Self::CameraController,
+        Self::Terminal,
     ];
 
     #[must_use]
@@ -35,6 +49,13 @@ impl ToggleableModule {
             Self::Notifications => "Notifications",
             Self::Files => "File Sharing",
             Self::Drop => "Drop",
+            Self::Mirroring => "Mirroring",
+            Self::ShareScreen => "Share screen",
+            Self::Apps => "Apps",
+            Self::Mount => "Mount",
+            Self::Audio => "Audio",
+            Self::CameraController => "Camera & Controller",
+            Self::Terminal => "Terminal",
         }
     }
 
@@ -49,6 +70,13 @@ impl ToggleableModule {
             Self::Notifications => "Mirrored notifications, quiet hours, and 2FA OTP extraction.",
             Self::Files => "File Shelf staging and BLAKE3-verified parallel transfers.",
             Self::Drop => "Persistent multi-device scratchpad for notes and quick files.",
+            Self::Mirroring => "View a peer's screen with laser pointer and pen annotations.",
+            Self::ShareScreen => "Share a monitor or window and add virtual displays.",
+            Self::Apps => "Browse peer windows and move them across monitors.",
+            Self::Mount => "Mount a peer's shared folder over WebDAV, SFTP, or FUSE.",
+            Self::Audio => "Stream system audio, per-app mixer, and media controls.",
+            Self::CameraController => "Use a peer's camera as a webcam and forward gamepads.",
+            Self::Terminal => "Opt-in remote shell with host approval and resource limits.",
         }
     }
 }

@@ -20,7 +20,7 @@
 ## Always-On Coding Rules
 
 - **Always use latest stable dependencies & toolchains:** Pin Cargo dependencies, `rustup` toolchains (`stable`), and GitHub Actions (`checkout@v7`, etc.) to their latest stable releases (verify via `cargo info` / `cargo update` / `gh release view` before choosing versions; no outdated pins). *(Owner rule, 2026-12-03.)*
-- **Zero mocks & no unverified stubs:** Never write mock structs, fake trait backends, or `MOCK_BACKEND` toggles, and never ship unresolved `shortcut:` stubs or leave remote CI runners unverified. Every test exercises real crypto, real loopback networking, real filesystem sandboxes, and real OS/compositor APIs (`dbus-run-session` / `xvfb-run` / Windows / macOS runners in CI; interactive OS-portal consent tests marked `#[ignore = "requires interactive desktop portal consent"]`). Watch remote CI (`gh run watch`) to 100% green across Linux, Windows, and macOS before finishing any push or phase. *(Owner rule, 2026-12-03.)*
+- **Zero mocks & no unverified stubs:** Never write mock structs, fake trait backends, or `MOCK_BACKEND` toggles, and never ship unresolved `shortcut:` stubs or leave remote CI runners unverified. Every test exercises real crypto, real loopback networking, real filesystem sandboxes, and real OS/compositor APIs. **Zero `#[ignore]` tests anywhere** (`grep -rn "#\[ignore" crates/` must stay empty): a test that needs a privileged runner, a live desktop session, or hardware is gated at compile time by a `tier-*` Cargo feature and runs for real in its own mandatory CI tier (see *Real CI Tiers* below), never skipped and never silently `return Ok(())`. Watch remote CI (`gh run watch`) to 100% green across Linux, Windows, and macOS before finishing any push or phase. *(Owner rule, 2026-12-03.)*
 - Apply **`ponytail` (`full`)** on every coding turn: smallest complete change, no premature "for later" code, `shortcut: <limit>, <when to upgrade>` comments on temporary limits, and end coding replies with 1–2 lines noting anything skipped/not checked and any risk. *(Receipt: missed on `feat/phase-1-detect`, 2026-11-29.)*
 - Maintain a **Run Journal** in [docs/journal.md](docs/journal.md): after every run, append a concise entry recording **Before** (what existed), **During** (what was changed/verified), and **End** (final state, tests, and branch/commit). *(User rule, 2026-11-29.)*
 - **Commit when tests pass & push completed phases:** Whenever all verification tests pass on a non-`main` topic branch, commit cleanly using Conventional Commits via heredoc (`git commit -F -`, never `-m "..."` with backticks) without waiting for a request; upon completion of a phase, push the verified topic branch to `origin` (never commit or push directly to `main`; PRs only on request). *(User rule, 2026-12-03.)*
@@ -37,3 +37,14 @@
 | Finishing a run or completing a phase | Update [docs/plan.md](docs/plan.md) status, append **Before / During / End** to [docs/journal.md](docs/journal.md), commit verified work, push branch to `origin`, and `gh run watch --exit-status` to 100% green across all OS runners | [docs/journal.md](docs/journal.md) + `commit` + `git-pushing` |
 | Reviewing changes or a PR | Full plain-English quality & lean review with concrete failure cases | `ponytail-review` |
 | Editing CI/CD workflows or packaging | Keep toolchain floor `1.100`, latest stable Action tags, zero warnings, and all gates (`fmt`, `clippy`, `test`, `cargo-deny`, `packaging-lint`) | `ci-cd-and-automation` |
+
+## Real CI Tiers (every tier is a mandatory merge/release gate)
+
+| Tier | Cargo feature | Runs | Real resources exercised |
+|---|---|---|---|
+| **1 Standard CI** | *(none — default)* | `ubuntu` / `windows` / `macos` GitHub runners, `xvfb-run dbus-run-session` on Linux | Loopback QUIC/TLS, WebDAV/SFTP servers, PTY, filesystem sandboxes, D-Bus session, IPC |
+| **2 Privileged** | `tier-privileged` | Linux runner with `sudo`/root | Real FUSE mount (`/dev/fuse`) and `v4l2loopback` virtual-camera end-to-end |
+| **3 Desktop-session** | `tier-desktop-session` | Linux runner with a real Wayland compositor + XDG portals + PipeWire | `live_wayland_input_capture_portal_opens_eis`, screen capture, audio, input, clipboard, display, camera permission flows |
+| **4 Hardware-in-the-loop** | `tier-hil` | Self-hosted runner with physical camera/mic/display | Physical camera, microphone, display. When hardware is absent the job reports **BLOCKED / NOT EXECUTED** and fails the gate; it never reports a pass. |
+
+Feature-gated tests must keep identical assertions to the real scenario; weakening a gated test to make a tier pass is forbidden.

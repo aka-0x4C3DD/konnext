@@ -130,9 +130,8 @@ async fn wayland_portal_proxies_probe_live_dbus_session() {
         .expect("probe XDG desktop portal proxies");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "tier-desktop-session"))]
 #[tokio::test]
-#[ignore = "requires interactive desktop portal consent"]
 async fn live_wayland_input_capture_portal_opens_eis() {
     let (remote, capture) = konnext_platform::display_kvm::probe_wayland_portals()
         .await

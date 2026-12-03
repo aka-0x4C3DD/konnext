@@ -1,12 +1,17 @@
+---
 name: CI
 
-on:
+"on":
   push:
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -21,6 +26,22 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --all -- --check
+
+  msrv:
+    name: Toolchain Floor (1.100)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux system headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev \
+            libx11-dev libxtst-dev libxi-dev libasound2-dev libudev-dev \
+            libpipewire-0.3-dev libclang-dev
+      - run: cargo check --workspace --all-targets --all-features
 
   clippy:
     name: Clippy (${{ matrix.os }})
@@ -37,11 +58,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux system headers
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev libx11-dev libxtst-dev libxi-dev
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev \
+            libx11-dev libxtst-dev libxi-dev libasound2-dev libudev-dev \
+            libpipewire-0.3-dev libclang-dev
+      - run: >-
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
 
   test:
-    name: Test (${{ matrix.os }})
+    name: Tier 1 - Standard CI (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -53,24 +80,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux headless session tools
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y xvfb dbus-x11 pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev libx11-dev libxtst-dev libxi-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            xvfb dbus-x11 pkg-config libdbus-1-dev libwayland-dev \
+            libxkbcommon-dev libx11-dev libxtst-dev libxi-dev \
+            libasound2-dev libudev-dev libpipewire-0.3-dev libclang-dev
       - name: Run workspace tests (Linux headless X11 + D-Bus)
         if: runner.os == 'Linux'
         run: xvfb-run -a dbus-run-session -- cargo test --workspace
       - name: Run workspace tests
         if: runner.os != 'Linux'
         run: cargo test --workspace
-
-  msrv:
-    name: Toolchain Floor (1.100)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.100
-      - uses: Swatinem/rust-cache@v2
-      - name: Install Linux system headers
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev libx11-dev libxtst-dev libxi-dev
-      - run: cargo check --workspace --all-targets
 
   deny:
     name: Cargo Deny
@@ -84,6 +105,99 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update && sudo apt-get install -y desktop-file-utils appstream
+      - name: Install desktop & shell lint tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y desktop-file-utils appstream shellcheck
       - run: desktop-file-validate packaging/linux/org.konnext.Konnext.desktop
-      - run: appstreamcli validate --no-net packaging/linux/org.konnext.Konnext.metainfo.xml
+      - run: >-
+          appstreamcli validate --no-net
+          packaging/linux/org.konnext.Konnext.metainfo.xml
+      - run: shellcheck scripts/ci/*.sh
+
+  privileged:
+    name: Tier 2 - Privileged (FUSE + v4l2loopback)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install FUSE, v4l2loopback DKMS & kernel headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            xvfb dbus-x11 pkg-config libdbus-1-dev libwayland-dev \
+            libxkbcommon-dev libx11-dev libxtst-dev libxi-dev \
+            libasound2-dev libudev-dev libpipewire-0.3-dev libclang-dev \
+            dkms build-essential fuse3 v4l2loopback-dkms v4l2loopback-utils \
+            "linux-headers-$(uname -r)" || {
+              printf 'BLOCKED/NOT EXECUTED: %s\n' \
+                "failed to install fuse3/v4l2loopback/headers ($(uname -r))" >&2
+              exit 1
+            }
+      - name: Load fuse, uinput & v4l2loopback kernel modules
+        run: |
+          printf '%s\n' \
+            'KERNEL=="uinput", MODE="0666"' \
+            'SUBSYSTEM=="input", KERNEL=="event*", MODE="0666"' |
+            sudo tee /etc/udev/rules.d/99-konnext-ci.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo modprobe fuse || {
+            printf 'BLOCKED/NOT EXECUTED: %s\n' \
+              "failed to modprobe fuse on $(uname -r)" >&2
+            exit 1
+          }
+          sudo modprobe uinput || {
+            printf 'BLOCKED/NOT EXECUTED: %s\n' \
+              "failed to modprobe uinput on $(uname -r)" >&2
+            exit 1
+          }
+          sudo modprobe v4l2loopback devices=1 video_nr=10 \
+            card_label="Konnext Virtual Cam" exclusive_caps=1 || {
+            dkms status || true
+            printf 'BLOCKED/NOT EXECUTED: %s\n' \
+              "failed to modprobe v4l2loopback on $(uname -r)" >&2
+            exit 1
+          }
+          sudo chmod 0666 /dev/fuse /dev/uinput /dev/video10 || {
+            ls -la /dev/fuse /dev/uinput /dev/video* || true
+            printf 'BLOCKED/NOT EXECUTED: %s\n' \
+              "/dev/fuse, /dev/uinput, or /dev/video10 missing" >&2
+            exit 1
+          }
+          if ! grep -qx 'user_allow_other' /etc/fuse.conf 2>/dev/null; then
+            echo 'user_allow_other' | sudo tee -a /etc/fuse.conf >/dev/null
+          fi
+      - name: Run Tier 2 privileged integration tests
+        run: >-
+          xvfb-run -a dbus-run-session --
+          cargo test --workspace --features konnext-platform/tier-privileged
+
+  desktop-session:
+    name: Tier 3 - Desktop Session (Wayland + Portals + PipeWire)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install headless GNOME Wayland, PipeWire & portal packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev \
+            libx11-dev libxtst-dev libxi-dev libasound2-dev libudev-dev \
+            libpipewire-0.3-dev libclang-dev dbus-daemon dbus-x11 systemd \
+            pipewire pipewire-bin pipewire-alsa pipewire-pulse \
+            pulseaudio-utils alsa-utils wireplumber mutter xwayland \
+            xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk \
+            at-spi2-core gir1.2-atspi-2.0 python3-gi libegl-mesa0 \
+            libgl1-mesa-dri
+      - name: Run Tier 3 isolated Wayland desktop-session tests
+        run: ./scripts/ci/run-desktop-session-tests.sh
+
+  hil:
+    name: >-
+      Tier 4 - Hardware-in-the-Loop
+      (self-hosted HIL; BLOCKED without HIL runner)
+    if: vars.KONNEXT_HIL_RUNNER_AVAILABLE == 'true'
+    uses: ./.github/workflows/hil.yml

@@ -52,9 +52,24 @@ tier-privileged = []
 tier-desktop-session = []
 tier-hil = []
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile.workspace = true
 rcgen.workspace = true
+
+[[test]]
+name = "tier_privileged"
+required-features = ["tier-privileged"]
+
+[[test]]
+name = "tier_desktop_session"
+required-features = ["tier-desktop-session"]
+
+[[test]]
+name = "tier_hil"
+required-features = ["tier-hil"]
 
 [lints]
 workspace = true

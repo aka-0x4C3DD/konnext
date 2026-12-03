@@ -1,0 +1,38 @@
+---
+name: Hardware-in-the-Loop
+
+"on":
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hil-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  hil:
+    name: Tier 4 - Hardware-in-the-Loop
+    runs-on: [self-hosted, linux, hil]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify physical hardware & run Tier 4 HIL tests
+        run: |
+          if command -v xvfb-run >/dev/null 2>&1; then
+            xvfb-run -a dbus-run-session -- \
+              cargo test --workspace --features konnext-platform/tier-hil
+          elif command -v dbus-run-session >/dev/null 2>&1; then
+            dbus-run-session -- \
+              cargo test --workspace --features konnext-platform/tier-hil
+          else
+            printf 'BLOCKED/NOT EXECUTED: %s\n' \
+              "dbus-run-session missing on HIL runner" >&2
+            exit 1
+          fi

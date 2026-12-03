@@ -2767,6 +2767,7 @@ dependencies = [
  "keyring",
  "konnext-proto",
  "ksni",
+ "libc",
  "notify-rust",
  "objc2-core-foundation",
  "objc2-core-graphics",

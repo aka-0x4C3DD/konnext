@@ -90,6 +90,32 @@ fn pipewire_daemon_answers_on_its_socket() {
         out.status,
         String::from_utf8_lossy(&out.stderr)
     );
+    let nodes = Command::new("pw-cli")
+        .args(["ls", "Node"])
+        .output()
+        .unwrap_or_else(|err| blocked(&format!("pw-cli ls Node failed ({err})")));
+    let nodes_text = String::from_utf8_lossy(&nodes.stdout);
+    assert!(
+        nodes.status.success()
+            && nodes_text.contains("konnext-virtual-sink")
+            && nodes_text.contains("konnext-virtual-source"),
+        "PipeWire missing virtual audio sink/source: {nodes_text}"
+    );
+    let pactl = Command::new("pactl")
+        .arg("info")
+        .output()
+        .unwrap_or_else(|err| {
+            blocked(&format!(
+                "pactl not runnable ({err}); install pulseaudio-utils"
+            ))
+        });
+    let pactl_text = String::from_utf8_lossy(&pactl.stdout);
+    assert!(
+        pactl.status.success()
+            && pactl_text.contains("Default Sink: konnext-virtual-sink")
+            && pactl_text.contains("Default Source: konnext-virtual-source"),
+        "PipeWire-Pulse default sink/source mismatch: {pactl_text}"
+    );
 }
 
 #[test]

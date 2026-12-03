@@ -39,7 +39,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev \
-            libx11-dev libxtst-dev libxi-dev libasound2-dev libudev-dev
+            libx11-dev libxtst-dev libxi-dev libasound2-dev libudev-dev \
+            libpipewire-0.3-dev libclang-dev
       - run: cargo check --workspace --all-targets --all-features
 
   clippy:
@@ -61,7 +62,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev \
-            libx11-dev libxtst-dev libxi-dev libasound2-dev libudev-dev
+            libx11-dev libxtst-dev libxi-dev libasound2-dev libudev-dev \
+            libpipewire-0.3-dev libclang-dev
       - run: >-
           cargo clippy --workspace --all-targets --all-features -- -D warnings
 
@@ -83,7 +85,7 @@ jobs:
           sudo apt-get install -y \
             xvfb dbus-x11 pkg-config libdbus-1-dev libwayland-dev \
             libxkbcommon-dev libx11-dev libxtst-dev libxi-dev \
-            libasound2-dev libudev-dev
+            libasound2-dev libudev-dev libpipewire-0.3-dev libclang-dev
       - name: Run workspace tests (Linux headless X11 + D-Bus)
         if: runner.os == 'Linux'
         run: xvfb-run -a dbus-run-session -- cargo test --workspace
@@ -126,8 +128,8 @@ jobs:
           sudo apt-get install -y \
             xvfb dbus-x11 pkg-config libdbus-1-dev libwayland-dev \
             libxkbcommon-dev libx11-dev libxtst-dev libxi-dev \
-            libasound2-dev libudev-dev dkms build-essential fuse3 \
-            v4l2loopback-dkms v4l2loopback-utils \
+            libasound2-dev libudev-dev libpipewire-0.3-dev libclang-dev \
+            dkms build-essential fuse3 v4l2loopback-dkms v4l2loopback-utils \
             "linux-headers-$(uname -r)" || {
               printf 'BLOCKED/NOT EXECUTED: %s\n' \
                 "failed to install fuse3/v4l2loopback/headers ($(uname -r))" >&2
@@ -184,10 +186,12 @@ jobs:
           sudo apt-get install -y \
             pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev \
             libx11-dev libxtst-dev libxi-dev libasound2-dev libudev-dev \
-            dbus-daemon dbus-x11 systemd pipewire pipewire-bin wireplumber \
-            mutter xwayland xdg-desktop-portal xdg-desktop-portal-gnome \
-            xdg-desktop-portal-gtk at-spi2-core gir1.2-atspi-2.0 python3-gi \
-            libegl-mesa0 libgl1-mesa-dri
+            libpipewire-0.3-dev libclang-dev dbus-daemon dbus-x11 systemd \
+            pipewire pipewire-bin pipewire-alsa pipewire-pulse \
+            pulseaudio-utils alsa-utils wireplumber mutter xwayland \
+            xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk \
+            at-spi2-core gir1.2-atspi-2.0 python3-gi libegl-mesa0 \
+            libgl1-mesa-dri
       - name: Run Tier 3 isolated Wayland desktop-session tests
         run: ./scripts/ci/run-desktop-session-tests.sh
 

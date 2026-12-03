@@ -51,7 +51,8 @@ jobs:
           sudo apt-get install -y \
             rpm desktop-file-utils appstream fuse3 libfuse2t64 pkg-config \
             libdbus-1-dev libwayland-dev libxkbcommon-dev libx11-dev \
-            libxtst-dev libxi-dev libasound2-dev libudev-dev || true
+            libxtst-dev libxi-dev libasound2-dev libudev-dev \
+            libpipewire-0.3-dev libclang-dev || true
           cargo install --locked cargo-deb cargo-generate-rpm
       - name: Build release binary
         run: >-

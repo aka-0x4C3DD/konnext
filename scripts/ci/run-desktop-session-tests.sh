@@ -24,7 +24,7 @@ cleanup_outer() {
 }
 
 if [[ "${KONNEXT_SESSION_INNER:-}" != 1 ]]; then
-    for bin in dbus-run-session dbus-daemon busctl pipewire pw-cli wireplumber mutter python3 cargo; do
+    for bin in dbus-run-session dbus-daemon busctl pipewire pipewire-pulse pw-cli pactl wireplumber mutter python3 cargo; do
         command -v "$bin" >/dev/null || blocked "$bin not installed"
     done
     if ! command -v Xwayland >/dev/null 2>&1 && ! command -v Xvfb >/dev/null 2>&1; then
@@ -40,6 +40,47 @@ if [[ "${KONNEXT_SESSION_INNER:-}" != 1 ]]; then
     export XDG_RUNTIME_DIR="$root/run" XDG_CONFIG_HOME="$root/config" \
         XDG_DATA_HOME="$root/data" XDG_STATE_HOME="$root/state" XDG_CACHE_HOME="$root/cache"
     mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
+    mkdir -p "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d" "$XDG_CONFIG_HOME/alsa"
+
+    cat >"$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/10-konnext-virtual-audio.conf" <<'PWEOF'
+context.objects = [
+    { factory = adapter
+      args = {
+          factory.name     = support.null-audio-sink
+          node.name        = "konnext-virtual-sink"
+          node.description = "Konnext Virtual Output"
+          media.class      = "Audio/Sink"
+          object.linger    = true
+          audio.position   = [ FL FR ]
+      }
+    }
+    { factory = adapter
+      args = {
+          factory.name     = support.null-audio-sink
+          node.name        = "konnext-virtual-source"
+          node.description = "Konnext Virtual Input"
+          media.class      = "Audio/Source/Virtual"
+          object.linger    = true
+          audio.position   = [ FL FR ]
+      }
+    }
+]
+PWEOF
+
+    cat >"$XDG_CONFIG_HOME/alsa/asoundrc" <<'ALSAEOF'
+pcm.!default {
+    type pipewire
+    playback_node "-1"
+    capture_node  "-1"
+    hint {
+        show on
+        description "Konnext Isolated PipeWire Default Audio"
+    }
+}
+ctl.!default {
+    type pipewire
+}
+ALSAEOF
 
     unset DISPLAY WAYLAND_DISPLAY XAUTHORITY GNOME_SETUP_DISPLAY EGL_PLATFORM \
         XDG_SESSION_ID XDG_SEAT AT_SPI_BUS_ADDRESS PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR \
@@ -113,6 +154,12 @@ xdp_gtk="$(find_libexec xdg-desktop-portal-gtk || true)"
 start pipewire pipewire
 wait_for "PipeWire socket" 30 test -S "$XDG_RUNTIME_DIR/pipewire-0"
 start wireplumber wireplumber
+start pipewire-pulse pipewire-pulse
+wait_for "PipeWire-Pulse socket" 30 test -S "$XDG_RUNTIME_DIR/pulse/native"
+wait_for "konnext-virtual-sink in PipeWire" 20 bash -c 'pactl list short sinks | grep -q konnext-virtual-sink'
+wait_for "konnext-virtual-source in PipeWire" 20 bash -c 'pactl list short sources | grep -q konnext-virtual-source'
+pactl set-default-sink konnext-virtual-sink || blocked "failed to set konnext-virtual-sink as default sink"
+pactl set-default-source konnext-virtual-source || blocked "failed to set konnext-virtual-source as default source"
 
 start atspi "$a11y_launcher" --launch-immediately
 wait_for "org.a11y.Bus on the session bus" 20 owned org.a11y.Bus

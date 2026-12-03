@@ -1,0 +1,141 @@
+//! Real PTY tests (Tier 1): every test drives the user's real login shell or a real child
+//! process through a real OS pseudo-terminal.
+
+use std::time::{Duration, Instant};
+
+use konnext_platform::pty_terminal::{PtyEvent, PtyProgram, PtySession};
+use konnext_proto::terminal::MAX_PTY_CHUNK_BYTES;
+use tokio::sync::mpsc::Receiver;
+
+const WAIT: Duration = Duration::from_secs(30);
+
+/// Collect output until `needle` appears; panics with the transcript on timeout.
+async fn read_until(rx: &mut Receiver<PtyEvent>, needle: &str) -> String {
+    let deadline = Instant::now() + WAIT;
+    let mut seen = String::new();
+    while Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(250), rx.recv()).await {
+            Ok(Some(PtyEvent::Output(bytes))) => {
+                seen.push_str(&String::from_utf8_lossy(&bytes));
+                if seen.contains(needle) {
+                    return seen;
+                }
+            }
+            Ok(Some(PtyEvent::Exited(code))) => panic!("shell exited {code:?} early: {seen:?}"),
+            Ok(None) => panic!("event stream closed: {seen:?}"),
+            Err(_) => {}
+        }
+    }
+    panic!("timed out waiting for {needle:?}; saw {seen:?}");
+}
+
+async fn wait_exit(rx: &mut Receiver<PtyEvent>) -> (Option<i32>, usize, usize) {
+    let (mut total, mut biggest) = (0, 0);
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        match tokio::time::timeout(Duration::from_millis(250), rx.recv()).await {
+            Ok(Some(PtyEvent::Output(b))) => {
+                total += b.len();
+                biggest = biggest.max(b.len());
+            }
+            Ok(Some(PtyEvent::Exited(code))) => return (code, total, biggest),
+            Ok(None) => panic!("stream closed before Exited"),
+            Err(_) => {}
+        }
+    }
+    panic!("child did not exit in time");
+}
+
+/// The typed command line is echoed by the tty, so the marker is assembled by the shell
+/// (`O''K` / `O^K` is only `OK` once the shell has really executed the command).
+fn echo_command() -> &'static str {
+    if cfg!(windows) {
+        "echo KONNEXT_PTY_O^K\r\n"
+    } else {
+        "echo KONNEXT_PTY_O''K\n"
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn real_login_shell_runs_echo_and_exits_with_status() {
+    let (session, mut rx) = PtySession::spawn(&PtyProgram::LoginShell, 80, 24).unwrap();
+    assert!(session.process_id().is_some());
+    session.write_input(echo_command().as_bytes()).unwrap();
+    // `KONNEXT_PTY_OK` can only come from execution, not from the echoed input.
+    let seen = read_until(&mut rx, "KONNEXT_PTY_OK").await;
+    assert!(seen.contains("KONNEXT_PTY_OK"));
+
+    let exit = if cfg!(windows) {
+        "exit 7\r\n"
+    } else {
+        "exit 7\n"
+    };
+    session.write_input(exit.as_bytes()).unwrap();
+    let (code, _, _) = wait_exit(&mut rx).await;
+    assert_eq!(code, Some(7));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn real_pty_resize_is_visible_to_the_child() {
+    let (session, mut rx) = PtySession::spawn(&PtyProgram::LoginShell, 80, 24).unwrap();
+    session.write_input(echo_command().as_bytes()).unwrap();
+    read_until(&mut rx, "KONNEXT_PTY_OK").await;
+
+    session.resize(101, 33).unwrap();
+    let (query, needle) = if cfg!(windows) {
+        ("mode con\r\n", "Columns:")
+    } else {
+        ("stty size\n", "33 101")
+    };
+    session.write_input(query.as_bytes()).unwrap();
+    let seen = read_until(&mut rx, needle).await;
+    if cfg!(windows) {
+        assert!(seen.contains("101") && seen.contains("33"), "{seen:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn out_of_range_sizes_are_rejected_before_spawning() {
+    assert!(PtySession::spawn(&PtyProgram::LoginShell, 0, 24).is_err());
+    assert!(PtySession::spawn(&PtyProgram::LoginShell, 80, 1001).is_err());
+    assert!(PtySession::spawn(&PtyProgram::Exec(vec![]), 80, 24).is_err());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn output_is_chunked_to_the_protocol_maximum() {
+    let program = PtyProgram::Exec(vec![
+        "head".into(),
+        "-c".into(),
+        "300000".into(),
+        "/dev/zero".into(),
+    ]);
+    let (_session, mut rx) = PtySession::spawn(&program, 80, 24).unwrap();
+    let (code, total, biggest) = wait_exit(&mut rx).await;
+    assert_eq!(code, Some(0));
+    assert_eq!(total, 300_000);
+    assert!(biggest <= MAX_PTY_CHUNK_BYTES, "chunk of {biggest} bytes");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn dropping_the_session_kills_and_reaps_the_child() {
+    let program = PtyProgram::Exec(vec!["sleep".into(), "1000".into()]);
+    let (session, mut rx) = PtySession::spawn(&program, 80, 24).unwrap();
+    let pid = session.process_id().expect("child pid");
+    #[cfg(target_os = "linux")]
+    assert!(std::path::Path::new(&format!("/proc/{pid}")).exists());
+    drop(session);
+
+    let (code, _, _) = wait_exit(&mut rx).await;
+    assert_eq!(code, None, "killed by signal, not a normal exit status");
+    #[cfg(target_os = "linux")]
+    {
+        let proc_dir = std::path::PathBuf::from(format!("/proc/{pid}"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while proc_dir.exists() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!proc_dir.exists(), "child {pid} still present (zombie?)");
+    }
+}

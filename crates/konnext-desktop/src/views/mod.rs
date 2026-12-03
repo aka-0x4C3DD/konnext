@@ -11,6 +11,7 @@ pub mod notifications;
 pub mod overview;
 pub mod remote;
 pub mod search;
+pub mod terminal;
 
 use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Theme};

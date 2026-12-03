@@ -151,7 +151,7 @@ pub fn spawn_desktop_tray()
     let mut rgba = Vec::with_capacity(16 * 16 * 4);
     for y in 0..16u8 {
         for x in 0..16u8 {
-            let border = x < 2 || x >= 14 || y < 2 || y >= 14;
+            let border = !(2..14).contains(&x) || !(2..14).contains(&y);
             let dot = (6..=9).contains(&x) && (6..=9).contains(&y);
             if border || dot {
                 rgba.extend_from_slice(&[28, 113, 216, 255]);

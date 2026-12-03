@@ -2911,6 +2911,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "ashpd",
+ "blake3",
  "cpal",
  "dark-light",
  "directories",
@@ -2936,6 +2937,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "tray-icon",
+ "uuid",
  "windows 0.101.0",
  "x11rb 0.14.0",
  "zbus 6.6.0",

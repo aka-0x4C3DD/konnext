@@ -1,5 +1,7 @@
 pub mod activity;
 pub mod clipboard;
+pub mod drive;
+pub mod drive_sync;
 pub mod drop_room;
 pub mod engine;
 pub mod error;

@@ -3,9 +3,12 @@ pub mod display_kvm;
 pub mod error;
 pub mod keystore;
 pub mod logging;
+pub mod mount_fs;
 pub mod os_open;
+pub mod shared_root;
 pub mod single_instance;
 pub mod theme;
+pub mod trash_ops;
 pub mod tray_notify;
 pub mod updater;
 

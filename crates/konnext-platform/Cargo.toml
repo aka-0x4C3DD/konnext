@@ -25,6 +25,8 @@ dark-light = "3.0"
 portable-pty.workspace = true
 cpal.workspace = true
 gilrs.workspace = true
+blake3.workspace = true
+uuid.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.7", features = ["wayland-data-control"] }

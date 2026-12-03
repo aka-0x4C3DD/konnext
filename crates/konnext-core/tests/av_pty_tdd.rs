@@ -635,16 +635,25 @@ async fn real_quic_terminal_session_runs_commands_resizes_and_reports_exit() {
     for msg in client.input(id, line.as_bytes()).unwrap() {
         viewer.send_control(&msg).await.unwrap();
     }
-    let needle = if cfg!(windows) { "Columns:" } else { "30 100" };
     pump_client(&viewer, &mut client, |c| {
-        c.session(id)
-            .unwrap()
-            .grid
-            .text_lines()
-            .iter()
-            .any(|l| l.contains(needle))
+        let lines = c.session(id).unwrap().grid.text_lines();
+        if cfg!(windows) {
+            lines
+                .iter()
+                .any(|l| l.contains("Lines:") && l.contains("30"))
+                && lines
+                    .iter()
+                    .any(|l| l.contains("Columns:") && l.contains("100"))
+        } else {
+            lines.iter().any(|l| l.contains("30 100"))
+        }
     })
     .await;
+    let grid_lines = client.session(id).unwrap().grid.text_lines();
+    assert!(
+        grid_lines.iter().any(|l| l.contains("30")) && grid_lines.iter().any(|l| l.contains("100")),
+        "{grid_lines:?}"
+    );
 
     for msg in client
         .input(id, format!("exit 3{}", enter()).as_bytes())

@@ -13,15 +13,19 @@ use tokio::sync::mpsc::Receiver;
 
 const WAIT: Duration = Duration::from_secs(30);
 
-/// Collect output until `needle` appears; panics with the transcript on timeout.
-async fn read_until(rx: &mut Receiver<PtyEvent>, needle: &str) -> String {
+/// Collect output until `pred` matches; panics with the transcript on timeout.
+async fn read_until_pred(
+    rx: &mut Receiver<PtyEvent>,
+    desc: &str,
+    mut pred: impl FnMut(&str) -> bool,
+) -> String {
     let deadline = Instant::now() + WAIT;
     let mut seen = String::new();
     while Instant::now() < deadline {
         match tokio::time::timeout(Duration::from_millis(250), rx.recv()).await {
             Ok(Some(PtyEvent::Output(bytes))) => {
                 seen.push_str(&String::from_utf8_lossy(&bytes));
-                if seen.contains(needle) {
+                if pred(&seen) {
                     return seen;
                 }
             }
@@ -30,7 +34,11 @@ async fn read_until(rx: &mut Receiver<PtyEvent>, needle: &str) -> String {
             Err(_) => {}
         }
     }
-    panic!("timed out waiting for {needle:?}; saw {seen:?}");
+    panic!("timed out waiting for {desc:?}; saw {seen:?}");
+}
+
+async fn read_until(rx: &mut Receiver<PtyEvent>, needle: &str) -> String {
+    read_until_pred(rx, needle, |s| s.contains(needle)).await
 }
 
 async fn wait_exit(rx: &mut Receiver<PtyEvent>) -> (Option<i32>, usize, usize) {
@@ -86,16 +94,26 @@ async fn real_pty_resize_is_visible_to_the_child() {
     read_until(&mut rx, "KONNEXT_PTY_OK").await;
 
     session.resize(101, 33).unwrap();
-    let (query, needle) = if cfg!(windows) {
-        ("mode con\r\n", "Columns:")
+    let query = if cfg!(windows) {
+        "mode con\r\n"
     } else {
-        ("stty size\n", "33 101")
+        "stty size\n"
     };
     session.write_input(query.as_bytes()).unwrap();
-    let seen = read_until(&mut rx, needle).await;
-    if cfg!(windows) {
-        assert!(seen.contains("101") && seen.contains("33"), "{seen:?}");
-    }
+    let seen = read_until_pred(&mut rx, "resized PTY 101x33", |s| {
+        if cfg!(windows) {
+            let has_rows = s.split("Lines:").nth(1).is_some_and(|r| r.contains("33"));
+            let has_cols = s
+                .split("Columns:")
+                .nth(1)
+                .is_some_and(|c| c.contains("101"));
+            has_rows && has_cols
+        } else {
+            s.contains("33 101")
+        }
+    })
+    .await;
+    assert!(seen.contains("33") && seen.contains("101"), "{seen:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

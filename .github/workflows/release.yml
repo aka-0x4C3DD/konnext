@@ -1,0 +1,203 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  APP_ID: org.konnext.Konnext
+  BIN_NAME: konnext
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            appimage_arch: x86_64
+          - arch: aarch64
+            target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            appimage_arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm desktop-file-utils appstream fuse3 libfuse2t64 || true
+          cargo install --locked cargo-deb cargo-generate-rpm
+      - name: Build release binary
+        run: cargo build --release --target ${{ matrix.target }} -p konnext-desktop
+      - name: Package tarball
+        run: |
+          mkdir -p dist stage/${{ env.BIN_NAME }}
+          cp target/${{ matrix.target }}/release/${{ env.BIN_NAME }} stage/${{ env.BIN_NAME }}/
+          cp LICENSE packaging/linux/${{ env.APP_ID }}.desktop packaging/linux/${{ env.APP_ID }}.metainfo.xml stage/${{ env.BIN_NAME }}/
+          tar -C stage -czf dist/${{ env.BIN_NAME }}-linux-${{ matrix.arch }}.tar.gz ${{ env.BIN_NAME }}
+      - name: Package .deb & .rpm
+        run: |
+          cargo deb -p konnext-desktop --target ${{ matrix.target }} -o dist/
+          cargo generate-rpm -p crates/konnext-desktop --target ${{ matrix.target }} -o dist/
+      - name: Package AppImage
+        run: |
+          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/metainfo
+          cp target/${{ matrix.target }}/release/${{ env.BIN_NAME }} AppDir/usr/bin/
+          cp packaging/linux/${{ env.APP_ID }}.desktop AppDir/usr/share/applications/
+          cp packaging/linux/${{ env.APP_ID }}.desktop AppDir/${{ env.APP_ID }}.desktop
+          cp packaging/linux/${{ env.APP_ID }}.metainfo.xml AppDir/usr/share/metainfo/
+          curl -fsSL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.appimage_arch }}.AppImage"
+          chmod +x appimagetool
+          ARCH=${{ matrix.appimage_arch }} ./appimagetool --appimage-extract-and-run AppDir dist/${{ env.BIN_NAME }}-linux-${{ matrix.arch }}.AppImage || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*
+
+  flatpak:
+    name: Linux Flatpak
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-24.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Flatpak bundle
+        run: |
+          flatpak-builder --user --disable-rofiles-fuse --repo=repo build-dir packaging/flatpak/org.konnext.Konnext.yml
+          mkdir -p dist
+          flatpak build-bundle repo dist/konnext.flatpak org.konnext.Konnext
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-flatpak
+          path: dist/*.flatpak
+
+  windows:
+    name: Windows (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-pc-windows-msvc
+          - arch: aarch64
+            target: aarch64-pc-windows-msvc
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --target ${{ matrix.target }} -p konnext-desktop
+      - name: Package portable .zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path "target/${{ matrix.target }}/release/konnext.exe","LICENSE" -DestinationPath "dist/konnext-windows-${{ matrix.arch }}.zip"
+      - name: Build .msi (WiX)
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix || true
+          wix build packaging/windows/main.wxs -d BinPath="target/${{ matrix.target }}/release/konnext.exe" -o "dist/konnext-windows-${{ matrix.arch }}.msi" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.arch }}
+          path: dist/*
+
+  macos:
+    name: macOS Universal
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Universal binary & .dmg
+        run: |
+          cargo build --release --target aarch64-apple-darwin -p konnext-desktop
+          cargo build --release --target x86_64-apple-darwin -p konnext-desktop
+          mkdir -p dist stage/Konnext.app/Contents/MacOS
+          lipo -create -output stage/Konnext.app/Contents/MacOS/konnext \
+            target/aarch64-apple-darwin/release/konnext \
+            target/x86_64-apple-darwin/release/konnext
+          cp packaging/macos/Info.plist stage/Konnext.app/Contents/Info.plist
+          codesign --force --deep --sign - stage/Konnext.app
+          tar -C stage -czf dist/konnext-macos-universal.tar.gz Konnext.app
+          hdiutil create -volname "Konnext" -srcfolder stage/Konnext.app -ov -format UDZO dist/konnext-macos-universal.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: dist/*
+
+  # Phase 3 activates Android (.apk), Android TV (.apk), F-Droid verification, and iOS (.ipa).
+
+  obs-publish:
+    name: Submit to openSUSE OBS
+    needs: linux
+    if: startsWith(github.ref, 'refs/tags/v') && vars.OBS_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Push OBS service & spec
+        env:
+          OSC_USER: ${{ secrets.OBS_USER }}
+          OSC_PASS: ${{ secrets.OBS_PASS }}
+          OBS_PROJECT: ${{ vars.OBS_PROJECT }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y osc
+          mkdir -p ~/.config/osc
+          printf "[general]\napiurl = https://api.opensuse.org\n[https://api.opensuse.org]\nuser = %s\npass = %s\n" "$OSC_USER" "$OSC_PASS" > ~/.config/osc/oscrc
+          osc co "$OBS_PROJECT" konnext
+          cp packaging/rpm/konnext.spec packaging/obs/_service "$OBS_PROJECT/konnext/"
+          cd "$OBS_PROJECT/konnext"
+          osc addremove
+          osc ci -m "Release ${GITHUB_REF_NAME}"
+
+  copr-publish:
+    name: Submit to Fedora COPR
+    needs: linux
+    if: startsWith(github.ref, 'refs/tags/v') && vars.COPR_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Trigger COPR SRPM build
+        env:
+          COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y copr-cli rpm
+          mkdir -p ~/.config
+          printf "%s\n" "$COPR_CONFIG" > ~/.config/copr
+          chmod 600 ~/.config/copr
+          VERSION="${GITHUB_REF_NAME#v}"
+          git archive --format=tar.gz --prefix="konnext-${VERSION}/" -o "konnext-${VERSION}.tar.gz" HEAD
+          rpmbuild -bs packaging/rpm/konnext.spec --define "_sourcedir $(pwd)" --define "_srcrpmdir $(pwd)"
+          copr-cli build "${{ vars.COPR_PROJECT }}" konnext-*.src.rpm
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [linux, flatpak, windows, macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: artifacts/**/*

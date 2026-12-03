@@ -1,0 +1,17 @@
+/target
+**/*.rs.bk
+.DS_Store
+Thumbs.db
+*.AppImage
+*.flatpak
+*.deb
+*.rpm
+*.msi
+*.dmg
+*.ipa
+*.apk
+.flatpak-builder/
+build-dir/
+*.swp
+*.swo
+.env

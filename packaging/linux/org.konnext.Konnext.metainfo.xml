@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.konnext.Konnext</id>
+  <name>Konnext</name>
+  <summary>Share mouse, keyboard, clipboard, files, and screens across devices</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="org.konnext">
+    <name>Konnext Contributors</name>
+  </developer>
+  <description>
+    <p>
+      Konnext connects your Linux, Windows, macOS, Android, and iOS devices into a single
+      encrypted desk without cloud accounts. Share your mouse and keyboard seamlessly across
+      monitors, synchronize clipboards safely, transfer files in parallel, and adapt natively
+      to your desktop or mobile environment.
+    </p>
+  </description>
+  <launchable type="desktop-id">org.konnext.Konnext.desktop</launchable>
+  <url type="homepage">https://github.com/aka-0x4C3DD/konnext</url>
+  <url type="bugtracker">https://github.com/aka-0x4C3DD/konnext/issues</url>
+  <url type="vcs-browser">https://github.com/aka-0x4C3DD/konnext</url>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-12-03">
+      <description>
+        <p>Initial workspace scaffold and packaging foundation.</p>
+      </description>
+    </release>
+  </releases>
+</component>

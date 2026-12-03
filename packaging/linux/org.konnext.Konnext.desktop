@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Konnext
+GenericName=Cross-Device KVM and Desk Continuity
+Comment=Share mouse, keyboard, clipboard, files, and screens across desktops and mobile devices
+Exec=konnext
+Icon=org.konnext.Konnext
+Terminal=false
+Categories=Network;RemoteAccess;
+StartupNotify=true
+SingleMainWindow=true
+Keywords=kvm;clipboard;files;remote;desk;

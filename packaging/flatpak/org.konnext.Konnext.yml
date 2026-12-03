@@ -1,0 +1,32 @@
+id: org.konnext.Konnext
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: konnext
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.kde.StatusNotifierWatcher
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/konnext/cargo
+modules:
+  - name: konnext
+    buildsystem: simple
+    build-commands:
+      - cargo build --release --offline -p konnext-desktop
+      - install -Dm755 target/release/konnext /app/bin/konnext
+      - install -Dm644 packaging/linux/org.konnext.Konnext.desktop /app/share/applications/org.konnext.Konnext.desktop
+      - install -Dm644 packaging/linux/org.konnext.Konnext.metainfo.xml /app/share/metainfo/org.konnext.Konnext.metainfo.xml
+    sources:
+      - type: dir
+        path: ../..

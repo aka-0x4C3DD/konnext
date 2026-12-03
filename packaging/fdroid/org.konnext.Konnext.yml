@@ -1,0 +1,37 @@
+Categories:
+  - Connectivity
+  - System
+License: GPL-3.0-or-later
+AuthorName: Konnext Contributors
+WebSite: https://github.com/aka-0x4C3DD/konnext
+SourceCode: https://github.com/aka-0x4C3DD/konnext
+IssueTracker: https://github.com/aka-0x4C3DD/konnext/issues
+Changelog: https://github.com/aka-0x4C3DD/konnext/releases
+
+AutoName: Konnext
+Summary: Share mouse, keyboard, clipboard, files, and screens across devices
+
+Description: |-
+  Konnext connects your computers and mobile devices into one encrypted desk
+  without cloud accounts, featuring native Material 3 styling via Slint on
+  Android and Android TV.
+
+RepoType: git
+Repo: https://github.com/aka-0x4C3DD/konnext.git
+
+# Phase 3 populates Android Gradle + cargo-ndk build steps for crates/konnext-mobile.
+Builds:
+  - versionName: 0.1.0
+    versionCode: 1
+    commit: v0.1.0
+    subdir: mobile/android
+    sudo:
+      - apt-get update
+      - apt-get install -y curl build-essential
+    gradle:
+      - yes
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 0.1.0
+CurrentVersionCode: 1

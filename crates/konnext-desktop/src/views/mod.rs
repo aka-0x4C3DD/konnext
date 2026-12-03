@@ -1,16 +1,19 @@
 pub mod about;
 pub mod activity;
+pub mod apps;
 pub mod clipboard;
 pub mod connection;
 pub mod drop;
 pub mod files;
 pub mod general;
 pub mod keyboard;
+pub mod mirroring;
 pub mod mouse;
 pub mod notifications;
 pub mod overview;
 pub mod remote;
 pub mod search;
+pub mod share_screen;
 
 use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Theme};

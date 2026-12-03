@@ -1,0 +1,29 @@
+[package]
+name = "konnext-net"
+description = "QUIC mutual-TLS transport, parallel BLAKE3 sandboxed transfers, and LAN discovery for Konnext"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+konnext-proto = { version = "0.1.0", path = "../konnext-proto" }
+tokio.workspace = true
+quinn.workspace = true
+rustls.workspace = true
+blake3.workspace = true
+bytes.workspace = true
+postcard.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+mdns-sd.workspace = true
+if-addrs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

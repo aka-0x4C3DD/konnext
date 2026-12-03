@@ -8,5 +8,6 @@ pub mod modmap;
 pub mod modules;
 pub mod notifications;
 pub mod otp;
+pub mod screen_apps;
 pub mod shelf;
 pub mod store;

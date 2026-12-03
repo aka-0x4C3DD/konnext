@@ -1,0 +1,142 @@
+//! Extended / virtual display management (at most [`MAX_VIRTUAL_DISPLAYS`]).
+//!
+//! * **Linux X11** – real `RandR` 1.5 `SetMonitor` / `DeleteMonitor` (`x11` module).
+//! * **Linux Wayland** – mutter virtual monitor / portal `ScreenCast` virtual source (`wayland`).
+//! * **Windows** – there is no documented user-space API to create a display; that needs a
+//!   signed Indirect Display Driver (IddCx) installed by the user. Requests fail with an explicit
+//!   [`PlatformError`]; nothing is faked.
+//! * **macOS** – `CGVirtualDisplay` is private/undocumented API and unavailable to sandboxed or
+//!   notarised apps, so requests fail with an explicit [`PlatformError`].
+
+use std::collections::BTreeMap;
+
+use konnext_proto::screen::{MAX_VIRTUAL_DISPLAYS, VirtualDisplayConfig};
+
+use crate::error::PlatformError;
+
+#[cfg(target_os = "linux")]
+pub mod wayland;
+#[cfg(target_os = "linux")]
+pub mod x11;
+
+pub(crate) fn display_err(msg: impl Into<String>) -> PlatformError {
+    PlatformError::DisplayKvm(format!("virtual display: {}", msg.into()))
+}
+
+enum Backend {
+    #[cfg(target_os = "linux")]
+    X11(x11::RandrMonitors),
+    #[cfg(target_os = "linux")]
+    Wayland(wayland::WaylandVirtualDisplays),
+    #[cfg(not(target_os = "linux"))]
+    Unsupported(&'static str),
+}
+
+/// Owns the live virtual displays of this device and enforces [`MAX_VIRTUAL_DISPLAYS`].
+pub struct VirtualDisplayManager {
+    backend: Backend,
+    displays: BTreeMap<u8, VirtualDisplayConfig>,
+}
+
+impl VirtualDisplayManager {
+    /// Pick the backend for the running session (Wayland session -> Wayland, else X11).
+    pub async fn detect() -> Result<Self, PlatformError> {
+        #[cfg(target_os = "linux")]
+        {
+            if crate::screen_capture::wayland::is_wayland_session() {
+                return Ok(Self::with_backend(Backend::Wayland(
+                    wayland::WaylandVirtualDisplays::connect().await?,
+                )));
+            }
+            Self::x11()
+        }
+        #[cfg(target_os = "windows")]
+        {
+            Ok(Self::with_backend(Backend::Unsupported(
+                "Windows has no user-space virtual display API (needs a signed Indirect Display Driver)",
+            )))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Ok(Self::with_backend(Backend::Unsupported(
+                "macOS exposes no public virtual display API (CGVirtualDisplay is private)",
+            )))
+        }
+    }
+
+    /// Force the X11 `RandR` backend (needs `$DISPLAY` with `RandR` >= 1.5).
+    #[cfg(target_os = "linux")]
+    pub fn x11() -> Result<Self, PlatformError> {
+        Ok(Self::with_backend(Backend::X11(
+            x11::RandrMonitors::connect()?,
+        )))
+    }
+
+    fn with_backend(backend: Backend) -> Self {
+        Self {
+            backend,
+            displays: BTreeMap::new(),
+        }
+    }
+
+    /// Create, update or (when `enabled == false`) remove the display `cfg.id`.
+    pub async fn apply(&mut self, cfg: VirtualDisplayConfig) -> Result<(), PlatformError> {
+        cfg.validate()?;
+        if !self.displays.contains_key(&cfg.id) && self.displays.len() >= MAX_VIRTUAL_DISPLAYS {
+            return Err(display_err(format!(
+                "at most {MAX_VIRTUAL_DISPLAYS} virtual displays are allowed"
+            )));
+        }
+        if cfg.enabled {
+            self.backend_create(&cfg).await?;
+        } else {
+            self.backend_remove(cfg.id).await?;
+        }
+        self.displays.insert(cfg.id, cfg);
+        Ok(())
+    }
+
+    /// Remove a display and forget its configuration.
+    pub async fn remove(&mut self, id: u8) -> Result<(), PlatformError> {
+        if !self.displays.contains_key(&id) {
+            return Err(display_err(format!("no virtual display with id {id}")));
+        }
+        self.backend_remove(id).await?;
+        self.displays.remove(&id);
+        Ok(())
+    }
+
+    /// Known configurations, ordered by id.
+    #[must_use]
+    pub fn configs(&self) -> Vec<VirtualDisplayConfig> {
+        self.displays.values().cloned().collect()
+    }
+
+    async fn backend_create(&mut self, cfg: &VirtualDisplayConfig) -> Result<(), PlatformError> {
+        match &mut self.backend {
+            #[cfg(target_os = "linux")]
+            Backend::X11(b) => b.create(cfg),
+            #[cfg(target_os = "linux")]
+            Backend::Wayland(b) => b.create(cfg).await,
+            #[cfg(not(target_os = "linux"))]
+            Backend::Unsupported(why) => {
+                let _ = cfg;
+                Err(display_err(*why))
+            }
+        }
+    }
+
+    async fn backend_remove(&mut self, id: u8) -> Result<(), PlatformError> {
+        match &mut self.backend {
+            #[cfg(target_os = "linux")]
+            Backend::X11(b) => b.remove(id),
+            #[cfg(target_os = "linux")]
+            Backend::Wayland(b) => b.remove(id).await,
+            #[cfg(not(target_os = "linux"))]
+            Backend::Unsupported(why) => {
+                let _ = id;
+                Err(display_err(*why))
+            }
+        }
+    }
+}

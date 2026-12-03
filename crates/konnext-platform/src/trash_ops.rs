@@ -13,7 +13,7 @@ pub fn move_to_trash(path: &Path) -> Result<(), PlatformError> {
     match trash::delete(path) {
         Ok(()) => Ok(()),
         #[cfg(target_os = "linux")]
-        Err(first) => freedesktop::trash_into_home(path).map_err(|fallback| {
+        Err(first) => freedesktop::trash_into_home(path).map(|_| ()).map_err(|fallback| {
             PlatformError::Io(std::io::Error::other(format!(
                 "OS trash failed ({first}); FreeDesktop fallback failed ({fallback})"
             )))
@@ -37,7 +37,6 @@ pub mod freedesktop {
     use std::sync::Mutex;
 
     use time::OffsetDateTime;
-    use time::macros::format_description;
 
     static NAME_LOCK: Mutex<()> = Mutex::new(());
 
@@ -63,8 +62,13 @@ pub mod freedesktop {
         fs::create_dir_all(&files)?;
         fs::create_dir_all(&info)?;
 
-        let _guard = NAME_LOCK.lock().map_err(|_| io::Error::other("trash lock poisoned"))?;
-        let base = abs.file_name().map(OsStrExt::as_bytes).unwrap_or_default().to_vec();
+        let _guard = NAME_LOCK
+            .lock()
+            .map_err(|_| io::Error::other("trash lock poisoned"))?;
+        let base = abs
+            .file_name()
+            .map_or_default(OsStrExt::as_bytes)
+            .to_vec();
         let mut n = 1u32;
         let (dest, info_path) = loop {
             let mut name = base.clone();
@@ -82,21 +86,24 @@ pub mod freedesktop {
         };
         // Rename first: a cross-device failure then leaves nothing behind.
         fs::rename(&abs, &dest)?;
-        let mut f = OpenOptions::new().write(true).create_new(true).open(&info_path)?;
-        f.write_all(trashinfo(&abs, now_local_or_utc()).as_bytes())?;
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&info_path)?;
+        f.write_all(trashinfo(&abs, OffsetDateTime::now_utc()).as_bytes())?;
         Ok(dest)
     }
 
-    fn now_local_or_utc() -> OffsetDateTime {
-        OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc())
-    }
-
     fn trashinfo(original: &Path, when: OffsetDateTime) -> String {
-        let stamp = when
-            .format(format_description!(
-                "[year]-[month]-[day]T[hour]:[minute]:[second]"
-            ))
-            .unwrap_or_default();
+        let stamp = format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+            when.year(),
+            u8::from(when.month()),
+            when.day(),
+            when.hour(),
+            when.minute(),
+            when.second()
+        );
         format!(
             "[Trash Info]\nPath={}\nDeletionDate={stamp}\n",
             percent_encode(original.as_os_str().as_bytes())

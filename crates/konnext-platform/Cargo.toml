@@ -37,12 +37,13 @@ arboard = "3.7"
 notify-rust = "4.19"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "UI_ViewManagement"] }
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Storage_Xps", "Win32_System_Threading", "UI_ViewManagement"] }
 tray-icon = "0.28"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-core-foundation = { version = "0.3", features = ["CFCGTypes"] }
-objc2-core-graphics = { version = "0.3", features = ["CGEvent", "CGEventTypes", "CGRemoteOperation", "CGDirectDisplay", "CGDisplayConfiguration", "CGError", "libc"] }
+objc2-application-services = { version = "0.3", default-features = false, features = ["std", "HIServices", "AXUIElement", "AXValue", "AXError", "libc"] }
+objc2-core-foundation = { version = "0.3", features = ["CFCGTypes", "CFArray", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-graphics = { version = "0.3", features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGDirectDisplay", "CGDisplayConfiguration", "CGError", "CGEvent", "CGEventTypes", "CGGeometry", "CGImage", "CGRemoteOperation", "CGWindow", "libc"] }
 tray-icon = "0.28"
 
 [features]

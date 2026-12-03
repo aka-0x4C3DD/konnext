@@ -1,6 +1,8 @@
 pub mod about;
 pub mod activity;
 pub mod apps;
+pub mod audio;
+pub mod camera_controller;
 pub mod clipboard;
 pub mod connection;
 pub mod drive_panel;
@@ -16,6 +18,7 @@ pub mod overview;
 pub mod remote;
 pub mod search;
 pub mod share_screen;
+pub mod terminal;
 
 use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Theme};

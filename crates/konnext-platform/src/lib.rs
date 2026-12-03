@@ -1,4 +1,6 @@
 pub mod app_windows;
+pub mod audio_media;
+pub mod camera_gamepad;
 pub mod clipboard;
 pub mod display_kvm;
 pub mod error;
@@ -6,6 +8,7 @@ pub mod keystore;
 pub mod logging;
 pub mod mount_fs;
 pub mod os_open;
+pub mod pty_terminal;
 pub mod screen_capture;
 pub mod shared_root;
 pub mod single_instance;

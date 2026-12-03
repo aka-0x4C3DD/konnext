@@ -133,11 +133,21 @@ jobs:
                 "failed to install fuse3/v4l2loopback/headers ($(uname -r))" >&2
               exit 1
             }
-      - name: Load fuse & v4l2loopback kernel modules
+      - name: Load fuse, uinput & v4l2loopback kernel modules
         run: |
+          printf '%s\n' \
+            'KERNEL=="uinput", MODE="0666"' \
+            'SUBSYSTEM=="input", KERNEL=="event*", MODE="0666"' |
+            sudo tee /etc/udev/rules.d/99-konnext-ci.rules >/dev/null
+          sudo udevadm control --reload-rules
           sudo modprobe fuse || {
             printf 'BLOCKED/NOT EXECUTED: %s\n' \
               "failed to modprobe fuse on $(uname -r)" >&2
+            exit 1
+          }
+          sudo modprobe uinput || {
+            printf 'BLOCKED/NOT EXECUTED: %s\n' \
+              "failed to modprobe uinput on $(uname -r)" >&2
             exit 1
           }
           sudo modprobe v4l2loopback devices=1 video_nr=10 \
@@ -147,10 +157,10 @@ jobs:
               "failed to modprobe v4l2loopback on $(uname -r)" >&2
             exit 1
           }
-          sudo chmod 0666 /dev/fuse /dev/video10 || {
-            ls -la /dev/fuse /dev/video* || true
+          sudo chmod 0666 /dev/fuse /dev/uinput /dev/video10 || {
+            ls -la /dev/fuse /dev/uinput /dev/video* || true
             printf 'BLOCKED/NOT EXECUTED: %s\n' \
-              "/dev/fuse or /dev/video10 missing after modprobe" >&2
+              "/dev/fuse, /dev/uinput, or /dev/video10 missing" >&2
             exit 1
           }
           if ! grep -qx 'user_allow_other' /etc/fuse.conf 2>/dev/null; then
@@ -175,7 +185,7 @@ jobs:
             pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev \
             libx11-dev libxtst-dev libxi-dev libasound2-dev libudev-dev \
             dbus-daemon dbus-x11 systemd pipewire pipewire-bin wireplumber \
-            mutter xdg-desktop-portal xdg-desktop-portal-gnome \
+            mutter xwayland xdg-desktop-portal xdg-desktop-portal-gnome \
             xdg-desktop-portal-gtk at-spi2-core gir1.2-atspi-2.0 python3-gi \
             libegl-mesa0 libgl1-mesa-dri
       - name: Run Tier 3 isolated Wayland desktop-session tests

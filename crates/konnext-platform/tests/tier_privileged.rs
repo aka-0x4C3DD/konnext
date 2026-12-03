@@ -18,6 +18,15 @@ fn dev_fuse_opens_read_write() {
 }
 
 #[test]
+fn dev_uinput_opens_for_write() {
+    if let Err(err) = OpenOptions::new().write(true).open("/dev/uinput") {
+        blocked(&format!(
+            "/dev/uinput not writable ({err}); needs the uinput module and device permissions"
+        ));
+    }
+}
+
+#[test]
 fn fusermount3_is_installed_and_runs() {
     match Command::new("fusermount3").arg("--version").output() {
         Ok(out) if out.status.success() => {

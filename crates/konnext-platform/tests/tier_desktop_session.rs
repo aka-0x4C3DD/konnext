@@ -112,6 +112,36 @@ fn wayland_compositor_socket_accepts_clients() {
     }
 }
 
+#[test]
+fn isolated_x11_display_supports_randr_1_5() {
+    use x11rb::{connection::Connection as _, protocol::randr::ConnectionExt as _};
+
+    let display = std::env::var("DISPLAY")
+        .unwrap_or_else(|_| blocked("DISPLAY unset: no isolated X11 server in this session"));
+    let (conn, screen_num) = x11rb::connect(Some(&display))
+        .unwrap_or_else(|err| blocked(&format!("X11 server {display} unreachable ({err})")));
+    let ver = conn
+        .randr_query_version(1, 5)
+        .unwrap_or_else(|err| blocked(&format!("RandR query failed on {display} ({err})")))
+        .reply()
+        .unwrap_or_else(|err| blocked(&format!("RandR unavailable on {display} ({err})")));
+    assert!(
+        (ver.major_version, ver.minor_version) >= (1, 5),
+        "RandR >= 1.5 required on {display}, got {}.{}",
+        ver.major_version,
+        ver.minor_version
+    );
+    let root = conn.setup().roots[screen_num].root;
+    conn.randr_get_monitors(root, false)
+        .unwrap_or_else(|err| {
+            blocked(&format!(
+                "RandR GetMonitors send failed on {display} ({err})"
+            ))
+        })
+        .reply()
+        .unwrap_or_else(|err| blocked(&format!("RandR GetMonitors failed on {display} ({err})")));
+}
+
 // org.gnome.Mutter.DisplayConfig.GetCurrentState: `ua((ssss)a(siiddada{sv})a{sv})
 // a(iiduba(ssss)a{sv})a{sv}`.
 #[derive(Deserialize, Type)]

@@ -27,6 +27,9 @@ if [[ "${KONNEXT_SESSION_INNER:-}" != 1 ]]; then
     for bin in dbus-run-session dbus-daemon busctl pipewire pw-cli wireplumber mutter python3 cargo; do
         command -v "$bin" >/dev/null || blocked "$bin not installed"
     done
+    if ! command -v Xwayland >/dev/null 2>&1 && ! command -v Xvfb >/dev/null 2>&1; then
+        blocked "neither Xwayland nor Xvfb installed (apt: xwayland or xvfb)"
+    fi
     python3 -c 'import gi; gi.require_version("Atspi", "2.0")' 2>/dev/null ||
         blocked "python3 Atspi bindings missing (apt: gir1.2-atspi-2.0 python3-gi; pacman: at-spi2-core python-gobject)"
 
@@ -139,9 +142,29 @@ wait_for "org.freedesktop.portal.Desktop on the session bus" 30 owned org.freede
 start consent python3 "$here/answer-portal-consent.py"
 sleep 0.5
 
-echo "== session ready: $WAYLAND_DISPLAY in $XDG_RUNTIME_DIR =="
-if (($# > 0)); then
-    cargo test --features konnext-platform/tier-desktop-session "$@"
+# Start an isolated X11 + RandR 1.5 server AFTER mutter + portals are up so
+# mutter/xdp-gnome remain pure Wayland (DISPLAY stays unset for session daemons
+# and is passed only to cargo test).
+x11_display_file="$root/x11.display"
+start_x11() {
+    "$@" >"$root/x11.log" 2>&1 3>"$x11_display_file" &
+    pids+=("$!")
+}
+if command -v Xwayland >/dev/null 2>&1; then
+    start_x11 Xwayland -geometry 1920x1080 -noreset -displayfd 3
 else
-    cargo test --workspace --features konnext-platform/tier-desktop-session
+    start_x11 Xvfb -screen 0 1920x1080x24 -nolisten tcp -noreset -displayfd 3
+fi
+wait_for "isolated X11 server (-displayfd)" 30 test -s "$x11_display_file"
+x11_num="$(tr -d '[:space:]' <"$x11_display_file")"
+[[ "$x11_num" =~ ^[0-9]+$ ]] || blocked "invalid X11 display number '$x11_num'"
+wait_for "X11 socket /tmp/.X11-unix/X$x11_num" 15 test -S "/tmp/.X11-unix/X$x11_num"
+python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.close()' \
+    "/tmp/.X11-unix/X$x11_num" || blocked "X11 socket /tmp/.X11-unix/X$x11_num refused connection"
+
+echo "== session ready: $WAYLAND_DISPLAY + DISPLAY=:$x11_num in $XDG_RUNTIME_DIR =="
+if (($# > 0)); then
+    DISPLAY=":$x11_num" cargo test --features konnext-platform/tier-desktop-session "$@"
+else
+    DISPLAY=":$x11_num" cargo test --workspace --features konnext-platform/tier-desktop-session
 fi

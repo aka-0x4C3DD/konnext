@@ -19,12 +19,15 @@ thiserror.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 time.workspace = true
+quinn.workspace = true
+png = "0.18"
 
 [dev-dependencies]
 tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 trash.workspace = true
+x11rb = "0.14"
 
 [lints]
 workspace = true

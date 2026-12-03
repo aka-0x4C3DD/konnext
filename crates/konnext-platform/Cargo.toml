@@ -1,0 +1,47 @@
+[package]
+name = "konnext-platform"
+description = "Native OS keystore, theme detection, guarded clipboard, KVM/display, tray, and single-instance bridges"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+konnext-proto = { version = "0.1.0", path = "../konnext-proto" }
+tokio.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+directories = "6.0"
+keyring = { version = "3.6", default-features = false, features = ["sync-secret-service", "crypto-rust", "apple-native", "windows-native"] }
+rfd = "0.18"
+dark-light = "3.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.7", features = ["wayland-data-control"] }
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "settings", "input_capture", "remote_desktop", "screencast", "background", "notification"] }
+zbus = "6.6"
+ksni = { version = "0.3", default-features = false, features = ["async-io"] }
+reis = { version = "0.7", features = ["tokio"] }
+x11rb = { version = "0.14", features = ["xtest", "xinput", "randr"] }
+notify-rust = "4.19"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+arboard = "3.7"
+notify-rust = "4.19"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "UI_ViewManagement"] }
+tray-icon = "0.28"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+tray-icon = "0.28"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

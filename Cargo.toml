@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/konnext-proto",
     "crates/konnext-net",
+    "crates/konnext-platform",
     "crates/konnext-desktop",
 ]
 

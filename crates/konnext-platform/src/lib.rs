@@ -1,0 +1,31 @@
+pub mod clipboard;
+pub mod display_kvm;
+pub mod error;
+pub mod keystore;
+pub mod single_instance;
+pub mod theme;
+pub mod tray_notify;
+
+use std::path::PathBuf;
+
+#[must_use]
+pub fn project_dirs() -> Option<directories::ProjectDirs> {
+    directories::ProjectDirs::from("org", "konnext", "Konnext")
+}
+
+pub async fn pick_files() -> Vec<PathBuf> {
+    rfd::AsyncFileDialog::new()
+        .pick_files()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|h| h.path().to_path_buf())
+        .collect()
+}
+
+pub async fn pick_folder() -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new()
+        .pick_folder()
+        .await
+        .map(|h| h.path().to_path_buf())
+}

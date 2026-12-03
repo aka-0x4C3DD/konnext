@@ -8,6 +8,7 @@ use x11rb::protocol::xproto::{
     Window,
 };
 use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
 
 use super::{monitor_index_for, truncate_utf8, window_err};
 use crate::display_kvm::enumerate_monitors;
@@ -25,7 +26,7 @@ fn atom(conn: &RustConnection, name: &str) -> Result<Atom, PlatformError> {
 fn property_bytes(
     conn: &RustConnection,
     window: Window,
-    property: Atom,
+    property: impl Into<Atom>,
     ty: impl Into<Atom>,
 ) -> Option<Vec<u8>> {
     let r = conn
@@ -40,8 +41,10 @@ fn window_list(conn: &RustConnection, root: Window) -> Result<Vec<Window>, Platf
     let client_list = atom(conn, "_NET_CLIENT_LIST")?;
     if let Some(bytes) = property_bytes(conn, root, client_list, AtomEnum::WINDOW) {
         return Ok(bytes
-            .chunks_exact(4)
-            .map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| u32::from_ne_bytes(c))
             .collect());
     }
     // No EWMH window manager: top-level windows are the root's children.
@@ -58,9 +61,7 @@ fn title_of(conn: &RustConnection, window: Window) -> Result<String, PlatformErr
     let utf8 = atom(conn, "UTF8_STRING")?;
     let raw = property_bytes(conn, window, net_name, utf8)
         .or_else(|| property_bytes(conn, window, AtomEnum::WM_NAME, AtomEnum::STRING));
-    Ok(raw
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_default())
+    Ok(raw.map_or_else(String::new, |b| String::from_utf8_lossy(&b).into_owned()))
 }
 
 fn app_name_of(conn: &RustConnection, window: Window) -> String {

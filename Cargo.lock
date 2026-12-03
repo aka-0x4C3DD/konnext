@@ -2709,6 +2709,8 @@ dependencies = [
  "konnext-net",
  "konnext-platform",
  "konnext-proto",
+ "png 0.18.1",
+ "quinn",
  "serde",
  "serde_json",
  "tempfile",
@@ -2716,6 +2718,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "x11rb 0.14.0",
 ]
 
 [[package]]

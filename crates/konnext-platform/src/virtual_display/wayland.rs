@@ -7,6 +7,7 @@ use crate::error::PlatformError;
 
 pub struct WaylandVirtualDisplays;
 
+#[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
 impl WaylandVirtualDisplays {
     pub async fn connect() -> Result<Self, PlatformError> {
         Err(display_err("Wayland virtual monitors are not wired yet"))

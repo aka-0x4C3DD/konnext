@@ -15,10 +15,16 @@ use crate::screen_capture::x11::connect;
 /// 25.4 mm per inch, at 96 dpi.
 const MM_PER_PIXEL_X1000: u64 = 265;
 
+struct ManagedMonitor {
+    name: Atom,
+    width: u16,
+    height: u16,
+}
+
 pub struct RandrMonitors {
     conn: RustConnection,
     root: Window,
-    names: BTreeMap<u8, Atom>,
+    monitors: BTreeMap<u8, ManagedMonitor>,
 }
 
 /// Name given to the `RandR` monitor backing virtual display `id`.
@@ -50,30 +56,63 @@ impl RandrMonitors {
         Ok(Self {
             conn,
             root,
-            names: BTreeMap::new(),
+            monitors: BTreeMap::new(),
         })
     }
 
-    /// Right edge of the current desktop, where extended displays are placed.
+    /// Right edge of physical/non-Konnext monitors, where extended displays start.
     fn desktop_right_edge(&self) -> Result<i16, PlatformError> {
-        let monitors = self
+        let reply = self
             .conn
             .randr_get_monitors(self.root, true)
             .map_err(|e| display_err(e.to_string()))?
             .reply()
             .map_err(|e| display_err(e.to_string()))?;
-        let edge = monitors
+        let edge = reply
             .monitors
             .iter()
-            .filter(|m| !self.names.values().any(|n| *n == m.name))
+            .filter(|m| !self.monitors.values().any(|v| v.name == m.name))
             .map(|m| i32::from(m.x) + i32::from(m.width))
             .max()
             .unwrap_or(0);
         i16::try_from(edge).map_err(|_| display_err("desktop too wide to extend"))
     }
 
+    /// Compute side-by-side extended coordinates, wrapping onto a new row if `i16::MAX` is reached.
+    fn placement_for(&self, id: u8, width: u16) -> Result<(i16, i16), PlatformError> {
+        let base_x = i32::from(self.desktop_right_edge()?);
+        let max_x = i32::from(i16::MAX);
+        let mut x = base_x;
+        let mut y = 0i32;
+        let mut row_h = 0i32;
+        for (&other_id, mon) in &self.monitors {
+            if other_id >= id {
+                break;
+            }
+            if x + i32::from(mon.width) > max_x {
+                x = base_x;
+                y = y.saturating_add(row_h.max(1));
+                row_h = 0;
+            }
+            x += i32::from(mon.width);
+            row_h = row_h.max(i32::from(mon.height));
+        }
+        if x + i32::from(width) > max_x {
+            x = base_x;
+            y = y.saturating_add(row_h.max(1));
+        }
+        Ok((
+            i16::try_from(x).map_err(|_| display_err("x position out of range"))?,
+            i16::try_from(y).map_err(|_| display_err("y position out of range"))?,
+        ))
+    }
+
     /// Create (or replace) the monitor for `cfg`, placed to the right of the real desktop.
     pub fn create(&mut self, cfg: &VirtualDisplayConfig) -> Result<(), PlatformError> {
+        let width =
+            u16::try_from(cfg.width).map_err(|_| display_err("width exceeds RandR range"))?;
+        let height =
+            u16::try_from(cfg.height).map_err(|_| display_err("height exceeds RandR range"))?;
         let name = self
             .conn
             .intern_atom(false, monitor_name(cfg.id).as_bytes())
@@ -81,24 +120,15 @@ impl RandrMonitors {
             .reply()
             .map_err(|e| display_err(e.to_string()))?
             .atom;
-        let stacked: i32 = self
-            .names
-            .iter()
-            .filter(|(id, _)| **id < cfg.id)
-            .count()
-            .try_into()
-            .unwrap_or(0);
-        let x = i32::from(self.desktop_right_edge()?) + stacked;
+        let (x, y) = self.placement_for(cfg.id, width)?;
         let info = randr::MonitorInfo {
             name,
             primary: false,
             automatic: false,
-            x: i16::try_from(x).map_err(|_| display_err("x position out of range"))?,
-            y: 0,
-            width: u16::try_from(cfg.width)
-                .map_err(|_| display_err("width exceeds RandR range"))?,
-            height: u16::try_from(cfg.height)
-                .map_err(|_| display_err("height exceeds RandR range"))?,
+            x,
+            y,
+            width,
+            height,
             width_in_millimeters: mm(cfg.width),
             height_in_millimeters: mm(cfg.height),
             outputs: Vec::new(),
@@ -108,17 +138,24 @@ impl RandrMonitors {
             .map_err(|e| display_err(e.to_string()))?
             .check()
             .map_err(|e| display_err(format!("SetMonitor rejected: {e}")))?;
-        self.names.insert(cfg.id, name);
+        self.monitors.insert(
+            cfg.id,
+            ManagedMonitor {
+                name,
+                width,
+                height,
+            },
+        );
         Ok(())
     }
 
     /// Delete the monitor for `id`; removing an id that was never enabled is a no-op.
     pub fn remove(&mut self, id: u8) -> Result<(), PlatformError> {
-        let Some(name) = self.names.remove(&id) else {
+        let Some(mon) = self.monitors.remove(&id) else {
             return Ok(());
         };
         self.conn
-            .randr_delete_monitor(self.root, name)
+            .randr_delete_monitor(self.root, mon.name)
             .map_err(|e| display_err(e.to_string()))?
             .check()
             .map_err(|e| display_err(format!("DeleteMonitor rejected: {e}")))
@@ -127,8 +164,8 @@ impl RandrMonitors {
 
 impl Drop for RandrMonitors {
     fn drop(&mut self) {
-        for name in std::mem::take(&mut self.names).into_values() {
-            if let Ok(cookie) = self.conn.randr_delete_monitor(self.root, name) {
+        for mon in std::mem::take(&mut self.monitors).into_values() {
+            if let Ok(cookie) = self.conn.randr_delete_monitor(self.root, mon.name) {
                 let _ = cookie.check();
             }
         }

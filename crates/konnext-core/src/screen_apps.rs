@@ -19,8 +19,8 @@ use konnext_platform::virtual_display::VirtualDisplayManager;
 use konnext_proto::error::ProtoError;
 use konnext_proto::message::{Envelope, MAX_CONTROL_FRAME_BYTES, decode_envelope, encode_envelope};
 use konnext_proto::screen::{
-    AnnotationAction, AppWindowList, FrameFormat, MAX_FRAME_PAYLOAD_BYTES, ScreenFrameMeta,
-    ScreenSource, ScreenStreamStart,
+    AnnotationAction, AppWindowList, FrameFormat, MAX_FRAME_PAYLOAD_BYTES, MoveWindowCommand,
+    ScreenFrameMeta, ScreenSource, ScreenStreamStart,
 };
 use konnext_proto::{AccessDenied, CapabilitySet};
 use thiserror::Error;
@@ -35,6 +35,8 @@ pub const MAX_STROKE_POINTS: usize = 4096;
 pub const MAX_PEN_WIDTH_PX: u8 = 64;
 /// Concurrent screen streams per peer.
 pub const MAX_STREAMS_PER_PEER: usize = 8;
+/// Decoded RGBA buffer ceiling (64 MiB: fits 5K RGBA8 while blocking PNG decompression bombs).
+pub const MAX_DECODED_FRAME_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum ScreenAppsError {
@@ -86,7 +88,7 @@ impl AnnotationBoard {
     }
 
     #[must_use]
-    pub fn strokes(&self) -> &VecDeque<Stroke> {
+    pub const fn strokes(&self) -> &VecDeque<Stroke> {
         &self.strokes
     }
 
@@ -139,7 +141,9 @@ impl AnnotationBoard {
                 }
                 stroke.points.push((x_norm, y_norm));
             }
-            AnnotationAction::StrokeEnd { stroke_id } => self.stroke_mut(stroke_id)?.finished = true,
+            AnnotationAction::StrokeEnd { stroke_id } => {
+                self.stroke_mut(stroke_id)?.finished = true;
+            }
             AnnotationAction::Clear => self.strokes.clear(),
         }
         Ok(())
@@ -184,6 +188,7 @@ impl AnnotationBoard {
 #[derive(Debug, Default)]
 pub struct ViewerSessions {
     mirroring: HashMap<Uuid, ScreenSource>,
+    requested_windows: HashSet<u64>,
     apps_open: bool,
 }
 
@@ -196,7 +201,9 @@ impl ViewerSessions {
     /// Record a Mirroring session before the `ScreenStreamStart` is sent.
     pub fn request_mirroring(&mut self, start: &ScreenStreamStart) -> Result<(), ScreenAppsError> {
         start.validate()?;
-        if self.mirroring.len() >= MAX_STREAMS_PER_PEER {
+        if !self.mirroring.contains_key(&start.stream_id)
+            && self.mirroring.len() >= MAX_STREAMS_PER_PEER
+        {
             return Err(ScreenAppsError::Unsolicited("too many concurrent streams"));
         }
         self.mirroring.insert(start.stream_id, start.source);
@@ -208,37 +215,77 @@ impl ViewerSessions {
         self.apps_open = true;
     }
 
+    /// Record a `MoveWindowCommand` before sending it; when `stream_to_peer` is set inside an
+    /// active Apps session, this authorises one incoming stream for `cmd.window_id`.
+    pub fn request_move_window(&mut self, cmd: &MoveWindowCommand) -> Result<(), ScreenAppsError> {
+        if !self.apps_open {
+            return Err(ScreenAppsError::Unsolicited(
+                "move window requires an open Apps session",
+            ));
+        }
+        if cmd.stream_to_peer {
+            self.requested_windows.insert(cmd.window_id);
+        }
+        Ok(())
+    }
+
     pub fn end_mirroring(&mut self, stream_id: Uuid) {
         self.mirroring.remove(&stream_id);
     }
 
     pub fn end_apps(&mut self) {
         self.apps_open = false;
-        self.mirroring.retain(|_, s| matches!(s, ScreenSource::Monitor { .. }));
+        self.requested_windows.clear();
+        self.mirroring
+            .retain(|_, s| matches!(s, ScreenSource::Monitor { .. }));
     }
 
-    /// Accept a frame header only for a requested stream (or a window stream inside an Apps session).
+    /// Accept a frame header only for a requested stream (or a requested window stream inside an
+    /// active Apps session).
     pub fn accept_frame_meta(&mut self, meta: &ScreenFrameMeta) -> Result<(), ScreenAppsError> {
+        meta.validate()?;
         match self.mirroring.get(&meta.stream_id) {
             Some(source) if *source == meta.source => Ok(()),
-            Some(_) => Err(ScreenAppsError::Unsolicited("frame source differs from request")),
-            None if self.apps_open
-                && matches!(meta.source, ScreenSource::Window { .. })
-                && self.mirroring.len() < MAX_STREAMS_PER_PEER =>
-            {
-                self.mirroring.insert(meta.stream_id, meta.source);
-                Ok(())
+            Some(_) => Err(ScreenAppsError::Unsolicited(
+                "frame source differs from request",
+            )),
+            None => {
+                if let ScreenSource::Window { window_id } = meta.source
+                    && self.apps_open
+                    && self.mirroring.len() < MAX_STREAMS_PER_PEER
+                    && self.requested_windows.remove(&window_id)
+                {
+                    self.mirroring.insert(meta.stream_id, meta.source);
+                    return Ok(());
+                }
+                Err(ScreenAppsError::Unsolicited(
+                    "frame for a stream we never requested",
+                ))
             }
-            None => Err(ScreenAppsError::Unsolicited("frame for a stream we never requested")),
         }
     }
 
     /// Accept an `AppWindowList` only while an Apps session is open.
-    pub fn accept_app_windows(&self, _list: &AppWindowList) -> Result<(), ScreenAppsError> {
+    pub fn accept_app_windows(&self, list: &AppWindowList) -> Result<(), ScreenAppsError> {
+        list.validate()?;
         if self.apps_open {
             Ok(())
         } else {
-            Err(ScreenAppsError::Unsolicited("window list without an Apps session"))
+            Err(ScreenAppsError::Unsolicited(
+                "window list without an Apps session",
+            ))
+        }
+    }
+
+    /// Gate a control-channel response (`ScreenFrame` or `AppWindows`) on the viewer side.
+    pub fn accept_control_envelope(&mut self, env: &Envelope) -> Result<(), ScreenAppsError> {
+        if env.is_host_request() {
+            return Err(ScreenAppsError::Unsolicited("host request sent to viewer"));
+        }
+        match env {
+            Envelope::ScreenFrame(meta) => self.accept_frame_meta(meta),
+            Envelope::AppWindows(list) => self.accept_app_windows(list),
+            _ => Err(ScreenAppsError::Unsolicited("not a viewer screen response")),
         }
     }
 }
@@ -280,8 +327,30 @@ impl ScreenHost {
     }
 
     #[must_use]
-    pub fn displays(&self) -> &VirtualDisplayManager {
+    pub const fn displays(&self) -> &VirtualDisplayManager {
         &self.displays
+    }
+
+    #[must_use]
+    pub const fn displays_mut(&mut self) -> &mut VirtualDisplayManager {
+        &mut self.displays
+    }
+
+    #[must_use]
+    pub const fn active_streams(&self) -> &HashSet<Uuid> {
+        &self.streams
+    }
+
+    /// Tear down all active streams, annotations, and virtual displays on capability revocation or
+    /// peer disconnect, returning the stopped stream IDs.
+    pub async fn revoke_or_disconnect(&mut self) -> Vec<Uuid> {
+        let stopped: Vec<Uuid> = self.streams.drain().collect();
+        self.board = AnnotationBoard::new();
+        if let Err(err) = self.displays.clear_all().await {
+            tracing::warn!(error = %err, "failed to clean up virtual displays on screen teardown");
+        }
+        tracing::info!(stopped_streams = stopped.len(), "screen host torn down");
+        stopped
     }
 
     /// Dispatch one peer envelope. `granted` is what *we* granted that peer.
@@ -290,34 +359,72 @@ impl ScreenHost {
         env: &Envelope,
         granted: CapabilitySet,
     ) -> Result<HostOutcome, ScreenAppsError> {
-        if !env.is_host_request() {
+        let is_screen_req = matches!(
+            env,
+            Envelope::ScreenStreamStart(_)
+                | Envelope::ScreenStreamStop(_)
+                | Envelope::ScreenAnnotation(_)
+                | Envelope::VirtualDisplay(_)
+                | Envelope::AppWindowListRequest
+                | Envelope::MoveWindow(_)
+        );
+        if !is_screen_req || !env.is_host_request() {
             return Err(ScreenAppsError::Unsolicited("not a screen host request"));
         }
-        if let Some(cap) = env.required_capability() {
-            granted.require(cap)?;
+        if let Some(cap) = env.required_capability()
+            && let Err(denied) = granted.require(cap)
+        {
+            tracing::warn!(?cap, "rejected screen host request lacking capability");
+            return Err(denied.into());
         }
+        self.dispatch_authorized(env).await
+    }
+
+    async fn dispatch_authorized(
+        &mut self,
+        env: &Envelope,
+    ) -> Result<HostOutcome, ScreenAppsError> {
         match env {
             Envelope::ScreenStreamStart(start) => {
                 start.validate()?;
-                if self.streams.len() >= MAX_STREAMS_PER_PEER {
+                if !self.streams.contains(&start.stream_id)
+                    && self.streams.len() >= MAX_STREAMS_PER_PEER
+                {
                     return Err(ScreenAppsError::Unsolicited("too many concurrent streams"));
                 }
                 self.streams.insert(start.stream_id);
+                tracing::info!(
+                    stream_id = %start.stream_id,
+                    source = ?start.source,
+                    fps = start.max_fps,
+                    "screen stream started"
+                );
                 Ok(HostOutcome::StartStream(start.clone()))
             }
             Envelope::ScreenStreamStop(stop) => {
                 self.streams.remove(&stop.stream_id);
+                tracing::info!(stream_id = %stop.stream_id, "screen stream stopped");
                 Ok(HostOutcome::StopStream(stop.stream_id))
             }
             Envelope::ScreenAnnotation(ev) => {
+                ev.validate()?;
                 if !self.streams.contains(&ev.stream_id) {
-                    return Err(ScreenAppsError::Unsolicited("annotation for unknown stream"));
+                    return Err(ScreenAppsError::Unsolicited(
+                        "annotation for unknown stream",
+                    ));
                 }
                 self.board.apply(&ev.action)?;
                 Ok(HostOutcome::Handled)
             }
             Envelope::VirtualDisplay(cfg) => {
                 self.displays.apply(cfg.clone()).await?;
+                tracing::info!(
+                    display_id = cfg.id,
+                    enabled = cfg.enabled,
+                    width = cfg.width,
+                    height = cfg.height,
+                    "virtual display updated"
+                );
                 Ok(HostOutcome::Handled)
             }
             Envelope::AppWindowListRequest => {
@@ -326,27 +433,40 @@ impl ScreenHost {
                 list.validate()?;
                 Ok(HostOutcome::Reply(Envelope::AppWindows(list)))
             }
-            Envelope::MoveWindow(cmd) => {
-                let cmd = *cmd;
-                blocking(move || app_windows::move_window(&cmd)).await?;
-                if !cmd.stream_to_peer {
-                    return Ok(HostOutcome::Handled);
-                }
-                let start = ScreenStreamStart {
-                    stream_id: Uuid::new_v4(),
-                    source: ScreenSource::Window {
-                        window_id: cmd.window_id,
-                    },
-                    format: FrameFormat::Png,
-                    max_fps: 10,
-                    max_width: 1920,
-                    max_height: 1080,
-                };
-                self.streams.insert(start.stream_id);
-                Ok(HostOutcome::StartStream(start))
-            }
+            Envelope::MoveWindow(cmd) => self.handle_move_window(*cmd).await,
             _ => Err(ScreenAppsError::Unsolicited("not a screen host request")),
         }
+    }
+
+    async fn handle_move_window(
+        &mut self,
+        cmd: MoveWindowCommand,
+    ) -> Result<HostOutcome, ScreenAppsError> {
+        if cmd.stream_to_peer && self.streams.len() >= MAX_STREAMS_PER_PEER {
+            return Err(ScreenAppsError::Unsolicited("too many concurrent streams"));
+        }
+        blocking(move || app_windows::move_window(&cmd)).await?;
+        tracing::info!(
+            window_id = cmd.window_id,
+            target_monitor_id = cmd.target_monitor_id,
+            stream_to_peer = cmd.stream_to_peer,
+            "moved host window"
+        );
+        if !cmd.stream_to_peer {
+            return Ok(HostOutcome::Handled);
+        }
+        let start = ScreenStreamStart {
+            stream_id: Uuid::new_v4(),
+            source: ScreenSource::Window {
+                window_id: cmd.window_id,
+            },
+            format: FrameFormat::Png,
+            max_fps: 10,
+            max_width: 1920,
+            max_height: 1080,
+        };
+        self.streams.insert(start.stream_id);
+        Ok(HostOutcome::StartStream(start))
     }
 }
 
@@ -388,15 +508,14 @@ fn encode_png(frame: &CapturedFrame) -> Result<Vec<u8>, ScreenAppsError> {
     Ok(out)
 }
 
-fn encode_payload(
-    format: FrameFormat,
-    frame: &CapturedFrame,
-) -> Result<Vec<u8>, ScreenAppsError> {
+fn encode_payload(format: FrameFormat, frame: &CapturedFrame) -> Result<Vec<u8>, ScreenAppsError> {
     match format {
         FrameFormat::Rgba8 => Ok(frame.rgba.clone()),
         FrameFormat::Bgra8 => {
             let mut v = frame.rgba.clone();
-            v.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+            for px in v.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+            }
             Ok(v)
         }
         FrameFormat::Png => encode_png(frame),
@@ -406,27 +525,36 @@ fn encode_payload(
     }
 }
 
-/// Shrink `frame` (halving) until its payload fits `MAX_FRAME_PAYLOAD_BYTES`.
+/// Shrink `frame` (halving) until its payload and decoded RGBA size fit protocol caps.
 fn fit_payload(
     start: &ScreenStreamStart,
     frame: &CapturedFrame,
 ) -> Result<(CapturedFrame, Vec<u8>), ScreenAppsError> {
     let mut cur = frame.downscale_to_fit(start.max_width, start.max_height);
     loop {
-        let payload = encode_payload(start.format, &cur)?;
-        if u32::try_from(payload.len()).is_ok_and(|n| n <= MAX_FRAME_PAYLOAD_BYTES) {
-            return Ok((cur, payload));
+        let decoded_bytes = u64::from(cur.width) * u64::from(cur.height) * 4;
+        if usize::try_from(decoded_bytes).is_ok_and(|n| n <= MAX_DECODED_FRAME_BYTES) {
+            let payload = encode_payload(start.format, &cur)?;
+            if u32::try_from(payload.len()).is_ok_and(|n| n <= MAX_FRAME_PAYLOAD_BYTES) {
+                return Ok((cur, payload));
+            }
         }
         if cur.width <= 1 || cur.height <= 1 {
-            return Err(ScreenAppsError::Frame("frame cannot fit the payload cap".into()));
+            return Err(ScreenAppsError::Frame(
+                "frame cannot fit the payload cap".into(),
+            ));
         }
-        cur = cur.downscale_to_fit(cur.width / 2, cur.height / 2);
+        cur = cur.downscale_to_fit((cur.width / 2).max(1), (cur.height / 2).max(1));
     }
 }
 
-async fn write_header<W: AsyncWrite + Unpin>(w: &mut W, env: &Envelope) -> Result<(), ScreenAppsError> {
+async fn write_header<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    env: &Envelope,
+) -> Result<(), ScreenAppsError> {
     let bytes = encode_envelope(env)?;
-    let len = u32::try_from(bytes.len()).map_err(|_| ScreenAppsError::Frame("header too large".into()))?;
+    let len = u32::try_from(bytes.len())
+        .map_err(|_| ScreenAppsError::Frame("header too large".into()))?;
     w.write_all(&len.to_be_bytes()).await?;
     w.write_all(&bytes).await?;
     Ok(())
@@ -457,10 +585,16 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(
 }
 
 /// Read the length-prefixed envelope that opens a screen uni stream.
-pub async fn read_stream_header<R: AsyncRead + Unpin>(r: &mut R) -> Result<Envelope, ScreenAppsError> {
-    let mut len = [0u8; 4];
-    r.read_exact(&mut len).await?;
-    let len = u32::from_be_bytes(len) as usize;
+pub async fn read_stream_header<R: AsyncRead + Unpin>(
+    r: &mut R,
+) -> Result<Envelope, ScreenAppsError> {
+    let mut len_bytes = [0u8; 4];
+    r.read_exact(&mut len_bytes).await?;
+    let len =
+        usize::try_from(u32::from_be_bytes(len_bytes)).map_err(|_| ProtoError::FrameTooLarge {
+            size: usize::MAX,
+            max: MAX_CONTROL_FRAME_BYTES,
+        })?;
     if len > MAX_CONTROL_FRAME_BYTES {
         return Err(ProtoError::FrameTooLarge {
             size: len,
@@ -473,16 +607,32 @@ pub async fn read_stream_header<R: AsyncRead + Unpin>(r: &mut R) -> Result<Envel
     Ok(decode_envelope(&buf)?)
 }
 
+fn checked_rgba_len(width: u32, height: u32) -> Result<usize, ScreenAppsError> {
+    let bytes = u64::from(width) * u64::from(height) * 4;
+    let len = usize::try_from(bytes)
+        .map_err(|_| ScreenAppsError::Frame("decoded frame size overflows".into()))?;
+    if len == 0 || len > MAX_DECODED_FRAME_BYTES {
+        return Err(ScreenAppsError::Frame(format!(
+            "decoded frame size {len} exceeds {MAX_DECODED_FRAME_BYTES} byte limit"
+        )));
+    }
+    Ok(len)
+}
+
 fn decode_payload(meta: &ScreenFrameMeta, payload: Vec<u8>) -> Result<Vec<u8>, ScreenAppsError> {
-    let expected = u64::from(meta.width) * u64::from(meta.height) * 4;
+    let expected = checked_rgba_len(meta.width, meta.height)?;
     match meta.format {
         FrameFormat::Rgba8 | FrameFormat::Bgra8 => {
-            if payload.len() as u64 != expected {
-                return Err(ScreenAppsError::Frame("raw payload size != width*height*4".into()));
+            if payload.len() != expected {
+                return Err(ScreenAppsError::Frame(
+                    "raw payload size != width*height*4".into(),
+                ));
             }
             let mut rgba = payload;
             if meta.format == FrameFormat::Bgra8 {
-                rgba.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+                for px in rgba.as_chunks_mut::<4>().0 {
+                    px.swap(0, 2);
+                }
             }
             Ok(rgba)
         }
@@ -494,20 +644,29 @@ fn decode_payload(meta: &ScreenFrameMeta, payload: Vec<u8>) -> Result<Vec<u8>, S
                 .map_err(|e| ScreenAppsError::Frame(e.to_string()))?;
             let info = reader.info();
             if (info.width, info.height) != (meta.width, meta.height) {
-                return Err(ScreenAppsError::Frame("PNG size differs from header".into()));
+                return Err(ScreenAppsError::Frame(
+                    "PNG size differs from header".into(),
+                ));
             }
-            let mut buf = vec![0u8; reader.output_buffer_size().ok_or_else(|| {
-                ScreenAppsError::Frame("PNG output size overflows".into())
-            })?];
+            let buf_len = reader
+                .output_buffer_size()
+                .ok_or_else(|| ScreenAppsError::Frame("PNG output size overflows".into()))?;
+            if buf_len > MAX_DECODED_FRAME_BYTES {
+                return Err(ScreenAppsError::Frame("PNG exceeds decoded cap".into()));
+            }
+            let mut buf = vec![0u8; buf_len];
             let out = reader
                 .next_frame(&mut buf)
                 .map_err(|e| ScreenAppsError::Frame(e.to_string()))?;
-            if out.color_type != png::ColorType::Rgba || buf.len() as u64 != expected {
+            if out.color_type != png::ColorType::Rgba || out.buffer_size() != expected {
                 return Err(ScreenAppsError::Frame("PNG is not 8-bit RGBA".into()));
             }
+            buf.truncate(expected);
             Ok(buf)
         }
-        FrameFormat::Jpeg => Err(ScreenAppsError::Frame("JPEG frames are not accepted".into())),
+        FrameFormat::Jpeg => Err(ScreenAppsError::Frame(
+            "JPEG frames are not accepted".into(),
+        )),
     }
 }
 
@@ -517,7 +676,10 @@ pub async fn read_frame_payload<R: AsyncRead + Unpin>(
     meta: &ScreenFrameMeta,
 ) -> Result<ReceivedFrame, ScreenAppsError> {
     meta.validate()?;
-    let mut payload = vec![0u8; meta.payload_len as usize];
+    checked_rgba_len(meta.width, meta.height)?;
+    let len = usize::try_from(meta.payload_len)
+        .map_err(|_| ScreenAppsError::Frame("payload length overflows".into()))?;
+    let mut payload = vec![0u8; len];
     r.read_exact(&mut payload).await?;
     if blake3::hash(&payload).as_bytes() != &meta.blake3_hash {
         return Err(ScreenAppsError::HashMismatch);
@@ -538,10 +700,30 @@ pub async fn read_frame<R: AsyncRead + Unpin>(
     sessions: &mut ViewerSessions,
 ) -> Result<ReceivedFrame, ScreenAppsError> {
     let Envelope::ScreenFrame(meta) = read_stream_header(r).await? else {
-        return Err(ScreenAppsError::Unsolicited("stream does not start with a ScreenFrame"));
+        return Err(ScreenAppsError::Unsolicited(
+            "stream does not start with a ScreenFrame",
+        ));
     };
     sessions.accept_frame_meta(&meta)?;
     read_frame_payload(r, &meta).await
+}
+
+/// How a stream obtains its frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureBackend {
+    /// Native session API; Wayland sessions go through the `ScreenCast` portal (user consent).
+    Session,
+    /// Directly through the X server / GDI / `CoreGraphics`, never the portal.
+    Native,
+}
+
+impl CaptureBackend {
+    async fn grab(self, source: ScreenSource) -> Result<CapturedFrame, PlatformError> {
+        match self {
+            Self::Session => screen_capture::capture(source).await,
+            Self::Native => screen_capture::capture_native(source),
+        }
+    }
 }
 
 /// Capture `start.source` at `start.max_fps` and push each frame on its own uni stream until
@@ -550,6 +732,7 @@ pub async fn run_capture_stream(
     conn: &quinn::Connection,
     start: ScreenStreamStart,
     mut stop: tokio::sync::watch::Receiver<bool>,
+    backend: CaptureBackend,
 ) -> Result<(), ScreenAppsError> {
     let period = Duration::from_millis(1000 / u64::from(start.max_fps.max(1)));
     let mut seq = 0u64;
@@ -557,13 +740,14 @@ pub async fn run_capture_stream(
         if *stop.borrow() {
             return Ok(());
         }
-        let frame = screen_capture::capture(start.source).await?;
+        let frame = backend.grab(start.source).await?;
         let mut uni = conn
             .open_uni()
             .await
             .map_err(|e| NetError::Connection(e.to_string()))?;
         write_frame(&mut uni, &start, seq, &frame).await?;
-        uni.finish().map_err(|e| NetError::Connection(e.to_string()))?;
+        uni.finish()
+            .map_err(|e| NetError::Connection(e.to_string()))?;
         seq += 1;
         tokio::select! {
             () = tokio::time::sleep(period) => {}

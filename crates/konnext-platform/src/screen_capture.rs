@@ -36,16 +36,29 @@ impl CapturedFrame {
         if self.width <= max_w && self.height <= max_h {
             return self.clone();
         }
-        let scale = (f64::from(max_w) / f64::from(self.width))
-            .min(f64::from(max_h) / f64::from(self.height));
-        let to_dim = |v: u32| (f64::from(v) * scale).floor().max(1.0) as u32;
-        let (nw, nh) = (to_dim(self.width), to_dim(self.height));
+        if self.width == 0 || self.height == 0 {
+            return self.clone();
+        }
+        let max_w = max_w.max(1);
+        let max_h = max_h.max(1);
+        let (nw, nh) = if u64::from(max_w) * u64::from(self.height)
+            <= u64::from(max_h) * u64::from(self.width)
+        {
+            let h = u64::from(self.height) * u64::from(max_w) / u64::from(self.width);
+            (max_w, u32::try_from(h).unwrap_or(1).max(1))
+        } else {
+            let w = u64::from(self.width) * u64::from(max_h) / u64::from(self.height);
+            (u32::try_from(w).unwrap_or(1).max(1), max_h)
+        };
+        let src_w = self.width as usize;
         let mut rgba = Vec::with_capacity(nw as usize * nh as usize * 4);
         for y in 0..nh {
-            let sy = u64::from(y) * u64::from(self.height) / u64::from(nh);
+            let sy =
+                usize::try_from(u64::from(y) * u64::from(self.height) / u64::from(nh)).unwrap_or(0);
             for x in 0..nw {
-                let sx = u64::from(x) * u64::from(self.width) / u64::from(nw);
-                let at = (sy * u64::from(self.width) + sx) as usize * 4;
+                let sx = usize::try_from(u64::from(x) * u64::from(self.width) / u64::from(nw))
+                    .unwrap_or(0);
+                let at = (sy * src_w + sx) * 4;
                 rgba.extend_from_slice(&self.rgba[at..at + 4]);
             }
         }

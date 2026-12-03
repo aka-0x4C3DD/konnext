@@ -1,4 +1,6 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
 use tokio::sync::mpsc;
 
@@ -66,6 +68,7 @@ impl SingleInstanceGuard {
     }
 
     #[cfg(not(unix))]
+    #[allow(clippy::unused_async, clippy::unnecessary_wraps)]
     pub async fn acquire(_socket_path: &Path) -> Result<AcquireOutcome, PlatformError> {
         let (_tx, rx) = mpsc::unbounded_channel();
         Ok(AcquireOutcome::Primary(Self { rx }))
@@ -73,6 +76,10 @@ impl SingleInstanceGuard {
 
     pub async fn recv_wakeup(&mut self) -> Option<InstanceSignal> {
         self.rx.recv().await
+    }
+
+    pub fn try_recv_wakeup(&mut self) -> Option<InstanceSignal> {
+        self.rx.try_recv().ok()
     }
 }
 

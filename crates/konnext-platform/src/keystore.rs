@@ -92,6 +92,7 @@ fn verify_secure_permissions(path: &Path) -> Result<(), PlatformError> {
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 fn verify_secure_permissions(_path: &Path) -> Result<(), PlatformError> {
     Ok(())
 }

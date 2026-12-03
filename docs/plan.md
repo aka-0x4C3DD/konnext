@@ -1,6 +1,6 @@
 # Konnext — Master Architecture & Phased Plan
 
-**Current Status:** Phase 0 (`chore/phase-0-scaffold`) complete & verified — workspace bootstrap, security & UI specs, CI/CD, and multi-channel packaging skeletons in place; ready for Phase 1 (`feat/phase-1-desktop-core`).
+**Current Status:** Phase 1 (`feat/phase-1-desktop-core`) complete & verified (`konnext-proto`, `konnext-net`, `konnext-platform`, `konnext-core`, `konnext-desktop` with native KDE/GNOME/Windows/macOS `iced 0.14` UI); ready for Phase 2 (`feat/phase-2-media-virtual`).
 
 ---
 
@@ -74,8 +74,8 @@ flowchart TD
 
 ## 6-Phase Roadmap
 
-- **Phase 0 (`chore/phase-0-scaffold`):** Git/GitHub setup, `GEMINI.md`, `docs/plan.md`, `docs/security/threat-model.md`, `design/README.md` (with WCAG AA verified tokens), `Cargo.toml` workspace, `konnext-proto` ACLs, `konnext-desktop` CLI shell, CI workflows, and Linux/Windows/macOS/F-Droid packaging skeletons.
-- **Phase 1 (`feat/phase-1-desktop-core`):** Desktop↔Desktop core — Ed25519 + OS Keyring identity, SPAKE2 + 6-digit SAS + QR pairing, QUIC mTLS + datagram KVM lane + parallel BLAKE3 files, mDNS/LAN discovery, Wayland XDG Portals (`ashpd`/`reis`) + X11 (`x11rb`) + Win32 + macOS CG backends, 2D monitor map + cursor portals + jump hotkeys, sensitive-guarded clipboard sync, File Shelf, and `iced 0.14` native-feel UI (`KDE Breeze`, `GNOME Adwaita`, `Windows Fluent`, `macOS HIG`) + tray + `Ctrl/Cmd+K` search.
+- **Phase 0 (`chore/phase-0-scaffold` — Complete):** Git/GitHub setup, `GEMINI.md`, `docs/plan.md`, `docs/security/threat-model.md`, `design/README.md` (with WCAG AA verified tokens), `Cargo.toml` workspace, `konnext-proto` ACLs, `konnext-desktop` CLI shell, CI workflows, and Linux/Windows/macOS/F-Droid packaging skeletons.
+- **Phase 1 (`feat/phase-1-desktop-core` — Complete):** Desktop↔Desktop core — Ed25519 + OS Keyring identity, SPAKE2 + 6-digit SAS + QR pairing, QUIC mTLS + datagram KVM lane + parallel BLAKE3 files, mDNS/LAN discovery, Wayland XDG Portals (`ashpd`/`reis`) + X11 (`x11rb`) + Win32 + macOS CG backends, 2D monitor map + cursor portals + jump hotkeys, sensitive-guarded clipboard sync, File Shelf, and `iced 0.14` native-feel UI (`KDE Breeze`, `GNOME Adwaita`, `Windows Fluent`, `macOS HIG`) + tray + `Ctrl/Cmd+K` search.
 - **Phase 2 (`feat/phase-2-media-virtual`):** Screen share/receive & extended displays, up to 10 virtual displays, remote app windows, bidirectional audio/mic routing, camera + virtual camera, gamepad sharing, shared folders, and remote terminal.
 - **Phase 3 (`feat/phase-3-mobile-slint`):** `konnext-mobile` (`slint 1.19` Material 3 + Cupertino) & `konnext-tv`, Kotlin/JNI Android bridge (calls, SMS/RCS, notifications, screen mirror, accessibility KVM, camera/mic, photos/mount, USB ADB + PhoneNet tethering, Deck, biometrics), Swift/UniFFI iOS bridge, phone-to-phone links, F-Droid reproducible build.
 - **Phase 4 (`feat/phase-4-mesh-pro-extras`):** Decentralized Mesh (unified monitor & screen-share maps, Mesh Managers power actions, Wake-on-LAN, Proximity Lock), ReZume, Deck, `konnextd` Full-KVM login/UAC daemon + biometric phone unlock, AirPlay receiver + SMB share host, built-in desktop iOS IPA signer, and optional `konnext-compat-twindesk` v3.3 adapter.

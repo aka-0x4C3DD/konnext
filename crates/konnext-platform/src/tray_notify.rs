@@ -1,5 +1,7 @@
+#[cfg(target_os = "linux")]
 use tokio::sync::mpsc;
 
+#[cfg(target_os = "linux")]
 use crate::error::PlatformError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -9,6 +11,7 @@ pub enum TrayCommand {
     Quit,
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(clippy::unused_async))]
 pub async fn is_tray_available() -> bool {
     #[cfg(target_os = "linux")]
     {

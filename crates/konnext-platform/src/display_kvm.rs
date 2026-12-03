@@ -1,4 +1,4 @@
-use konnext_proto::message::{KvmReliableEvent, MouseButton};
+use konnext_proto::message::KvmReliableEvent;
 
 use crate::error::PlatformError;
 
@@ -130,6 +130,7 @@ impl KvmInjector for X11KvmInjector {
     }
 
     fn inject_reliable(&self, event: &KvmReliableEvent) -> Result<(), PlatformError> {
+        use konnext_proto::message::MouseButton;
         use x11rb::connection::Connection as _;
         use x11rb::protocol::xtest::ConnectionExt as _;
         match event {
@@ -270,7 +271,8 @@ impl KvmInjector for WindowsKvmInjector {
                 },
             },
         };
-        let sent = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
+        let cb = i32::try_from(std::mem::size_of::<INPUT>()).unwrap_or(0);
+        let sent = unsafe { SendInput(&[input], cb) };
         if sent == 0 {
             return Err(PlatformError::DisplayKvm("SendInput failed".into()));
         }
@@ -294,5 +296,23 @@ impl KvmInjector for MacOsKvmInjector {
 
     fn inject_reliable(&self, _event: &KvmReliableEvent) -> Result<(), PlatformError> {
         Ok(())
+    }
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(clippy::unnecessary_wraps))]
+pub fn connect_default_injector() -> Result<Box<dyn KvmInjector>, PlatformError> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(Box::new(X11KvmInjector::connect()?))
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        Ok(Box::new(WindowsKvmInjector))
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Ok(Box::new(MacOsKvmInjector))
     }
 }

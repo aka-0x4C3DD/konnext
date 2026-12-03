@@ -37,7 +37,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux system headers
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libx11-dev libxtst-dev libxi-dev
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev libx11-dev libxtst-dev libxi-dev
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
@@ -53,7 +53,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux headless session tools
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y xvfb dbus-x11 libwayland-dev libxkbcommon-dev libx11-dev libxtst-dev libxi-dev
+        run: sudo apt-get update && sudo apt-get install -y xvfb dbus-x11 pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev libx11-dev libxtst-dev libxi-dev
       - name: Run workspace tests (Linux headless X11 + D-Bus)
         if: runner.os == 'Linux'
         run: xvfb-run -a dbus-run-session -- cargo test --workspace
@@ -69,7 +69,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.95
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux system headers
-        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev libx11-dev libxtst-dev libxi-dev
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev libx11-dev libxtst-dev libxi-dev
       - run: cargo check --workspace --all-targets
 
   deny:

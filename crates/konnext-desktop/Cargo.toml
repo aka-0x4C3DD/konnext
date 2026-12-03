@@ -13,6 +13,18 @@ path = "src/main.rs"
 
 [dependencies]
 konnext-proto = { version = "0.1.0", path = "../konnext-proto" }
+konnext-net = { version = "0.1.0", path = "../konnext-net" }
+konnext-platform = { version = "0.1.0", path = "../konnext-platform" }
+konnext-core = { version = "0.1.0", path = "../konnext-core" }
+iced.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+blake3.workspace = true
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+window-vibrancy.workspace = true
 
 [package.metadata.deb]
 maintainer = "Konnext Contributors <maintainers@konnext.org>"

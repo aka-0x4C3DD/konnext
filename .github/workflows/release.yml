@@ -38,7 +38,7 @@ jobs:
       - name: Install packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y rpm desktop-file-utils appstream fuse3 libfuse2t64 || true
+          sudo apt-get install -y rpm desktop-file-utils appstream fuse3 libfuse2t64 pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev libx11-dev libxtst-dev libxi-dev || true
           cargo install --locked cargo-deb cargo-generate-rpm
       - name: Build release binary
         run: cargo build --release --target ${{ matrix.target }} -p konnext-desktop

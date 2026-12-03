@@ -1,6 +1,6 @@
 # Konnext — Master Architecture & Phased Plan
 
-**Current Status:** Phase 1 (`feat/phase-1-desktop-core`) — upgrading Desktop Core & `iced 0.14` native UI for full TwinDesk v3.3.1 feature parity (all 8 parity items, with **Konnext Web explicitly excluded**); Phase 2 (`feat/phase-2-media-virtual`) follows next.
+**Current Status:** Phase 1 (`feat/phase-1-desktop-core`) complete & verified with full TwinDesk v3.3.1 desktop parity (all 8 parity items implemented; **Konnext Web explicitly excluded**); ready for Phase 2 (`feat/phase-2-media-virtual`).
 
 ---
 
@@ -88,7 +88,7 @@ flowchart TD
 ## 6-Phase Roadmap
 
 - **Phase 0 (`chore/phase-0-scaffold` — Complete):** Git/GitHub setup, `GEMINI.md`, `docs/plan.md`, `docs/security/threat-model.md`, `design/README.md` (WCAG AA verified tokens), `Cargo.toml` workspace, `konnext-proto` ACLs, `konnext-desktop` CLI shell, CI workflows, and Linux/Windows/macOS/F-Droid packaging skeletons.
-- **Phase 1 (`feat/phase-1-desktop-core` — Parity Upgrade):**
+- **Phase 1 (`feat/phase-1-desktop-core` — Complete):**
   1. **Core & Network:** Ed25519 + OS Keyring identity, SPAKE2 + 6-digit SAS + white-framed QR pairing, QUIC mTLS + datagram KVM lane + parallel BLAKE3 `.part` files, mDNS/LAN discovery, Wayland XDG Portals (`ashpd`/`reis`) + X11 (`x11rb`) + Win32 + macOS CG backends, sensitive-guarded clipboard sync, `konnext --notify` CLI task alerts, rolling file logger (`logs/konnext.log`), safe OS opener, and TLS GitHub Releases update checker.
   2. **All 12 Native Desktop Views (`iced 0.14`):**
      - `Overview`: active desk status, quick stats, and 1-click actions.

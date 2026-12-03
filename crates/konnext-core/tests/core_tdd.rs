@@ -31,6 +31,7 @@ fn store_persists_config_and_paired_peers_atomically() {
         discovery_port: 47911,
         receive_dir: dir.path().join("Downloads"),
         auto_accept_cap_bytes: DEFAULT_AUTO_ACCEPT_CAP_BYTES,
+        ..AppConfig::default_for(dir.path())
     };
     store.upsert_peer(PairedPeer {
         fingerprint: fp,
@@ -298,6 +299,284 @@ async fn two_real_engines_pair_sync_clipboard_and_transfer_file_end_to_end() {
     })
     .await;
     assert_eq!(std::fs::read(dest).unwrap(), data);
+
+    let _ = alice.send(EngineCommand::Shutdown);
+    let _ = bob.send(EngineCommand::Shutdown);
+}
+
+#[test]
+fn otp_extractor_finds_2fa_codes_and_ignores_years_prices_and_noise() {
+    use konnext_core::otp::extract_otp;
+
+    assert_eq!(
+        extract_otp("Your GitHub verification code is 849201."),
+        Some("849201".to_string())
+    );
+    assert_eq!(
+        extract_otp("4829 is your login OTP"),
+        Some("4829".to_string())
+    );
+    assert_eq!(
+        extract_otp("Security PIN: 2026 expires in 5 min"),
+        Some("2026".to_string())
+    );
+
+    assert_eq!(extract_otp("Copyright 2026 Konnext"), None);
+    assert_eq!(extract_otp("Order #492819 shipped for $1299"), None);
+    assert_eq!(extract_otp("Meeting at 1430 in room 504"), None);
+}
+
+#[test]
+fn notification_rules_enforce_per_app_modes_and_midnight_quiet_hours() {
+    use std::collections::HashMap;
+
+    use konnext_core::notifications::{
+        AppRuleMode, NotifDelivery, QuietHours, evaluate_notification,
+    };
+
+    let mut rules = HashMap::new();
+    rules.insert("slack".to_string(), AppRuleMode::Quiet);
+    rules.insert("promoapp".to_string(), AppRuleMode::Hide);
+
+    let quiet_hours = QuietHours {
+        enabled: true,
+        start_minute: 22 * 60,
+        end_minute: 7 * 60,
+    };
+
+    assert_eq!(
+        evaluate_notification("PromoApp", &rules, quiet_hours, 13 * 60),
+        NotifDelivery::DropHidden
+    );
+    assert_eq!(
+        evaluate_notification("Slack", &rules, quiet_hours, 13 * 60),
+        NotifDelivery::QuietFeedOnly
+    );
+    assert_eq!(
+        evaluate_notification("Signal", &rules, quiet_hours, 13 * 60),
+        NotifDelivery::ShowPopup
+    );
+    // Across-midnight quiet hours convert Show -> Quiet at 23:30 and 06:15
+    assert_eq!(
+        evaluate_notification("Signal", &rules, quiet_hours, 23 * 60 + 30),
+        NotifDelivery::QuietFeedOnly
+    );
+    assert_eq!(
+        evaluate_notification("Signal", &rules, quiet_hours, 6 * 60 + 15),
+        NotifDelivery::QuietFeedOnly
+    );
+}
+
+#[test]
+fn stateful_modifier_mapper_releases_exact_key_mapped_on_press() {
+    use konnext_core::modmap::{
+        KEY_LEFTCTRL, KEY_LEFTMETA, KeyboardConfig, StatefulModifierMapper,
+    };
+
+    let mut cfg = KeyboardConfig {
+        swap_ctrl_super: true,
+        ..KeyboardConfig::default()
+    };
+    let mut mapper = StatefulModifierMapper::default();
+
+    // Pressing physical LeftCtrl while swap_ctrl_super=true maps to LeftMeta
+    assert_eq!(mapper.map_key(KEY_LEFTCTRL, true, &cfg), KEY_LEFTMETA);
+
+    // Flip setting mid-press
+    cfg.swap_ctrl_super = false;
+
+    // Releasing physical LeftCtrl MUST release LeftMeta (never leave it stuck!)
+    assert_eq!(mapper.map_key(KEY_LEFTCTRL, false, &cfg), KEY_LEFTMETA);
+    // Subsequent press reflects updated setting
+    assert_eq!(mapper.map_key(KEY_LEFTCTRL, true, &cfg), KEY_LEFTCTRL);
+}
+
+#[test]
+fn drop_room_deduplicates_persists_and_honors_tombstones() {
+    use konnext_core::drop_room::{DropItem, DropRoom, MAX_DROP_CHARS};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut room = DropRoom::load_or_init(dir.path()).unwrap();
+
+    let id = uuid::Uuid::new_v4();
+    let item = DropItem {
+        id,
+        from_name: "Desk-A".to_string(),
+        text: "cargo test --workspace".to_string(),
+        timestamp_ms: 1_700_000_000_000,
+        from_local: true,
+    };
+    assert!(room.insert(item.clone()).unwrap());
+    // Duplicate Uuid ignored
+    assert!(!room.insert(item.clone()).unwrap());
+
+    // Oversized text rejected
+    let too_long = "x".repeat(MAX_DROP_CHARS + 1);
+    assert!(
+        room.insert(DropItem {
+            id: uuid::Uuid::new_v4(),
+            from_name: "Desk-A".to_string(),
+            text: too_long,
+            timestamp_ms: 1_700_000_000_001,
+            from_local: true,
+        })
+        .is_err()
+    );
+
+    assert!(room.delete(id).unwrap());
+    assert_eq!(room.items(), []);
+    // Tombstoned Uuid cannot be re-inserted
+    assert!(!room.insert(item).unwrap());
+
+    let reloaded = DropRoom::load_or_init(dir.path()).unwrap();
+    assert_eq!(reloaded.items(), []);
+}
+
+#[test]
+fn activity_timeline_filters_categories_and_caps_len() {
+    use konnext_core::activity::{ActivityCategory, ActivityItem, ActivityTimeline};
+
+    let mut timeline = ActivityTimeline::default();
+    for i in 0..260 {
+        let cat = if i % 2 == 0 {
+            ActivityCategory::Clipboard
+        } else {
+            ActivityCategory::Notifications
+        };
+        timeline.push(ActivityItem {
+            id: uuid::Uuid::new_v4(),
+            category: cat,
+            title: format!("Event {i}"),
+            detail: "detail".to_string(),
+            copy_payload: None,
+            timestamp_ms: i,
+        });
+    }
+    assert_eq!(timeline.items(ActivityCategory::All).len(), 250);
+    assert_eq!(timeline.items(ActivityCategory::Clipboard).len(), 125);
+}
+
+#[test]
+fn module_registry_persists_backward_compatibly_in_store() {
+    use konnext_core::modules::ToggleableModule;
+
+    let dir = tempfile::tempdir().unwrap();
+    let legacy_json = serde_json::json!({
+        "config": {
+            "device_name": "LegacyDesk",
+            "theme_preference": "Auto",
+            "color_mode": "System",
+            "subtle_glass": false,
+            "hide_to_tray": true,
+            "quic_port": 47900,
+            "discovery_port": 47901,
+            "receive_dir": dir.path().join("Downloads"),
+            "auto_accept_cap_bytes": 2_147_483_648u64
+        },
+        "peers": []
+    });
+    std::fs::write(
+        dir.path().join("state.json"),
+        serde_json::to_vec_pretty(&legacy_json).unwrap(),
+    )
+    .unwrap();
+
+    let mut store = CoreStore::load_or_init(dir.path()).unwrap();
+    assert!(store.config.auto_check_updates);
+    assert!(store.config.disabled_modules.is_empty());
+
+    store.config.disabled_modules.insert(ToggleableModule::Drop);
+    store.save().unwrap();
+
+    let reloaded = CoreStore::load_or_init(dir.path()).unwrap();
+    assert!(
+        reloaded
+            .config
+            .disabled_modules
+            .contains(&ToggleableModule::Drop)
+    );
+}
+
+#[tokio::test]
+async fn two_engines_sync_notifications_and_drop_entries_over_real_loopback_quic() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+
+    let (alice, mut alice_rx, alice_snap) =
+        KonnextEngine::spawn(dir_a.path().to_path_buf(), Some(0))
+            .await
+            .unwrap();
+    let (bob, mut bob_rx, bob_snap) = KonnextEngine::spawn(dir_b.path().to_path_buf(), Some(0))
+        .await
+        .unwrap();
+
+    bob.send(EngineCommand::StartPairingHost {
+        granted_caps: CapabilitySet::default_desk(),
+    })
+    .unwrap();
+    let sas = wait_for(&mut bob_rx, |ev| match ev {
+        EngineEvent::PairingHostReady { sas_code, .. } => Some(sas_code),
+        _ => None,
+    })
+    .await;
+    alice
+        .send(EngineCommand::PairWithPeer {
+            addr: bob_snap.quic_addr,
+            sas_code: sas,
+            requested_caps: CapabilitySet::default_desk(),
+        })
+        .unwrap();
+    wait_for(&mut alice_rx, |ev| {
+        matches!(ev, EngineEvent::PeerPaired(_)).then_some(())
+    })
+    .await;
+    wait_for(&mut bob_rx, |ev| {
+        matches!(ev, EngineEvent::PeerPaired(_)).then_some(())
+    })
+    .await;
+
+    alice
+        .send(EngineCommand::ConnectPeer {
+            peer_fp: bob_snap.identity_fp,
+            addr: bob_snap.quic_addr,
+        })
+        .unwrap();
+    wait_for(&mut alice_rx, |ev| {
+        matches!(ev, EngineEvent::SessionConnected(_)).then_some(())
+    })
+    .await;
+    wait_for(&mut bob_rx, |ev| {
+        matches!(ev, EngineEvent::SessionConnected(_)).then_some(())
+    })
+    .await;
+
+    alice
+        .send(EngineCommand::SendNotification {
+            app_name: "GitHub".to_string(),
+            title: "Login verification".to_string(),
+            body: "Your verification code is 918273.".to_string(),
+        })
+        .unwrap();
+    let notif = wait_for(&mut bob_rx, |ev| match ev {
+        EngineEvent::NotificationReceived(n) => Some(n),
+        _ => None,
+    })
+    .await;
+    assert_eq!(notif.from_peer, alice_snap.identity_fp);
+    assert_eq!(notif.otp.as_deref(), Some("918273"));
+
+    alice
+        .send(EngineCommand::SendDropText {
+            target_peer: Some(bob_snap.identity_fp),
+            text: "Shared note from Alice".to_string(),
+        })
+        .unwrap();
+    let items = wait_for(&mut bob_rx, |ev| match ev {
+        EngineEvent::DropUpdated(list) if !list.is_empty() => Some(list),
+        _ => None,
+    })
+    .await;
+    assert_eq!(items[0].text, "Shared note from Alice");
 
     let _ = alice.send(EngineCommand::Shutdown);
     let _ = bob.send(EngineCommand::Shutdown);

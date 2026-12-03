@@ -1,15 +1,22 @@
 use std::collections::{HashSet, VecDeque};
+use std::net::IpAddr;
 use std::path::PathBuf;
 
 use iced::widget::qr_code;
 use iced::window;
+use konnext_core::activity::{ActivityCategory, ActivityTimeline};
 use konnext_core::clipboard::ClipboardEntry;
+use konnext_core::drop_room::DropItem;
 use konnext_core::engine::{DiscoveredPeer, EngineHandle, EngineSnapshot};
 use konnext_core::kvm::PeerDockPlacement;
+use konnext_core::modmap::{EdgeGateModifier, LogicalMod};
+use konnext_core::modules::ToggleableModule;
+use konnext_core::notifications::{AppRuleMode, MirroredNotification};
 use konnext_core::shelf::{FileShelfState, TransferRecord};
 use konnext_core::store::{AppConfig, ColorModePreference, PairedPeer, ThemePreference};
 use konnext_platform::display_kvm::MonitorInfo;
 use konnext_platform::theme::DetectedTheme;
+use konnext_platform::updater::ReleaseCheckResult;
 use konnext_proto::identity::CertFingerprint;
 use konnext_proto::message::ScreenEdge;
 use konnext_proto::{Capability, CapabilitySet};
@@ -21,20 +28,32 @@ use crate::theme::ThemeTokens;
 pub enum Page {
     Overview,
     Connection,
-    KvmMap,
+    Mouse,
+    Keyboard,
+    Remote,
+    Activity,
     Clipboard,
+    Notifications,
     Files,
+    Drop,
     General,
+    About,
 }
 
 impl Page {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 12] = [
         Self::Overview,
         Self::Connection,
-        Self::KvmMap,
+        Self::Mouse,
+        Self::Keyboard,
+        Self::Remote,
+        Self::Activity,
         Self::Clipboard,
+        Self::Notifications,
         Self::Files,
+        Self::Drop,
         Self::General,
+        Self::About,
     ];
 
     #[must_use]
@@ -42,12 +61,41 @@ impl Page {
         match self {
             Self::Overview => "Overview",
             Self::Connection => "Connection",
-            Self::KvmMap => "Monitor Map & KVM",
+            Self::Mouse => "Mouse",
+            Self::Keyboard => "Keyboard",
+            Self::Remote => "Remote",
+            Self::Activity => "Activity",
             Self::Clipboard => "Clipboard",
-            Self::Files => "Files & Shelf",
+            Self::Notifications => "Notifications",
+            Self::Files => "File Sharing",
+            Self::Drop => "Drop",
             Self::General => "General",
+            Self::About => "About",
         }
     }
+
+    #[must_use]
+    pub const fn module(self) -> Option<ToggleableModule> {
+        match self {
+            Self::Mouse => Some(ToggleableModule::Mouse),
+            Self::Keyboard => Some(ToggleableModule::Keyboard),
+            Self::Remote => Some(ToggleableModule::Remote),
+            Self::Activity => Some(ToggleableModule::Activity),
+            Self::Clipboard => Some(ToggleableModule::Clipboard),
+            Self::Notifications => Some(ToggleableModule::Notifications),
+            Self::Files => Some(ToggleableModule::Files),
+            Self::Drop => Some(ToggleableModule::Drop),
+            Self::Overview | Self::Connection | Self::General | Self::About => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModSlot {
+    Ctrl,
+    Super,
+    Alt,
+    Shift,
 }
 
 #[derive(Debug, Clone)]
@@ -60,12 +108,12 @@ pub enum Message {
     // Engine & background streams
     EngineTick,
     ClipboardPollTick,
+    AutoUpdateTick,
     TrayEvent(konnext_platform::tray_notify::TrayCommand),
-    SingleInstanceRaise,
     FileDropped(PathBuf),
     KeyShortcut(iced::keyboard::Event),
 
-    // Pairing & connection
+    // Pairing, Connection & Troubleshooter
     StartPairingHost,
     CancelPairingHost,
     JoinAddrChanged(String),
@@ -78,13 +126,36 @@ pub enum Message {
     TogglePeerCap(CertFingerprint, Capability, bool),
     TogglePeerAutoAccept(CertFingerprint, bool),
     ForgetPeer(CertFingerprint),
+    ToggleTroubleshooter,
+    RefreshDiagnostics,
 
-    // KVM
+    // Mouse & KVM
     DockPeerEdge(CertFingerprint, ScreenEdge),
     PortalMinChanged(String),
     PortalMaxChanged(String),
-    JumpHotkeyChanged(String),
     ToggleKvmPaused(bool),
+    EdgeGateChanged(EdgeGateModifier),
+    WheelScaleChanged(u16),
+    ToggleLockCursor(bool),
+
+    // Keyboard & Modifier Remapping
+    ToggleSwapCtrlSuper(bool),
+    ModSlotChanged(ModSlot, LogicalMod),
+    ToggleShortcutsFollow(bool),
+    JumpHotkeyChanged(String),
+    ReleaseStuckModifiers,
+
+    // Remote Control
+    RemotePointerDelta(i64, i64),
+    RemoteMouseClick(konnext_proto::message::MouseButton),
+    RemoteKeyPress(u32),
+    RemoteTextDraftChanged(String),
+    SendRemoteTextKeys,
+
+    // Activity
+    ActivityFilterChanged(ActivityCategory),
+    ClearActivity,
+    CopyTextSilent(String),
 
     // Clipboard
     ToggleClipSend(bool),
@@ -92,6 +163,18 @@ pub enum Message {
     ClipDraftChanged(String),
     SendClipDraft,
     CopyHistoryItem(String),
+
+    // Notifications & OTP
+    ToggleQuietHours(bool),
+    NotifRuleAppDraftChanged(String),
+    NotifRuleModeDraftChanged(AppRuleMode),
+    SaveNotifRule,
+    SetAppNotifRule(String, AppRuleMode),
+    RemoveNotifRule(String),
+    TaskAlertTitleChanged(String),
+    TaskAlertBodyChanged(String),
+    SendTaskAlert,
+    CopyOtpSecret(String),
 
     // Files & Shelf
     PickFilesRequested,
@@ -104,15 +187,31 @@ pub enum Message {
     PickReceiveFolderRequested,
     ReceiveFolderPicked(Option<PathBuf>),
 
-    // Appearance & Settings
+    // Drop
+    DropDraftChanged(String),
+    ToggleDropTargetOnlyActive(bool),
+    PostDropNote,
+    PickDropFileRequested,
+    DropFilesPicked(Vec<PathBuf>),
+    DeleteDropEntry(Uuid),
+
+    // General & Modules
     ThemePrefChanged(ThemePreference),
     ColorModeChanged(ColorModePreference),
     ToggleSubtleGlass(bool),
     ToggleHideToTray(bool),
     DeviceNameChanged(String),
     SaveSettings,
+    ToggleModule(ToggleableModule, bool),
 
-    // Quick search
+    // About & Updates
+    CheckUpdatesNow,
+    UpdateCheckFinished(Result<ReleaseCheckResult, String>),
+    ToggleAutoCheckUpdates(bool),
+    OpenKonnextUrl(String),
+    OpenLogFolder,
+
+    // Quick search & Banner
     OpenSearch,
     CloseSearch,
     SearchQueryChanged(String),
@@ -165,6 +264,45 @@ impl Default for ClipSyncPolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropTargetScope {
+    AllPeers,
+    ActivePeerOnly,
+}
+
+impl DropTargetScope {
+    #[must_use]
+    pub const fn is_active_only(self) -> bool {
+        matches!(self, Self::ActivePeerOnly)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TroubleshooterView {
+    Collapsed,
+    Expanded,
+}
+
+impl TroubleshooterView {
+    #[must_use]
+    pub const fn is_expanded(self) -> bool {
+        matches!(self, Self::Expanded)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateCheckState {
+    Idle,
+    Checking,
+}
+
+impl UpdateCheckState {
+    #[must_use]
+    pub const fn is_checking(self) -> bool {
+        matches!(self, Self::Checking)
+    }
+}
+
 pub struct KonnextApp {
     pub main_window: Option<window::Id>,
     pub page: Page,
@@ -175,10 +313,12 @@ pub struct KonnextApp {
     pub single_instance_guard: Option<konnext_platform::single_instance::SingleInstanceGuard>,
     pub tray_status: TrayStatus,
     pub detected_theme: DetectedTheme,
+    pub config_dir: PathBuf,
     pub config: AppConfig,
     pub identity_fp: CertFingerprint,
     pub device_id: String,
     pub quic_addr: std::net::SocketAddr,
+    pub lan_ips: Vec<IpAddr>,
     pub peers: Vec<PairedPeer>,
     pub connected: HashSet<CertFingerprint>,
     pub selected_peer: Option<CertFingerprint>,
@@ -186,19 +326,35 @@ pub struct KonnextApp {
     pub local_monitors: Vec<MonitorInfo>,
     pub placements: Vec<PeerDockPlacement>,
 
-    // Pairing form
+    // Pairing form & Troubleshooter
     pub host_sas: Option<String>,
     pub host_qr: Option<qr_code::Data>,
     pub join_addr: String,
     pub join_sas: String,
     pub join_caps: CapabilitySet,
     pub join_error: Option<String>,
+    pub troubleshooter: TroubleshooterView,
 
-    // KVM form
+    // Mouse / Keyboard KVM
     pub kvm_activity: KvmActivity,
     pub portal_min: String,
     pub portal_max: String,
     pub jump_hotkey: String,
+
+    // Remote
+    pub remote_text_draft: String,
+    pub remote_pointer_seq: u64,
+    pub remote_total_dx: i64,
+    pub remote_total_dy: i64,
+
+    // Activity & Notifications
+    pub activity: ActivityTimeline,
+    pub activity_filter: ActivityCategory,
+    pub notifications: VecDeque<MirroredNotification>,
+    pub notif_app_draft: String,
+    pub notif_rule_draft: AppRuleMode,
+    pub task_alert_title: String,
+    pub task_alert_body: String,
 
     // Clipboard
     pub clip_sync: ClipSyncPolicy,
@@ -206,13 +362,19 @@ pub struct KonnextApp {
     pub clip_history: VecDeque<ClipboardEntry>,
     pub last_local_clip_hash: Option<[u8; 32]>,
 
-    // Files & Shelf
+    // Files & Shelf & Drop
     pub shelf: FileShelfState,
     pub transfers: Vec<TransferRecord>,
     pub offer_always_auto_accept: bool,
+    pub drop_items: Vec<DropItem>,
+    pub drop_draft: String,
+    pub drop_scope: DropTargetScope,
 
-    // General & Search
+    // General, About & Search
     pub device_name_draft: String,
+    pub update_state: UpdateCheckState,
+    pub update_status: String,
+    pub latest_release_url: Option<String>,
     pub search_open: bool,
     pub search_query: String,
     pub banner: Option<(bool, String)>,
@@ -233,6 +395,15 @@ impl KonnextApp {
     ) -> Self {
         let selected_peer = snap.peers.first().map(|p| p.fingerprint);
         let device_name_draft = snap.config.device_name.clone();
+        let jump_hotkey = snap.config.keyboard.jump_hotkey.clone();
+        let portal_min = format!(
+            "{:.2}",
+            f32::from(snap.config.mouse.portal_min_milli) / 1000.0
+        );
+        let portal_max = format!(
+            "{:.2}",
+            f32::from(snap.config.mouse.portal_max_milli) / 1000.0
+        );
         let tray_status = if tray_available {
             TrayStatus::Available
         } else {
@@ -247,10 +418,12 @@ impl KonnextApp {
             single_instance_guard,
             tray_status,
             detected_theme,
+            config_dir: snap.config_dir,
             config: snap.config,
             identity_fp: snap.identity_fp,
             device_id: snap.device_id,
             quic_addr: snap.quic_addr,
+            lan_ips: konnext_net::discovery::local_lan_ips(),
             peers: snap.peers,
             connected: HashSet::new(),
             selected_peer,
@@ -263,10 +436,22 @@ impl KonnextApp {
             join_sas: String::new(),
             join_caps: CapabilitySet::default_desk(),
             join_error: None,
+            troubleshooter: TroubleshooterView::Collapsed,
             kvm_activity: KvmActivity::Active,
-            portal_min: "0.0".to_string(),
-            portal_max: "1.0".to_string(),
-            jump_hotkey: "Ctrl+Alt+1".to_string(),
+            portal_min,
+            portal_max,
+            jump_hotkey,
+            remote_text_draft: String::new(),
+            remote_pointer_seq: 0,
+            remote_total_dx: 0,
+            remote_total_dy: 0,
+            activity: ActivityTimeline::default(),
+            activity_filter: ActivityCategory::All,
+            notifications: VecDeque::new(),
+            notif_app_draft: String::new(),
+            notif_rule_draft: AppRuleMode::Show,
+            task_alert_title: String::new(),
+            task_alert_body: String::new(),
             clip_sync: ClipSyncPolicy::default(),
             clip_draft: String::new(),
             clip_history: VecDeque::new(),
@@ -274,7 +459,13 @@ impl KonnextApp {
             shelf: FileShelfState::default(),
             transfers: Vec::new(),
             offer_always_auto_accept: false,
+            drop_items: snap.drop_items,
+            drop_draft: String::new(),
+            drop_scope: DropTargetScope::AllPeers,
             device_name_draft,
+            update_state: UpdateCheckState::Idle,
+            update_status: "Not checked yet".to_string(),
+            latest_release_url: None,
             search_open: false,
             search_query: String::new(),
             banner: None,
@@ -308,5 +499,11 @@ impl KonnextApp {
         self.selected_peer
             .and_then(|fp| self.peers.iter().find(|p| p.fingerprint == fp))
             .or_else(|| self.peers.first())
+    }
+
+    #[must_use]
+    pub fn is_page_enabled(&self, page: Page) -> bool {
+        page.module()
+            .is_none_or(|m| !self.config.disabled_modules.contains(&m))
     }
 }

@@ -6,9 +6,10 @@ use tokio::sync::mpsc;
 
 use crate::error::PlatformError;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstanceSignal {
     RaiseWindow,
+    Notify { title: String, body: String },
 }
 
 pub enum AcquireOutcome {
@@ -52,11 +53,20 @@ impl SingleInstanceGuard {
 
         tokio::spawn(async move {
             while let Ok((mut conn, _)) = listener.accept().await {
-                let mut buf = [0u8; 32];
+                let mut buf = [0u8; 4096];
                 if let Ok(n) = conn.read(&mut buf).await
-                    && std::str::from_utf8(&buf[..n]).is_ok_and(|s| s.trim() == "RAISE")
+                    && let Ok(text) = std::str::from_utf8(&buf[..n])
                 {
-                    let _ = tx.send(InstanceSignal::RaiseWindow);
+                    let trimmed = text.trim();
+                    if trimmed == "RAISE" {
+                        let _ = tx.send(InstanceSignal::RaiseWindow);
+                    } else if let Some(rest) = trimmed.strip_prefix("NOTIFY\t") {
+                        let (title, body) = rest.split_once('\t').unwrap_or((rest, ""));
+                        let _ = tx.send(InstanceSignal::Notify {
+                            title: title.to_string(),
+                            body: body.to_string(),
+                        });
+                    }
                 }
             }
         });
@@ -74,6 +84,40 @@ impl SingleInstanceGuard {
         Ok(AcquireOutcome::Primary(Self { rx }))
     }
 
+    #[cfg(unix)]
+    pub async fn send_task_alert(
+        socket_path: &Path,
+        title: &str,
+        body: &str,
+    ) -> Result<(), PlatformError> {
+        use tokio::io::AsyncWriteExt as _;
+        use tokio::net::UnixStream;
+
+        let clean_title = sanitize_ipc_field(title);
+        let clean_body = sanitize_ipc_field(body);
+        let payload = format!("NOTIFY\t{clean_title}\t{clean_body}\n");
+        let mut stream = UnixStream::connect(socket_path)
+            .await
+            .map_err(|e| PlatformError::SingleInstance(e.to_string()))?;
+        stream
+            .write_all(payload.as_bytes())
+            .await
+            .map_err(|e| PlatformError::SingleInstance(e.to_string()))?;
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    #[allow(clippy::unused_async)]
+    pub async fn send_task_alert(
+        _socket_path: &Path,
+        _title: &str,
+        _body: &str,
+    ) -> Result<(), PlatformError> {
+        Err(PlatformError::SingleInstance(
+            "CLI --notify IPC requires Unix domain socket support".into(),
+        ))
+    }
+
     pub async fn recv_wakeup(&mut self) -> Option<InstanceSignal> {
         self.rx.recv().await
     }
@@ -81,6 +125,17 @@ impl SingleInstanceGuard {
     pub fn try_recv_wakeup(&mut self) -> Option<InstanceSignal> {
         self.rx.try_recv().ok()
     }
+}
+
+#[cfg(unix)]
+fn sanitize_ipc_field(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '\t' | '\n' | '\r' => ' ',
+            other => other,
+        })
+        .take(512)
+        .collect()
 }
 
 #[cfg(unix)]

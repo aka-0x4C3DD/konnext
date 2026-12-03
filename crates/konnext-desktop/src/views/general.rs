@@ -1,11 +1,12 @@
-use iced::widget::{checkbox, column, pick_list, row, text, text_input};
+use iced::widget::{column, pick_list, row, scrollable, text_input, toggler};
 use iced::{Alignment, Element, Fill};
+use konnext_core::modules::ToggleableModule;
 use konnext_core::store::{ColorModePreference, ThemePreference};
 use konnext_proto::APP_ID;
 
 use crate::state::{KonnextApp, Message};
 use crate::theme::ThemeTokens;
-use crate::views::{badge, card, primary_btn};
+use crate::views::{badge, page_header, primary_btn, section_card, settings_row};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThemeChoice(pub ThemePreference);
@@ -51,75 +52,93 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
         ModeChoice(ColorModePreference::Dark),
     ];
 
-    let header = column![
-        text("General & Appearance").size(24),
-        text("Preview native desktop themes, manage tray behavior, and configure your desk.")
-            .size(14)
-            .color(tokens.text_muted),
-    ]
-    .spacing(4);
-
-    let appearance_card = card(
+    let header = page_header(
         tokens,
-        column![
-            row![
-                text("Desktop Style:").size(14).width(140),
+        "General",
+        "Native desktop theme adaptation, tray behavior, device identity, and sidebar modules.",
+    );
+
+    let tray_badge = if app.tray_status.is_available() {
+        badge(tokens, "Tray Host Active", tokens.success)
+    } else {
+        badge(tokens, "No Tray (Quit on Close)", tokens.text_muted)
+    };
+
+    let appearance_card = section_card(
+        tokens,
+        Some("Appearance & Behavior"),
+        vec![
+            settings_row(
+                tokens,
+                "Desktop Style",
+                "Match your running OS/DE automatically or preview another native toolkit style.",
                 pick_list(
                     theme_choices,
                     Some(ThemeChoice(app.config.theme_preference)),
-                    |c| Message::ThemePrefChanged(c.0)
+                    |c| Message::ThemePrefChanged(c.0),
                 ),
-            ]
-            .align_y(Alignment::Center),
-            row![
-                text("Color Mode:").size(14).width(140),
+            ),
+            settings_row(
+                tokens,
+                "Color Mode",
+                "Follow system light/dark preference or override.",
                 pick_list(mode_choices, Some(ModeChoice(app.config.color_mode)), |c| {
                     Message::ColorModeChanged(c.0)
                 }),
-            ]
-            .align_y(Alignment::Center),
-            checkbox(app.config.subtle_glass)
-                .label("Subtle Glass surfaces")
-                .on_toggle(Message::ToggleSubtleGlass),
-            row![
-                checkbox(app.config.hide_to_tray)
-                    .label("Hide to system tray on window close")
-                    .on_toggle(Message::ToggleHideToTray),
-                iced::widget::Space::new().width(Fill),
-                if app.tray_status.is_available() {
-                    badge(tokens, "Tray Host Active", tokens.success)
-                } else {
-                    badge(tokens, "No Tray Host (Quit on Close)", tokens.text_muted)
-                },
-            ]
-            .align_y(Alignment::Center),
-        ]
-        .spacing(12),
+            ),
+            settings_row(
+                tokens,
+                "Subtle Glass surfaces",
+                "Use gentle translucent surface washes over OS backdrop materials.",
+                toggler(app.config.subtle_glass).on_toggle(Message::ToggleSubtleGlass),
+            ),
+            settings_row(
+                tokens,
+                "Hide to system tray on close",
+                "Keep Konnext running in the background when the window closes.",
+                row![
+                    tray_badge,
+                    toggler(app.config.hide_to_tray).on_toggle(Message::ToggleHideToTray),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            ),
+        ],
     );
 
-    let device_card = card(
+    let device_card = section_card(
         tokens,
-        column![
+        Some("This Device"),
+        vec![settings_row(
+            tokens,
+            "Computer name",
+            format!("Device ID: {} • App ID: {APP_ID}", app.device_id),
             row![
-                text("Device Name:").size(14).width(140),
                 text_input("Konnext-Desk", &app.device_name_draft)
                     .on_input(Message::DeviceNameChanged)
-                    .width(Fill),
+                    .width(200),
                 primary_btn(tokens, "Save", Some(Message::SaveSettings)),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
-            text(format!(
-                "Identity: {}  •  App ID: {APP_ID}  •  License: GPL-3.0-or-later",
-                app.device_id
-            ))
-            .size(12)
-            .color(tokens.text_muted),
-        ]
-        .spacing(10),
+        )],
     );
 
-    column![header, appearance_card, device_card]
-        .spacing(14)
+    let module_rows: Vec<Element<'_, Message>> = ToggleableModule::ALL
+        .into_iter()
+        .map(|module| {
+            let enabled = !app.config.disabled_modules.contains(&module);
+            settings_row(
+                tokens,
+                module.label(),
+                module.description(),
+                toggler(enabled).on_toggle(move |v| Message::ToggleModule(module, v)),
+            )
+        })
+        .collect();
+    let modules_card = section_card(tokens, Some("Modules"), module_rows);
+
+    scrollable(column![header, appearance_card, device_card, modules_card].spacing(14))
+        .height(Fill)
         .into()
 }

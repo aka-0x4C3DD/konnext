@@ -2,9 +2,12 @@ pub mod clipboard;
 pub mod display_kvm;
 pub mod error;
 pub mod keystore;
+pub mod logging;
+pub mod os_open;
 pub mod single_instance;
 pub mod theme;
 pub mod tray_notify;
+pub mod updater;
 
 use std::path::PathBuf;
 

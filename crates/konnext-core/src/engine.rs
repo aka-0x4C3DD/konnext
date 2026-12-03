@@ -22,14 +22,20 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::clipboard::{ClipboardEntry, ClipboardTracker};
+use crate::drop_room::{DropItem, DropRoom};
 use crate::error::CoreError;
 use crate::kvm::{
     DatagramSequenceFilter, LayoutMap, ModifierGuard, MonitorRect, PeerDockPlacement,
 };
+use crate::modmap::StatefulModifierMapper;
+use crate::notifications::{
+    MirroredNotification, NotifDelivery, current_minute_of_day, evaluate_notification,
+};
+use crate::otp::extract_otp;
 use crate::shelf::{
     OfferDisposition, PendingFileOffer, TransferRecord, TransferStatus, evaluate_incoming_offer,
 };
-use crate::store::{AppConfig, ColorModePreference, CoreStore, PairedPeer, ThemePreference};
+use crate::store::{AppConfig, CoreStore, PairedPeer};
 
 #[derive(Debug, Clone)]
 pub struct DiscoveredPeer {
@@ -45,9 +51,11 @@ pub struct EngineSnapshot {
     pub identity_fp: CertFingerprint,
     pub device_id: String,
     pub quic_addr: SocketAddr,
+    pub config_dir: PathBuf,
     pub config: AppConfig,
     pub peers: Vec<PairedPeer>,
     pub local_monitors: Vec<MonitorInfo>,
+    pub drop_items: Vec<DropItem>,
 }
 
 #[derive(Debug, Clone)]
@@ -106,14 +114,18 @@ pub enum EngineCommand {
         total_dx: i64,
         total_dy: i64,
     },
-    SaveAppearance {
-        device_name: String,
-        theme_preference: ThemePreference,
-        color_mode: ColorModePreference,
-        subtle_glass: bool,
-        hide_to_tray: bool,
-        receive_dir: PathBuf,
-        auto_accept_cap_bytes: u64,
+    SaveConfig(AppConfig),
+    SendNotification {
+        app_name: String,
+        title: String,
+        body: String,
+    },
+    SendDropText {
+        target_peer: Option<CertFingerprint>,
+        text: String,
+    },
+    DeleteDropItem {
+        id: Uuid,
     },
     BroadcastDiscovery,
     Shutdown,
@@ -131,6 +143,8 @@ pub enum EngineEvent {
     SessionConnected(CertFingerprint),
     SessionDisconnected(CertFingerprint),
     ClipboardUpdated(ClipboardEntry),
+    NotificationReceived(MirroredNotification),
+    DropUpdated(Vec<DropItem>),
     IncomingFileOffer(PendingFileOffer),
     TransferUpdated(TransferRecord),
     FileTransferCompleted {
@@ -193,6 +207,7 @@ struct ActivePairing {
 
 struct EngineRuntime {
     store: CoreStore,
+    drop_room: DropRoom,
     identity: Arc<DeviceIdentity>,
     pinned_peers: Arc<RwLock<HashSet<CertFingerprint>>>,
     endpoint: KonnextEndpoint,
@@ -203,6 +218,7 @@ struct EngineRuntime {
     layout: LayoutMap,
     datagram_filter: HashMap<CertFingerprint, DatagramSequenceFilter>,
     modifier_guard: ModifierGuard,
+    mod_mapper: StatefulModifierMapper,
     pending_outgoing: HashMap<Uuid, PendingOutgoing>,
     pending_incoming: HashMap<Uuid, PendingFileOffer>,
     ev_tx: mpsc::UnboundedSender<EngineEvent>,
@@ -225,6 +241,7 @@ impl KonnextEngine {
     > {
         let (store, identity, pinned_peers, endpoint, discovery, mdns) =
             init_network(&config_dir, quic_port_override).await?;
+        let drop_room = DropRoom::load_or_init(&config_dir)?;
         let quic_addr = endpoint.local_addr()?;
         let local_monitors = enumerate_monitors();
         let primary_rect = primary_monitor_rect(&local_monitors);
@@ -233,9 +250,11 @@ impl KonnextEngine {
             identity_fp: identity.fingerprint(),
             device_id: identity.device_id(),
             quic_addr,
+            config_dir,
             config: store.config.clone(),
             peers: store.peers(),
             local_monitors,
+            drop_items: drop_room.items().to_vec(),
         };
 
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -244,6 +263,7 @@ impl KonnextEngine {
 
         let runtime = EngineRuntime {
             store,
+            drop_room,
             identity,
             pinned_peers,
             endpoint,
@@ -254,6 +274,7 @@ impl KonnextEngine {
             layout: LayoutMap::new(primary_rect),
             datagram_filter: HashMap::new(),
             modifier_guard: ModifierGuard::default(),
+            mod_mapper: StatefulModifierMapper::default(),
             pending_outgoing: HashMap::new(),
             pending_incoming: HashMap::new(),
             ev_tx,
@@ -510,25 +531,19 @@ impl EngineRuntime {
                     });
                 }
             }
-            EngineCommand::SaveAppearance {
-                device_name,
-                theme_preference,
-                color_mode,
-                subtle_glass,
-                hide_to_tray,
-                receive_dir,
-                auto_accept_cap_bytes,
-            } => {
-                self.save_appearance(
-                    device_name,
-                    theme_preference,
-                    color_mode,
-                    subtle_glass,
-                    hide_to_tray,
-                    receive_dir,
-                    auto_accept_cap_bytes,
-                );
+            EngineCommand::SaveConfig(new_cfg) => {
+                self.store.config = new_cfg;
+                let _ = self.store.save();
             }
+            EngineCommand::SendNotification {
+                app_name,
+                title,
+                body,
+            } => self.send_notification_envelope(app_name, title, body).await,
+            EngineCommand::SendDropText { target_peer, text } => {
+                self.send_drop_text(target_peer, text).await;
+            }
+            EngineCommand::DeleteDropItem { id } => self.delete_drop_item(id).await,
             EngineCommand::BroadcastDiscovery => self.broadcast_discovery().await,
         }
     }
@@ -543,27 +558,6 @@ impl EngineRuntime {
         let _ = self
             .ev_tx
             .send(EngineEvent::PeersUpdated(self.store.peers()));
-    }
-
-    #[expect(clippy::too_many_arguments)]
-    fn save_appearance(
-        &mut self,
-        device_name: String,
-        theme_preference: ThemePreference,
-        color_mode: ColorModePreference,
-        subtle_glass: bool,
-        hide_to_tray: bool,
-        receive_dir: PathBuf,
-        auto_accept_cap_bytes: u64,
-    ) {
-        self.store.config.device_name = device_name;
-        self.store.config.theme_preference = theme_preference;
-        self.store.config.color_mode = color_mode;
-        self.store.config.subtle_glass = subtle_glass;
-        self.store.config.hide_to_tray = hide_to_tray;
-        self.store.config.receive_dir = receive_dir;
-        self.store.config.auto_accept_cap_bytes = auto_accept_cap_bytes;
-        let _ = self.store.save();
     }
 
     async fn run_pair_with(
@@ -633,15 +627,96 @@ impl EngineRuntime {
         }
     }
 
-    async fn send_kvm_reliable(&mut self, peer_fp: CertFingerprint, event: KvmReliableEvent) {
+    async fn send_kvm_reliable(&mut self, peer_fp: CertFingerprint, mut event: KvmReliableEvent) {
         if let Some(sess) = self.sessions.get(&peer_fp) {
             if let KvmReliableEvent::Key {
                 scancode, pressed, ..
-            } = event
+            } = &mut event
             {
-                self.modifier_guard.observe_key(scancode, pressed);
+                let mapped =
+                    self.mod_mapper
+                        .map_key(*scancode, *pressed, &self.store.config.keyboard);
+                *scancode = mapped;
+                self.modifier_guard.observe_key(mapped, *pressed);
             }
             let _ = sess.send_control(&Envelope::Kvm(event)).await;
+        }
+    }
+
+    async fn send_notification_envelope(&self, app_name: String, title: String, body: String) {
+        let env = Envelope::Notification {
+            id: Uuid::new_v4(),
+            app_name,
+            title,
+            body,
+            timestamp_ms: now_millis(),
+        };
+        for (fp, sess) in &self.sessions {
+            let allowed = self
+                .store
+                .peer(fp)
+                .is_some_and(|p| p.granted_caps.contains(Capability::Clipboard));
+            if allowed {
+                let _ = sess.send_control(&env).await;
+            }
+        }
+    }
+
+    async fn send_drop_text(&mut self, target_peer: Option<CertFingerprint>, text: String) {
+        let id = Uuid::new_v4();
+        let timestamp_ms = now_millis();
+        let item = DropItem {
+            id,
+            from_name: self.store.config.device_name.clone(),
+            text: text.clone(),
+            timestamp_ms,
+            from_local: true,
+        };
+        if let Err(err) = self.drop_room.insert(item) {
+            let _ = self.ev_tx.send(EngineEvent::Error(err.to_string()));
+            return;
+        }
+        let _ = self
+            .ev_tx
+            .send(EngineEvent::DropUpdated(self.drop_room.items().to_vec()));
+
+        let env = Envelope::DropEntry {
+            id,
+            from_name: self.store.config.device_name.clone(),
+            text,
+            timestamp_ms,
+        };
+        for (fp, sess) in &self.sessions {
+            if let Some(only) = target_peer
+                && *fp != only
+            {
+                continue;
+            }
+            let allowed = self
+                .store
+                .peer(fp)
+                .is_some_and(|p| p.granted_caps.contains(Capability::Clipboard));
+            if allowed {
+                let _ = sess.send_control(&env).await;
+            }
+        }
+    }
+
+    async fn delete_drop_item(&mut self, id: Uuid) {
+        if let Ok(true) = self.drop_room.delete(id) {
+            let _ = self
+                .ev_tx
+                .send(EngineEvent::DropUpdated(self.drop_room.items().to_vec()));
+            let env = Envelope::DropDelete { id };
+            for (fp, sess) in &self.sessions {
+                let allowed = self
+                    .store
+                    .peer(fp)
+                    .is_some_and(|p| p.granted_caps.contains(Capability::Clipboard));
+                if allowed {
+                    let _ = sess.send_control(&env).await;
+                }
+            }
         }
     }
 
@@ -672,6 +747,7 @@ impl EngineRuntime {
             }
             InternalEvent::SessionClosed { peer_fp } => {
                 self.sessions.remove(&peer_fp);
+                self.mod_mapper.clear();
                 if let Some(release) = self.modifier_guard.release_all_event() {
                     let _ = self.ev_tx.send(EngineEvent::KvmReceived {
                         peer_fp,
@@ -745,7 +821,105 @@ impl EngineRuntime {
                 transfer_id,
                 accepted,
             } => self.handle_file_decision(transfer_id, accepted),
+            Envelope::Notification {
+                id,
+                app_name,
+                title,
+                body,
+                timestamp_ms,
+            } => {
+                self.handle_inbound_notification(peer_fp, id, app_name, title, body, timestamp_ms);
+            }
+            Envelope::DropEntry {
+                id,
+                from_name,
+                text,
+                timestamp_ms,
+            } => {
+                self.handle_inbound_drop(peer_fp, id, from_name, text, timestamp_ms);
+            }
+            Envelope::DropDelete { id } => {
+                let allowed = self
+                    .store
+                    .peer(&peer_fp)
+                    .is_some_and(|p| p.granted_caps.contains(Capability::Clipboard));
+                if allowed && self.drop_room.delete(id).unwrap_or(false) {
+                    let _ = self
+                        .ev_tx
+                        .send(EngineEvent::DropUpdated(self.drop_room.items().to_vec()));
+                }
+            }
             _ => {}
+        }
+    }
+
+    fn handle_inbound_notification(
+        &self,
+        peer_fp: CertFingerprint,
+        id: Uuid,
+        app_name: String,
+        title: String,
+        body: String,
+        timestamp_ms: u64,
+    ) {
+        let Some(peer) = self.store.peer(&peer_fp).cloned() else {
+            return;
+        };
+        if !peer.granted_caps.contains(Capability::Clipboard) {
+            return;
+        }
+        let delivery = evaluate_notification(
+            &app_name,
+            &self.store.config.notif_rules,
+            self.store.config.quiet_hours,
+            current_minute_of_day(),
+        );
+        if delivery == NotifDelivery::DropHidden {
+            return;
+        }
+        let otp = extract_otp(&format!("{title} {body}"));
+        let _ = self
+            .ev_tx
+            .send(EngineEvent::NotificationReceived(MirroredNotification {
+                id,
+                from_peer: peer_fp,
+                from_device: peer.device_name,
+                app_name,
+                title,
+                body,
+                otp,
+                timestamp_ms,
+                quiet: delivery == NotifDelivery::QuietFeedOnly,
+            }));
+    }
+
+    fn handle_inbound_drop(
+        &mut self,
+        peer_fp: CertFingerprint,
+        id: Uuid,
+        from_name: String,
+        text: String,
+        timestamp_ms: u64,
+    ) {
+        let allowed = self
+            .store
+            .peer(&peer_fp)
+            .is_some_and(|p| p.granted_caps.contains(Capability::Clipboard));
+        if allowed
+            && self
+                .drop_room
+                .insert(DropItem {
+                    id,
+                    from_name,
+                    text,
+                    timestamp_ms,
+                    from_local: false,
+                })
+                .unwrap_or(false)
+        {
+            let _ = self
+                .ev_tx
+                .send(EngineEvent::DropUpdated(self.drop_room.items().to_vec()));
         }
     }
 
@@ -1087,6 +1261,14 @@ const fn current_peer_os() -> PeerOs {
     {
         PeerOs::Linux
     }
+}
+
+#[must_use]
+pub fn now_millis() -> u64 {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    u64::try_from(millis).unwrap_or(u64::MAX)
 }
 
 #[must_use]

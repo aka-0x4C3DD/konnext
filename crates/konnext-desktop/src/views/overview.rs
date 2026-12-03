@@ -1,43 +1,68 @@
-use iced::widget::{column, row, text};
+use iced::widget::{column, row, scrollable, text};
 use iced::{Alignment, Element, Fill};
 use konnext_proto::Capability;
 
 use crate::state::{KonnextApp, Message, Page};
 use crate::theme::ThemeTokens;
-use crate::views::{badge, card, primary_btn, secondary_btn};
+use crate::views::{
+    badge, card, page_header, primary_btn, secondary_btn, section_card, settings_row,
+};
 
 pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
-    let header = column![
-        text("Overview").size(24),
-        text("Your active desk status, quick clipboard handoff, and file drop zone.")
-            .size(14)
-            .color(tokens.text_muted),
-    ]
-    .spacing(4);
-
-    let peer_card = peer_card_view(app, tokens);
-
-    let drop_card = card(
+    let header = page_header(
         tokens,
-        column![
-            text("Quick Drop & Clipboard").size(16),
-            text(format!(
-                "Drag and drop files anywhere on this window to stage onto the File Shelf ({} staged). Latest clipboard items: {}.",
-                app.shelf.staged.len(),
-                app.clip_history.len()
-            ))
-            .size(13)
-            .color(tokens.text_muted),
-            row![
-                secondary_btn(tokens, "Open File Shelf", Some(Message::Navigate(Page::Files))),
-                secondary_btn(tokens, "Open Clipboard", Some(Message::Navigate(Page::Clipboard))),
-            ]
-            .spacing(8),
-        ]
-        .spacing(8),
+        "Overview",
+        "Your active desk status, quick clipboard handoff, Drop room, and File Shelf.",
     );
 
-    column![header, peer_card, drop_card].spacing(16).into()
+    let peer_card = peer_card_view(app, tokens);
+    let summary_section = section_card(
+        tokens,
+        Some("Workspace at a glance"),
+        vec![
+            settings_row(
+                tokens,
+                "Drop Scratchpad",
+                format!(
+                    "{} persistent notes & snippets synced across desks",
+                    app.drop_items.len()
+                ),
+                secondary_btn(tokens, "Open Drop", Some(Message::Navigate(Page::Drop))),
+            ),
+            settings_row(
+                tokens,
+                "File Shelf & Transfers",
+                format!(
+                    "{} staged on shelf • {} recent transfers",
+                    app.shelf.staged.len(),
+                    app.transfers.len()
+                ),
+                secondary_btn(tokens, "Open Files", Some(Message::Navigate(Page::Files))),
+            ),
+            settings_row(
+                tokens,
+                "Shared Clipboard & Activity",
+                format!(
+                    "{} clipboard items • {} recent events",
+                    app.clip_history.len(),
+                    app.activity.len()
+                ),
+                row![
+                    secondary_btn(
+                        tokens,
+                        "Clipboard",
+                        Some(Message::Navigate(Page::Clipboard))
+                    ),
+                    secondary_btn(tokens, "Activity", Some(Message::Navigate(Page::Activity))),
+                ]
+                .spacing(6),
+            ),
+        ],
+    );
+
+    scrollable(column![header, peer_card, summary_section].spacing(14))
+        .height(Fill)
+        .into()
 }
 
 fn peer_card_view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
@@ -45,10 +70,12 @@ fn peer_card_view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message>
         return card(
             tokens,
             column![
-                text("No devices paired yet").size(18),
-                text("Pair another computer on your LAN or Tailscale using a 6-digit code or QR.")
-                    .size(14)
-                    .color(tokens.text_muted),
+                text("No devices paired yet").size(17),
+                text(
+                    "Pair another computer on your LAN or Tailscale using a 6-digit SAS code or QR."
+                )
+                .size(13)
+                .color(tokens.text_muted),
                 primary_btn(
                     tokens,
                     "Pair a Device",
@@ -97,7 +124,7 @@ fn peer_card_view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message>
         column![
             row![
                 column![
-                    text(peer.device_name.as_str()).size(18),
+                    text(peer.device_name.as_str()).size(17),
                     text(format!("{:?} • {}", peer.os, peer.device_id))
                         .size(12)
                         .color(tokens.text_muted),
@@ -111,6 +138,11 @@ fn peer_card_view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message>
             row![
                 connect_btn,
                 secondary_btn(tokens, "Send Files…", Some(Message::PickFilesRequested)),
+                secondary_btn(
+                    tokens,
+                    "Remote Control",
+                    Some(Message::Navigate(Page::Remote))
+                ),
             ]
             .spacing(8),
         ]

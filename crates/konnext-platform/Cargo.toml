@@ -13,6 +13,11 @@ tokio.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 zeroize.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+rustls-native-certs.workspace = true
 directories = "6.0"
 keyring = { version = "3.6", default-features = false, features = ["sync-secret-service", "crypto-rust", "apple-native", "windows-native"] }
 rfd = "0.18"
@@ -42,6 +47,7 @@ tray-icon = "0.28"
 
 [dev-dependencies]
 tempfile.workspace = true
+rcgen.workspace = true
 
 [lints]
 workspace = true

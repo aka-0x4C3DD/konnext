@@ -1,51 +1,64 @@
-use iced::widget::{checkbox, column, row, scrollable, text, text_input};
+use iced::widget::{column, row, scrollable, text, text_input, toggler};
 use iced::{Alignment, Element, Fill};
 
 use crate::state::{KonnextApp, Message};
 use crate::theme::ThemeTokens;
-use crate::views::{badge, card, primary_btn, secondary_btn};
+use crate::views::{
+    badge, card, page_header, primary_btn, secondary_btn, section_card, settings_row,
+};
 
 pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
-    let header = column![
-        text("Shared Clipboard").size(24),
-        text("Automatic loop-free clipboard sync with password-manager concealment guard.")
-            .size(14)
-            .color(tokens.text_muted),
-    ]
-    .spacing(4);
-
-    let controls = card(
+    let header = page_header(
         tokens,
-        column![
-            row![
-                checkbox(app.clip_sync.send)
-                    .label("Send my copies to connected peers")
-                    .on_toggle(Message::ToggleClipSend),
-                checkbox(app.clip_sync.recv)
-                    .label("Accept copies from connected peers")
-                    .on_toggle(Message::ToggleClipRecv),
-                iced::widget::Space::new().width(Fill),
-                badge(tokens, "Concealed Secrets Guarded", tokens.success),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center),
-            row![
-                text_input("Send text directly to connected peers…", &app.clip_draft)
-                    .on_input(Message::ClipDraftChanged)
-                    .on_submit(Message::SendClipDraft)
-                    .width(Fill),
-                primary_btn(tokens, "Send", Some(Message::SendClipDraft)),
-            ]
-            .spacing(8),
-        ]
-        .spacing(10),
+        "Clipboard",
+        "Automatic loop-free clipboard sync with password-manager concealment guard.",
     );
 
-    let history_body: Element<'_, Message> = if app.clip_history.is_empty() {
-        text("No clipboard items synced yet in this session.")
-            .size(13)
-            .color(tokens.text_muted)
-            .into()
+    let policy_section = section_card(
+        tokens,
+        Some("Sync Policy"),
+        vec![
+            settings_row(
+                tokens,
+                "Send my copies to connected peers",
+                "Broadcast new local clipboard text automatically unless marked concealed.",
+                toggler(app.clip_sync.send).on_toggle(Message::ToggleClipSend),
+            ),
+            settings_row(
+                tokens,
+                "Accept copies from connected peers",
+                "Write verified remote clipboard updates onto this machine.",
+                toggler(app.clip_sync.recv).on_toggle(Message::ToggleClipRecv),
+            ),
+            settings_row(
+                tokens,
+                "Password-manager concealment guard",
+                "Ignores KeePassXC, Bitwarden, macOS ConcealedType, and Windows history-excluded items.",
+                badge(tokens, "Active", tokens.success),
+            ),
+        ],
+    );
+
+    let send_box = card(
+        tokens,
+        row![
+            text_input("Send text directly to connected peers…", &app.clip_draft)
+                .on_input(Message::ClipDraftChanged)
+                .on_submit(Message::SendClipDraft)
+                .width(Fill),
+            primary_btn(tokens, "Send", Some(Message::SendClipDraft)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    );
+
+    let history_section: Element<'_, Message> = if app.clip_history.is_empty() {
+        card(
+            tokens,
+            text("No clipboard items synced yet in this session.")
+                .size(13)
+                .color(tokens.text_muted),
+        )
     } else {
         let rows: Vec<Element<'_, Message>> = app
             .clip_history
@@ -68,10 +81,10 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
                 .into()
             })
             .collect();
-        scrollable(column(rows).spacing(8)).height(240).into()
+        section_card(tokens, Some("Recent Clipboard History"), rows)
     };
 
-    column![header, controls, card(tokens, history_body)]
-        .spacing(14)
+    scrollable(column![header, policy_section, send_box, history_section].spacing(14))
+        .height(Fill)
         .into()
 }

@@ -132,3 +132,145 @@ async fn live_wayland_input_capture_portal_opens_eis() {
         .await
         .expect("connect to EIS");
 }
+
+#[test]
+fn rolling_log_writer_rotates_and_sets_restrictive_permissions() {
+    use std::io::Write as _;
+
+    use konnext_platform::logging::RollingLogWriter;
+
+    let dir = tempfile::tempdir().unwrap();
+    let logs_dir = dir.path().join("logs");
+    let mut writer = RollingLogWriter::new(&logs_dir, 256).expect("create rolling logger");
+
+    for i in 0..10 {
+        writeln!(writer, "event line {i}: loopback transport initialized ok").unwrap();
+    }
+    writer.flush().unwrap();
+
+    let current = logs_dir.join("konnext.log");
+    let rotated = logs_dir.join("konnext.log.1");
+    assert!(current.exists());
+    assert!(rotated.exists());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&current).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+}
+
+#[test]
+fn os_open_target_validation_rejects_untrusted_schemes_and_missing_paths() {
+    use konnext_platform::os_open::{OpenTarget, validate_open_target};
+
+    let dir = tempfile::tempdir().unwrap();
+    assert!(validate_open_target(OpenTarget::LocalDir(dir.path())).is_ok());
+    assert!(
+        validate_open_target(OpenTarget::Url("https://github.com/aka-0x4C3DD/konnext")).is_ok()
+    );
+    assert!(
+        validate_open_target(OpenTarget::Url(
+            "https://github.com/aka-0x4C3DD/konnext/releases"
+        ))
+        .is_ok()
+    );
+
+    assert!(validate_open_target(OpenTarget::Url("http://evil.example")).is_err());
+    assert!(validate_open_target(OpenTarget::Url("file:///etc/passwd")).is_err());
+    assert!(
+        validate_open_target(OpenTarget::Url(
+            "https://github.com/aka-0x4C3DD/konnext; rm -rf /"
+        ))
+        .is_err()
+    );
+    let missing = dir.path().join("missing-subdir");
+    assert!(validate_open_target(OpenTarget::LocalDir(&missing)).is_err());
+}
+
+#[tokio::test]
+async fn release_checker_fetches_and_compares_semver_over_real_loopback_tls() {
+    use std::sync::Arc;
+
+    use konnext_platform::updater::{check_release_against_endpoint, is_newer_semver};
+    use rustls::pki_types::CertificateDer;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
+
+    assert!(is_newer_semver("0.1.0", "0.2.0"));
+    assert!(is_newer_semver("0.1.0", "v0.1.1"));
+    assert!(!is_newer_semver("0.2.0", "0.2.0"));
+    assert!(!is_newer_semver("0.2.0", "0.1.9"));
+
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let cert_der = cert.cert.der().clone();
+    let key_der = rustls::pki_types::PrivateKeyDer::Pkcs8(cert.signing_key.serialize_der().into());
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(CertificateDer::from(cert_der.to_vec())).unwrap();
+
+    let server_cfg = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der], key_der)
+        .unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut tls = acceptor.accept(tcp).await.unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = tls.read(&mut buf).await.unwrap();
+        let body = r#"{"tag_name":"v0.2.0","html_url":"https://github.com/aka-0x4C3DD/konnext/releases/tag/v0.2.0"}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        tls.write_all(resp.as_bytes()).await.unwrap();
+        tls.shutdown().await.unwrap();
+    });
+
+    let res = check_release_against_endpoint("localhost", addr, roots, "0.1.0")
+        .await
+        .expect("check release over loopback TLS");
+    server.await.unwrap();
+
+    assert!(res.update_available);
+    assert_eq!(res.latest_version, "0.2.0");
+    assert_eq!(
+        res.html_url,
+        "https://github.com/aka-0x4C3DD/konnext/releases/tag/v0.2.0"
+    );
+}
+
+#[tokio::test]
+async fn single_instance_ipc_delivers_raise_and_task_alert_payloads() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock_path = dir.path().join("konnext.sock");
+
+    let AcquireOutcome::Primary(mut primary) =
+        SingleInstanceGuard::acquire(&sock_path).await.unwrap()
+    else {
+        panic!("expected primary lock");
+    };
+
+    SingleInstanceGuard::send_task_alert(&sock_path, "Build finished", "cargo test exited 0")
+        .await
+        .expect("send task alert over IPC socket");
+
+    let signal = tokio::time::timeout(std::time::Duration::from_secs(2), primary.recv_wakeup())
+        .await
+        .expect("task alert within 2s")
+        .expect("task alert delivered");
+    assert_eq!(
+        signal,
+        InstanceSignal::Notify {
+            title: "Build finished".to_string(),
+            body: "cargo test exited 0".to_string(),
+        }
+    );
+}

@@ -300,30 +300,30 @@ impl ThemeTokens {
 
     #[must_use]
     pub fn nav_button_style(&self, active: bool, status: button::Status) -> button::Style {
+        let active_alpha = match self.mode {
+            ColorMode::Dark => 0.12,
+            ColorMode::Light => 0.08,
+        };
         let mut bg = if active {
             Color {
-                a: 0.16,
-                ..self.accent
+                a: active_alpha,
+                ..self.text_primary
             }
         } else {
             Color::TRANSPARENT
         };
         if !active && matches!(status, button::Status::Hovered) {
             bg = Color {
-                a: 0.08,
+                a: 0.06,
                 ..self.text_primary
             };
         }
         button::Style {
             background: Some(Background::Color(bg)),
-            text_color: if active {
-                self.accent
-            } else {
-                self.text_primary
-            },
+            text_color: self.text_primary,
             border: Border {
                 color: if active && self.style == DesktopStyle::KdeBreeze {
-                    self.accent
+                    self.border_color
                 } else {
                     Color::TRANSPARENT
                 },
@@ -333,6 +333,20 @@ impl ThemeTokens {
                     0.0
                 },
                 radius: self.metrics.control_radius.into(),
+            },
+            ..Default::default()
+        }
+    }
+
+    #[must_use]
+    pub fn qr_frame_style(&self) -> container::Style {
+        container::Style {
+            background: Some(Background::Color(Color::WHITE)),
+            text_color: Some(Color::from_rgb8(0x11, 0x11, 0x11)),
+            border: Border {
+                color: hex(0xdd_dd_df),
+                width: 1.0,
+                radius: 8.0.into(),
             },
             ..Default::default()
         }

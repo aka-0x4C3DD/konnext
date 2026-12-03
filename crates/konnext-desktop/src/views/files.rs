@@ -4,22 +4,44 @@ use konnext_core::shelf::TransferStatus;
 
 use crate::state::{KonnextApp, Message};
 use crate::theme::ThemeTokens;
-use crate::views::{action_pair, badge, card, primary_btn, secondary_btn};
+use crate::views::{
+    action_pair, badge, card, page_header, primary_btn, secondary_btn, section_card, settings_row,
+};
 
 pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
-    let header = column![
-        text("Files & File Shelf").size(24),
-        text("Parallel BLAKE3-verified QUIC transfers into a path-sandboxed receive folder.")
-            .size(14)
-            .color(tokens.text_muted),
-    ]
-    .spacing(4);
+    let header = page_header(
+        tokens,
+        "File Sharing",
+        "Parallel BLAKE3-verified QUIC transfers, File Shelf staging, and sandboxed receive folder.",
+    );
 
     let offer_card = view_pending_offers(app, tokens);
     let shelf_card = view_shelf(app, tokens);
     let transfer_card = view_transfers(app, tokens);
+    let drive_note = section_card(
+        tokens,
+        Some("Receive & Drive"),
+        vec![
+            settings_row(
+                tokens,
+                "Receive Folder",
+                app.config.receive_dir.display().to_string(),
+                secondary_btn(
+                    tokens,
+                    "Change Folder…",
+                    Some(Message::PickReceiveFolderRequested),
+                ),
+            ),
+            settings_row(
+                tokens,
+                "Konnext Drive & Shared Folders",
+                "Continuous multi-folder version-vector sync with OS Trash safety.",
+                badge(tokens, "Phase 2 Roadmap", tokens.accent),
+            ),
+        ],
+    );
 
-    scrollable(column![header, offer_card, shelf_card, transfer_card].spacing(14))
+    scrollable(column![header, offer_card, shelf_card, transfer_card, drive_note].spacing(14))
         .height(Fill)
         .into()
 }
@@ -95,7 +117,7 @@ fn view_shelf(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
         tokens,
         column![
             row![
-                text("File Shelf").size(16),
+                text("File Shelf").size(15),
                 iced::widget::Space::new().width(Fill),
                 secondary_btn(tokens, "Add Files…", Some(Message::PickFilesRequested)),
                 secondary_btn(tokens, "Clear", Some(Message::ClearShelf)),
@@ -104,21 +126,6 @@ fn view_shelf(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
             .spacing(8)
             .align_y(Alignment::Center),
             column(staged_rows).spacing(6),
-            row![
-                text(format!(
-                    "Receive Folder: {}",
-                    app.config.receive_dir.display()
-                ))
-                .size(12)
-                .color(tokens.text_muted)
-                .width(Fill),
-                secondary_btn(
-                    tokens,
-                    "Change Folder…",
-                    Some(Message::PickReceiveFolderRequested),
-                ),
-            ]
-            .align_y(Alignment::Center),
         ]
         .spacing(10),
     )
@@ -156,6 +163,6 @@ fn view_transfers(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message>
     };
     card(
         tokens,
-        column![text("Recent Transfers").size(16), column(rows).spacing(6)].spacing(8),
+        column![text("Recent Transfers").size(15), column(rows).spacing(6)].spacing(8),
     )
 }

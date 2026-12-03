@@ -59,3 +59,38 @@ fn native_metrics_reflect_platform_conventions() {
     let glass = ThemeTokens::for_profile(DesktopStyle::GnomeAdwaita, ColorMode::Dark, None, true);
     assert!(glass.card_bg.a < 1.0);
 }
+
+#[test]
+fn active_nav_text_and_qr_frame_meet_contrast_requirements() {
+    use iced::widget::button;
+    use iced::{Background, Color};
+
+    let styles = [
+        DesktopStyle::GnomeAdwaita,
+        DesktopStyle::KdeBreeze,
+        DesktopStyle::WindowsFluent,
+        DesktopStyle::MacOsHig,
+    ];
+    let modes = [ColorMode::Light, ColorMode::Dark];
+
+    for style in styles {
+        for mode in modes {
+            let tokens = ThemeTokens::for_profile(style, mode, None, false);
+            let nav = tokens.nav_button_style(true, button::Status::Active);
+            assert!(
+                wcag_contrast(nav.text_color, tokens.sidebar_bg) >= 4.5,
+                "{style:?} {mode:?} active nav text contrast"
+            );
+
+            let qr = tokens.qr_frame_style();
+            let Some(Background::Color(qr_bg)) = qr.background else {
+                panic!("QR frame must have solid paper background");
+            };
+            let qr_ink = Color::from_rgb8(0x11, 0x11, 0x11);
+            assert!(
+                wcag_contrast(qr_ink, qr_bg) >= 12.0,
+                "{style:?} {mode:?} QR ink contrast"
+            );
+        }
+    }
+}

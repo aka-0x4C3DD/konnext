@@ -4,8 +4,9 @@ use std::sync::{Arc, RwLock};
 
 use konnext_proto::identity::{CertFingerprint, DeviceIdentity, PinnedPeerVerifier, VerifyMode};
 use konnext_proto::message::{
-    Envelope, KvmDatagram, KvmReliableEvent, MAX_CONTROL_FRAME_BYTES, PeerOs, ScreenEdge,
-    decode_datagram, decode_envelope, encode_datagram, encode_envelope,
+    Envelope, KvmDatagram, KvmReliableEvent, MAX_CONTROL_FRAME_BYTES, MAX_DROP_FILE_BYTES,
+    MAX_DROP_TEXT_BYTES, PeerOs, ScreenEdge, decode_datagram, decode_envelope, encode_datagram,
+    encode_envelope,
 };
 use konnext_proto::pairing::{PairQrPayload, SpakePairing, generate_sas_code};
 use rustls::client::danger::ServerCertVerifier;
@@ -163,4 +164,38 @@ fn wire_messages_roundtrip_and_enforce_frame_limit() {
     let fp = CertFingerprint::from_der(b"test-der");
     let hex = fp.to_hex();
     assert_eq!(CertFingerprint::from_hex(&hex).unwrap(), fp);
+}
+
+#[test]
+fn notification_and_drop_envelopes_roundtrip_and_enforce_bounds() {
+    assert_eq!(MAX_DROP_FILE_BYTES, 5 * 1024 * 1024);
+    assert_eq!(MAX_DROP_TEXT_BYTES, 32 * 1024);
+
+    let id = uuid::Uuid::new_v4();
+    let notif = Envelope::Notification {
+        id,
+        app_name: "GitHub".to_string(),
+        title: "2FA Verification".to_string(),
+        body: "Your verification code is 849201.".to_string(),
+        timestamp_ms: 1_700_000_000_000,
+    };
+    let decoded_notif = decode_envelope(&encode_envelope(&notif).unwrap()).unwrap();
+    assert_eq!(decoded_notif, notif);
+
+    let drop_entry = Envelope::DropEntry {
+        id,
+        from_name: "Workstation".to_string(),
+        text: "cargo test --workspace".to_string(),
+        timestamp_ms: 1_700_000_000_500,
+    };
+    assert_eq!(
+        decode_envelope(&encode_envelope(&drop_entry).unwrap()).unwrap(),
+        drop_entry
+    );
+
+    let drop_del = Envelope::DropDelete { id };
+    assert_eq!(
+        decode_envelope(&encode_envelope(&drop_del).unwrap()).unwrap(),
+        drop_del
+    );
 }

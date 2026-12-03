@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -9,6 +9,13 @@ use konnext_proto::{CapabilitySet, DEFAULT_DISCOVERY_PORT, DEFAULT_QUIC_PORT};
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
+use crate::modmap::{KeyboardConfig, MouseConfig};
+use crate::modules::ToggleableModule;
+use crate::notifications::{AppRuleMode, QuietHours};
+
+const fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemePreference {
@@ -39,6 +46,18 @@ pub struct AppConfig {
     pub discovery_port: u16,
     pub receive_dir: PathBuf,
     pub auto_accept_cap_bytes: u64,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub disabled_modules: BTreeSet<ToggleableModule>,
+    #[serde(default)]
+    pub mouse: MouseConfig,
+    #[serde(default)]
+    pub keyboard: KeyboardConfig,
+    #[serde(default)]
+    pub notif_rules: HashMap<String, AppRuleMode>,
+    #[serde(default)]
+    pub quiet_hours: QuietHours,
 }
 
 impl AppConfig {
@@ -63,6 +82,12 @@ impl AppConfig {
             discovery_port: DEFAULT_DISCOVERY_PORT,
             receive_dir,
             auto_accept_cap_bytes: DEFAULT_AUTO_ACCEPT_CAP_BYTES,
+            auto_check_updates: true,
+            disabled_modules: BTreeSet::new(),
+            mouse: MouseConfig::default(),
+            keyboard: KeyboardConfig::default(),
+            notif_rules: HashMap::new(),
+            quiet_hours: QuietHours::default(),
         }
     }
 }
@@ -131,6 +156,11 @@ impl CoreStore {
         fs::write(&tmp, bytes)?;
         fs::rename(tmp, target)?;
         Ok(())
+    }
+
+    #[must_use]
+    pub fn root_dir(&self) -> &Path {
+        &self.root_dir
     }
 
     pub fn upsert_peer(&mut self, peer: PairedPeer) {

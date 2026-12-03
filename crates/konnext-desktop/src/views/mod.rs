@@ -1,13 +1,19 @@
+pub mod about;
+pub mod activity;
 pub mod clipboard;
 pub mod connection;
+pub mod drop;
 pub mod files;
 pub mod general;
-pub mod kvm_map;
+pub mod keyboard;
+pub mod mouse;
+pub mod notifications;
 pub mod overview;
+pub mod remote;
 pub mod search;
 
-use iced::widget::{button, column, container, row, text};
-use iced::{Alignment, Element, Fill, Length};
+use iced::widget::{Space, button, column, container, row, scrollable, text};
+use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Theme};
 
 use crate::state::{KonnextApp, Message, Page};
 use crate::theme::ThemeTokens;
@@ -25,13 +31,117 @@ pub fn card<'a>(
 }
 
 #[must_use]
+pub fn hairline<'a>(tokens: ThemeTokens) -> Element<'a, Message> {
+    let color = tokens.border_color;
+    container(Space::new().height(1))
+        .width(Fill)
+        .height(1)
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(color)),
+            ..Default::default()
+        })
+        .into()
+}
+
+#[must_use]
+pub fn page_header<'a>(
+    tokens: ThemeTokens,
+    title: impl Into<String>,
+    subtitle: impl Into<String>,
+) -> Element<'a, Message> {
+    let sub = subtitle.into();
+    let mut left = column![text(title.into()).size(24)].spacing(4);
+    if !sub.is_empty() {
+        left = left.push(text(sub).size(13).color(tokens.text_muted));
+    }
+
+    let search_pill = button(
+        row![
+            text("Search").size(13).color(tokens.text_muted),
+            keycap_pill(tokens, "Ctrl"),
+            keycap_pill(tokens, "K"),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding([6, 10])
+    .style(move |_, status| tokens.secondary_button_style(status))
+    .on_press(Message::OpenSearch);
+
+    row![left.width(Fill), search_pill]
+        .align_y(Alignment::Center)
+        .spacing(12)
+        .into()
+}
+
+fn keycap_pill<'a>(tokens: ThemeTokens, label: &'static str) -> Element<'a, Message> {
+    container(text(label).size(11).color(tokens.text_muted))
+        .padding([2, 6])
+        .style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(tokens.window_bg)),
+            border: Border {
+                color: tokens.border_color,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+#[must_use]
+pub fn section_card<'a>(
+    tokens: ThemeTokens,
+    heading: Option<&'a str>,
+    rows: Vec<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let mut stacked: Vec<Element<'a, Message>> = Vec::with_capacity(rows.len() * 2);
+    for (idx, item) in rows.into_iter().enumerate() {
+        if idx > 0 {
+            stacked.push(hairline(tokens));
+        }
+        stacked.push(container(item).padding([12, 16]).width(Fill).into());
+    }
+    let body = container(column(stacked))
+        .width(Fill)
+        .style(move |_| tokens.card_style());
+
+    if let Some(title) = heading {
+        column![text(title).size(13).color(tokens.text_muted), body]
+            .spacing(6)
+            .width(Fill)
+            .into()
+    } else {
+        body.into()
+    }
+}
+
+#[must_use]
+pub fn settings_row<'a>(
+    tokens: ThemeTokens,
+    title: impl Into<String>,
+    description: impl Into<String>,
+    trailing: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let desc = description.into();
+    let mut left = column![text(title.into()).size(14)].spacing(2);
+    if !desc.is_empty() {
+        left = left.push(text(desc).size(12).color(tokens.text_muted));
+    }
+    row![left.width(Fill), trailing.into()]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+#[must_use]
 pub fn primary_btn(
     tokens: ThemeTokens,
-    label: &str,
+    label: impl Into<String>,
     on_press: Option<Message>,
-) -> Element<'_, Message> {
-    let mut b = button(text(label).size(14))
-        .padding([8, 14])
+) -> Element<'static, Message> {
+    let mut b = button(text(label.into()).size(13))
+        .padding([7, 13])
         .style(move |_, status| tokens.primary_button_style(status));
     if let Some(msg) = on_press {
         b = b.on_press(msg);
@@ -42,11 +152,11 @@ pub fn primary_btn(
 #[must_use]
 pub fn secondary_btn(
     tokens: ThemeTokens,
-    label: &str,
+    label: impl Into<String>,
     on_press: Option<Message>,
-) -> Element<'_, Message> {
-    let mut b = button(text(label).size(14))
-        .padding([8, 14])
+) -> Element<'static, Message> {
+    let mut b = button(text(label.into()).size(13))
+        .padding([7, 13])
         .style(move |_, status| tokens.secondary_button_style(status));
     if let Some(msg) = on_press {
         b = b.on_press(msg);
@@ -55,9 +165,13 @@ pub fn secondary_btn(
 }
 
 #[must_use]
-pub fn badge(tokens: ThemeTokens, label: &str, tint: iced::Color) -> Element<'_, Message> {
-    container(text(label).size(12).color(tint))
-        .padding([3, 10])
+pub fn badge(
+    tokens: ThemeTokens,
+    label: impl Into<String>,
+    tint: Color,
+) -> Element<'static, Message> {
+    container(text(label.into()).size(11).color(tint))
+        .padding([2, 8])
         .style(move |_| tokens.badge_style(tint))
         .into()
 }
@@ -77,15 +191,38 @@ pub fn action_pair<'a>(
 
 #[must_use]
 pub fn sidebar_view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
-    let nav_items = Page::ALL.into_iter().map(|page| {
-        let active = app.page == page;
-        button(text(page.label()).size(14))
-            .width(Fill)
-            .padding([9, 12])
-            .style(move |_, status| tokens.nav_button_style(active, status))
-            .on_press(Message::Navigate(page))
-            .into()
-    });
+    let groups: &[&[Page]] = &[
+        &[Page::Overview, Page::Connection],
+        &[Page::Mouse, Page::Keyboard, Page::Remote],
+        &[
+            Page::Activity,
+            Page::Clipboard,
+            Page::Notifications,
+            Page::Files,
+        ],
+        &[Page::Drop],
+        &[Page::General, Page::About],
+    ];
+
+    let mut nav_col = column![].spacing(4);
+    let mut first_group = true;
+    for group in groups {
+        let visible: Vec<Page> = group
+            .iter()
+            .copied()
+            .filter(|p| app.is_page_enabled(*p))
+            .collect();
+        if visible.is_empty() {
+            continue;
+        }
+        if !first_group {
+            nav_col = nav_col.push(container(hairline(tokens)).padding([6, 2]).width(Fill));
+        }
+        first_group = false;
+        for page in visible {
+            nav_col = nav_col.push(nav_button(app, tokens, page));
+        }
+    }
 
     let peer_summary = match app.active_peer() {
         Some(peer) if app.connected.contains(&peer.fingerprint) => {
@@ -103,29 +240,68 @@ pub fn sidebar_view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Messag
 
     container(
         column![
-            iced::widget::Space::new().height(mac_inset),
-            row![
-                text("Konnext").size(20),
-                iced::widget::Space::new().width(Fill),
-                secondary_btn(tokens, "Ctrl+K", Some(Message::OpenSearch)),
-            ]
-            .align_y(Alignment::Center),
+            Space::new().height(mac_inset),
+            row![text("Konnext").size(20), Space::new().width(Fill),].align_y(Alignment::Center),
             text(app.config.device_name.as_str())
                 .size(12)
                 .color(tokens.text_muted),
             peer_summary,
-            iced::widget::Space::new().height(8),
-            column(nav_items).spacing(4),
-            iced::widget::Space::new().height(Fill),
-            text(format!("Port {}", app.quic_addr.port()))
-                .size(12)
+            Space::new().height(4),
+            scrollable(nav_col).height(Fill),
+            text(format!("QUIC :{}", app.quic_addr.port()))
+                .size(11)
                 .color(tokens.text_muted),
         ]
-        .spacing(8)
+        .spacing(6)
         .padding(14),
     )
     .width(Length::Fixed(tokens.metrics.sidebar_width))
     .height(Fill)
     .style(move |_| tokens.sidebar_style())
     .into()
+}
+
+fn nav_button(app: &KonnextApp, tokens: ThemeTokens, page: Page) -> Element<'_, Message> {
+    let active = app.page == page;
+    let bar_color = if active {
+        tokens.accent
+    } else {
+        Color::TRANSPARENT
+    };
+    let indicator =
+        container(Space::new().width(3).height(16)).style(move |_: &Theme| container::Style {
+            background: Some(Background::Color(bar_color)),
+            border: Border {
+                radius: 2.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+
+    let mut content = row![indicator, text(page.label()).size(13).width(Fill)]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+    if page == Page::Activity {
+        content = content.push(badge(tokens, "New", tokens.accent));
+    } else if page == Page::Connection && !app.connected.is_empty() {
+        content = content.push(badge(
+            tokens,
+            app.connected.len().to_string(),
+            tokens.success,
+        ));
+    } else if page == Page::Notifications && !app.notifications.is_empty() {
+        content = content.push(badge(
+            tokens,
+            app.notifications.len().to_string(),
+            tokens.accent,
+        ));
+    }
+
+    button(content)
+        .width(Fill)
+        .padding([8, 10])
+        .style(move |_, status| tokens.nav_button_style(active, status))
+        .on_press(Message::Navigate(page))
+        .into()
 }

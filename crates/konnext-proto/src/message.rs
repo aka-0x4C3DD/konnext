@@ -8,6 +8,8 @@ use crate::identity::CertFingerprint;
 pub const MAX_CONTROL_FRAME_BYTES: usize = 256 * 1024;
 pub const MAX_CLIPBOARD_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_AUTO_ACCEPT_CAP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub const MAX_DROP_TEXT_BYTES: usize = 32 * 1024;
+pub const MAX_DROP_FILE_BYTES: u64 = 5 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PeerOs {
@@ -152,6 +154,22 @@ pub enum Envelope {
         transfer_id: Uuid,
         file_index: u32,
         blake3_hash: [u8; 32],
+    },
+    Notification {
+        id: Uuid,
+        app_name: String,
+        title: String,
+        body: String,
+        timestamp_ms: u64,
+    },
+    DropEntry {
+        id: Uuid,
+        from_name: String,
+        text: String,
+        timestamp_ms: u64,
+    },
+    DropDelete {
+        id: Uuid,
     },
 }
 

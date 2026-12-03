@@ -10,6 +10,9 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
     let mut results: Vec<Element<'_, Message>> = Vec::new();
 
     for page in Page::ALL {
+        if !app.is_page_enabled(page) {
+            continue;
+        }
         if q.is_empty() || page.label().to_ascii_lowercase().contains(&q) {
             results.push(
                 row![
@@ -47,9 +50,12 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
                 secondary_btn(tokens, "Esc", Some(Message::CloseSearch)),
             ]
             .align_y(Alignment::Center),
-            text_input("Type a page or paired device name…", &app.search_query)
-                .on_input(Message::SearchQueryChanged)
-                .width(Fill),
+            text_input(
+                "Type a module page or paired device name…",
+                &app.search_query
+            )
+            .on_input(Message::SearchQueryChanged)
+            .width(Fill),
             column(results).spacing(8),
         ]
         .spacing(10),

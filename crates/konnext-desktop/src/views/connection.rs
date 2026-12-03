@@ -1,25 +1,26 @@
-use iced::widget::{checkbox, column, qr_code, row, scrollable, text, text_input};
+use iced::widget::{checkbox, column, container, qr_code, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Fill};
 use konnext_proto::Capability;
 
 use crate::state::{KonnextApp, Message};
 use crate::theme::ThemeTokens;
-use crate::views::{action_pair, badge, card, primary_btn, secondary_btn};
+use crate::views::{
+    action_pair, badge, card, page_header, primary_btn, secondary_btn, section_card, settings_row,
+};
 
 pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
-    let header = column![
-        text("Connection & Pairing").size(24),
-        text("SPAKE2 + 6-digit SAS mutual TLS pairing with revocable per-peer capabilities.")
-            .size(14)
-            .color(tokens.text_muted),
-    ]
-    .spacing(4);
+    let header = page_header(
+        tokens,
+        "Connection",
+        "SPAKE2 + 6-digit SAS mutual TLS pairing with revocable per-peer capabilities.",
+    );
 
     let host_card = view_host_card(app, tokens);
     let join_card = view_join_card(app, tokens);
     let peers_card = view_paired_peers(app, tokens);
+    let doctor_card = view_troubleshooter(app, tokens);
 
-    scrollable(column![header, host_card, join_card, peers_card].spacing(14))
+    scrollable(column![header, host_card, join_card, peers_card, doctor_card].spacing(14))
         .height(Fill)
         .into()
 }
@@ -27,7 +28,10 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
 fn view_host_card(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
     let body = if let Some(sas) = &app.host_sas {
         let qr_widget: Element<'_, Message> = if let Some(data) = &app.host_qr {
-            qr_code(data).cell_size(3.0).into()
+            container(qr_code(data).cell_size(3.0))
+                .padding(10)
+                .style(move |_| tokens.qr_frame_style())
+                .into()
         } else {
             text("").into()
         };
@@ -49,8 +53,8 @@ fn view_host_card(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message>
         ]
     } else {
         column![
-            text("Host a Pairing Session").size(16),
-            text("Generate a single-use 6-digit SAS code and QR payload for a nearby device.")
+            text("Host a Pairing Session").size(15),
+            text("Generate a single-use 6-digit SAS code and high-contrast QR payload for a nearby device.")
                 .size(13)
                 .color(tokens.text_muted),
             primary_btn(
@@ -117,7 +121,7 @@ fn view_join_card(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message>
     card(
         tokens,
         column![
-            text("Pair with Another Computer").size(16),
+            text("Pair with Another Computer").size(15),
             column(discovered_rows).spacing(4),
             row![
                 text_input("Peer address (e.g. 192.168.1.42:47900)", &app.join_addr)
@@ -181,7 +185,7 @@ fn view_paired_peers(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Messa
                 tokens,
                 column![
                     row![
-                        text(peer.device_name.as_str()).size(16),
+                        text(peer.device_name.as_str()).size(15),
                         iced::widget::Space::new().width(Fill),
                         status,
                     ]
@@ -211,4 +215,67 @@ fn view_paired_peers(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Messa
         .collect();
 
     column(items).spacing(10).into()
+}
+
+fn view_troubleshooter(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    let toggle_label = if app.troubleshooter.is_expanded() {
+        "Hide Diagnostics"
+    } else {
+        "Run Diagnostics"
+    };
+    let mut rows = vec![settings_row(
+        tokens,
+        "Connection Troubleshooter",
+        "Inspect active LAN/Tailscale addresses, QUIC/mDNS ports, KVM backend, and firewall rules.",
+        row![
+            secondary_btn(tokens, "Refresh", Some(Message::RefreshDiagnostics)),
+            secondary_btn(tokens, toggle_label, Some(Message::ToggleTroubleshooter)),
+        ]
+        .spacing(8),
+    )];
+
+    if app.troubleshooter.is_expanded() {
+        let ip_list = if app.lan_ips.is_empty() {
+            "No private/Tailscale LAN address detected".to_string()
+        } else {
+            app.lan_ips
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let fw_rule = format!(
+            "sudo ufw allow {}/udp && sudo ufw allow {}/udp",
+            app.config.quic_port, app.config.discovery_port
+        );
+        rows.push(settings_row(
+            tokens,
+            "Reachable LAN / Tailscale IPs",
+            ip_list,
+            if app.lan_ips.is_empty() {
+                badge(tokens, "No LAN IP", tokens.warning)
+            } else {
+                badge(tokens, "Ready", tokens.success)
+            },
+        ));
+        rows.push(settings_row(
+            tokens,
+            "QUIC mTLS & Discovery Sockets",
+            format!(
+                "QUIC UDP :{} • mDNS/LAN UDP :{} • {} discovered nearby",
+                app.quic_addr.port(),
+                app.config.discovery_port,
+                app.discovered.len()
+            ),
+            badge(tokens, "Listening", tokens.success),
+        ));
+        rows.push(settings_row(
+            tokens,
+            "Linux / Desktop Firewall Rule",
+            fw_rule.clone(),
+            secondary_btn(tokens, "Copy Rule", Some(Message::CopyTextSilent(fw_rule))),
+        ));
+    }
+
+    section_card(tokens, Some("Connection Doctor"), rows)
 }

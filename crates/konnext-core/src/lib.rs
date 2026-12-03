@@ -1,6 +1,12 @@
+pub mod activity;
 pub mod clipboard;
+pub mod drop_room;
 pub mod engine;
 pub mod error;
 pub mod kvm;
+pub mod modmap;
+pub mod modules;
+pub mod notifications;
+pub mod otp;
 pub mod shelf;
 pub mod store;

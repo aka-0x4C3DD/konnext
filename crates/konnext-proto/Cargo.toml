@@ -1,6 +1,6 @@
 [package]
 name = "konnext-proto"
-description = "Core protocol constants, identity types, and capability ACLs for Konnext"
+description = "Core protocol constants, identity types, pairing, wire frames, and capability ACLs for Konnext"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,15 @@ repository.workspace = true
 [dependencies]
 serde.workspace = true
 thiserror.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+blake3.workspace = true
+spake2.workspace = true
+postcard.workspace = true
+bytes.workspace = true
+subtle.workspace = true
+zeroize.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

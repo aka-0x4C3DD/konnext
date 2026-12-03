@@ -1,3 +1,9 @@
+pub mod error;
+pub mod identity;
+pub mod message;
+pub mod pairing;
+pub mod transport;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 

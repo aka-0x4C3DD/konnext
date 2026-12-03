@@ -26,3 +26,12 @@ missing_panics_doc = "allow"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+blake3 = "1.8"
+spake2 = "0.4"
+postcard = { version = "1.2", features = ["alloc"] }
+bytes = "1.12"
+subtle = "2.6"
+zeroize = { version = "1.9", features = ["derive"] }
+uuid = { version = "1.29", features = ["v4", "serde"] }

@@ -307,3 +307,292 @@ async fn engine_drive_crud_updates_shared_folders_and_read_only_state() {
 
     let _ = engine.send(EngineCommand::Shutdown);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn engine_drive_sync_peer_transfers_edits_conflicts_and_enforces_files_acl() {
+    let alice_dir = TempDir::new().expect("alice dir");
+    let bob_dir = TempDir::new().expect("bob dir");
+    let (alice, mut alice_rx, alice_snap) =
+        KonnextEngine::spawn(alice_dir.path().to_path_buf(), Some(0))
+            .await
+            .expect("spawn alice");
+    let (bob, mut bob_rx, bob_snap) = KonnextEngine::spawn(bob_dir.path().to_path_buf(), Some(0))
+        .await
+        .expect("spawn bob");
+
+    pair_and_connect_engines(
+        &bob,
+        &mut bob_rx,
+        &bob_snap,
+        &alice,
+        &mut alice_rx,
+        &alice_snap,
+        CapabilitySet::default_desk(),
+    )
+    .await;
+
+    let alice_shared = alice_dir.path().join("shared");
+    let bob_shared = bob_dir.path().join("shared");
+    std::fs::create_dir_all(&alice_shared).expect("mkdir alice shared");
+    std::fs::create_dir_all(&bob_shared).expect("mkdir bob shared");
+    std::fs::write(alice_shared.join("alice_only.txt"), b"from alice").expect("write alice_only");
+    std::fs::write(alice_shared.join("conflict.txt"), b"alice-version").expect("write conflict a");
+    std::fs::write(bob_shared.join("bob_only.txt"), b"from bob").expect("write bob_only");
+    std::fs::write(bob_shared.join("conflict.txt"), b"bob-version-longer")
+        .expect("write conflict b");
+
+    alice
+        .send(EngineCommand::DriveAddFolder {
+            path: alice_shared.clone(),
+            name: "Shared".to_string(),
+            read_only: false,
+        })
+        .expect("alice add folder");
+    let folder_id = recv_until(&mut alice_rx, |ev| match ev {
+        EngineEvent::DriveStateUpdated { folders, .. } if folders.len() == 1 => {
+            Some(folders[0].folder_id)
+        }
+        _ => None,
+    })
+    .await;
+
+    bob.send(EngineCommand::DriveMirrorFolder {
+        meta: konnext_proto::drive::DriveFolderMeta {
+            folder_id,
+            name: "Shared".to_string(),
+            read_only: false,
+        },
+        path: bob_shared.clone(),
+    })
+    .expect("bob mirror folder");
+    let () = recv_until(&mut bob_rx, |ev| match ev {
+        EngineEvent::DriveStateUpdated { folders, .. } if folders.len() == 1 => Some(()),
+        _ => None,
+    })
+    .await;
+
+    verify_drive_sync_and_acl(
+        &alice,
+        &mut alice_rx,
+        &alice_snap,
+        &bob,
+        &mut bob_rx,
+        &bob_snap,
+        &alice_shared,
+        &bob_shared,
+    )
+    .await;
+
+    let _ = alice.send(EngineCommand::Shutdown);
+    let _ = bob.send(EngineCommand::Shutdown);
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn verify_drive_sync_and_acl(
+    alice: &EngineHandle,
+    alice_rx: &mut mpsc::UnboundedReceiver<EngineEvent>,
+    alice_snap: &EngineSnapshot,
+    bob: &EngineHandle,
+    bob_rx: &mut mpsc::UnboundedReceiver<EngineEvent>,
+    bob_snap: &EngineSnapshot,
+    alice_shared: &std::path::Path,
+    bob_shared: &std::path::Path,
+) {
+    alice
+        .send(EngineCommand::DriveSyncPeer {
+            peer_fp: bob_snap.identity_fp,
+        })
+        .expect("trigger drive sync");
+
+    let () = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if alice_shared.join("bob_only.txt").exists()
+                && bob_shared.join("alice_only.txt").exists()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("two-way DriveSyncPeer must exchange files on disk");
+
+    assert_eq!(
+        std::fs::read(alice_shared.join("bob_only.txt")).expect("read bob_only"),
+        b"from bob"
+    );
+    assert_eq!(
+        std::fs::read(bob_shared.join("alice_only.txt")).expect("read alice_only"),
+        b"from alice"
+    );
+    let has_conflict_copy = std::fs::read_dir(alice_shared)
+        .expect("readdir alice")
+        .chain(std::fs::read_dir(bob_shared).expect("readdir bob"))
+        .filter_map(Result::ok)
+        .any(|e| e.file_name().to_string_lossy().contains("(conflict from "));
+    assert!(has_conflict_copy, "conflict copy must be preserved");
+
+    // Revoking Capability::Files must block DriveSyncPeer.
+    bob.send(EngineCommand::UpdatePeerCaps {
+        peer_fp: alice_snap.identity_fp,
+        caps: CapabilitySet::empty(),
+    })
+    .expect("revoke files on bob");
+    let () = recv_until(bob_rx, |ev| match ev {
+        EngineEvent::PeersUpdated(_) => Some(()),
+        _ => None,
+    })
+    .await;
+    std::fs::write(alice_shared.join("blocked.txt"), b"no-files-cap").expect("write blocked");
+    alice
+        .send(EngineCommand::DriveSyncPeer {
+            peer_fp: bob_snap.identity_fp,
+        })
+        .expect("sync after files revoked");
+    let _ = recv_until(alice_rx, |ev| match ev {
+        EngineEvent::Error(e) => Some(e.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(!bob_shared.join("blocked.txt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn camera_request_remote_registers_inbound_and_delivers_verified_frame_over_quic() {
+    let viewer_dir = TempDir::new().expect("viewer dir");
+    let (viewer, mut viewer_rx, viewer_snap) =
+        KonnextEngine::spawn(viewer_dir.path().to_path_buf(), Some(0))
+            .await
+            .expect("spawn viewer");
+
+    let remote_id = std::sync::Arc::new(
+        konnext_proto::identity::DeviceIdentity::generate("RawHost").expect("host id"),
+    );
+    let remote_fp = remote_id.fingerprint();
+    let remote_pins = std::sync::Arc::new(std::sync::RwLock::new(std::collections::HashSet::new()));
+    let remote_endpoint = konnext_net::quic::KonnextEndpoint::bind(
+        std::sync::Arc::clone(&remote_id),
+        "127.0.0.1:0".parse().expect("addr"),
+        std::sync::Arc::clone(&remote_pins),
+        konnext_net::quic::LocalDeviceMeta {
+            device_name: "RawHost".to_string(),
+            os: konnext_proto::message::PeerOs::Linux,
+        },
+        false,
+    )
+    .expect("bind host ep");
+
+    let mut caps = CapabilitySet::default_desk();
+    caps.grant(Capability::Camera);
+    viewer
+        .send(EngineCommand::StartPairingHost { granted_caps: caps })
+        .expect("start pairing");
+    let sas = recv_until(&mut viewer_rx, |ev| match ev {
+        EngineEvent::PairingHostReady { sas_code, .. } => Some(sas_code.clone()),
+        _ => None,
+    })
+    .await;
+    let paired_fp = remote_endpoint
+        .pair_with(viewer_snap.quic_addr, sas, caps)
+        .await
+        .expect("pair raw host");
+    assert_eq!(paired_fp, viewer_snap.identity_fp);
+    let () = recv_until(&mut viewer_rx, |ev| match ev {
+        EngineEvent::PeerPaired(_) => Some(()),
+        _ => None,
+    })
+    .await;
+
+    let remote_sess = remote_endpoint
+        .connect_pinned(viewer_snap.quic_addr)
+        .await
+        .expect("connect raw host");
+    let () = recv_until(&mut viewer_rx, |ev| match ev {
+        EngineEvent::SessionConnected(fp) if *fp == remote_fp => Some(()),
+        _ => None,
+    })
+    .await;
+
+    verify_camera_frame_and_revocation(&viewer, &mut viewer_rx, remote_fp, &remote_sess).await;
+
+    let _ = viewer.send(EngineCommand::Shutdown);
+}
+
+async fn verify_camera_frame_and_revocation(
+    viewer: &EngineHandle,
+    viewer_rx: &mut mpsc::UnboundedReceiver<EngineEvent>,
+    remote_fp: konnext_proto::identity::CertFingerprint,
+    remote_sess: &konnext_net::quic::QuicPeerSession,
+) {
+    use konnext_proto::transport::PeerTransport as _;
+
+    let stream_id = uuid::Uuid::new_v4();
+    let control = konnext_proto::media::CameraStreamControl {
+        stream_id,
+        device_id: "cam0".to_string(),
+        enabled: true,
+        width: 4,
+        height: 2,
+        fps: 15,
+        format: konnext_proto::screen::FrameFormat::Rgba8,
+    };
+    viewer
+        .send(EngineCommand::CameraRequestRemote {
+            peer_fp: remote_fp,
+            control,
+        })
+        .expect("request remote camera");
+
+    let received_ctrl = remote_sess.recv_control().await.expect("recv camera ctrl");
+    assert!(matches!(
+        received_ctrl,
+        konnext_proto::message::Envelope::CameraControl(c) if c.stream_id == stream_id
+    ));
+
+    let raw = konnext_platform::camera_gamepad::RawFrame {
+        pixel: konnext_platform::camera_gamepad::PixelFormat::Yuyv,
+        width: 4,
+        height: 2,
+        stride: 8,
+        sequence: 1,
+        data: vec![128; 16],
+    };
+    let (meta, payload) = raw.into_wire(stream_id, 1).expect("into_wire");
+    assert_eq!(meta.format, konnext_proto::screen::FrameFormat::Rgba8);
+    assert_eq!(payload.len(), 32);
+    konnext_core::av_pty::send_camera_frame(remote_sess, &meta, &payload)
+        .await
+        .expect("send camera frame");
+
+    let got_len = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(ev) = viewer_rx.recv().await {
+            if let EngineEvent::CameraFrameReceived {
+                meta: m,
+                payload: p,
+            } = ev
+                && m.stream_id == stream_id
+            {
+                return p.len();
+            }
+        }
+        panic!("viewer channel closed");
+    })
+    .await
+    .expect("CameraRequestRemote must register inbound stream so CameraFrameReceived fires");
+    assert_eq!(got_len, 32);
+
+    viewer
+        .send(EngineCommand::UpdatePeerCaps {
+            peer_fp: remote_fp,
+            caps: CapabilitySet::empty(),
+        })
+        .expect("revoke caps");
+    let revoked_env = remote_sess.recv_control().await.expect("recv cap update");
+    assert!(matches!(
+        revoked_env,
+        konnext_proto::message::Envelope::CapabilityUpdate { granted_to_peer }
+            if !granted_to_peer.contains(Capability::Camera)
+                && !granted_to_peer.contains(Capability::Screen)
+                && !granted_to_peer.contains(Capability::Audio)
+    ));
+}

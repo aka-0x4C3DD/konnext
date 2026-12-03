@@ -545,6 +545,11 @@ impl AudioInbound {
     pub fn close_peer(&mut self, peer: &CertFingerprint) {
         self.accepted.retain(|(p, _), _| p != peer);
     }
+
+    #[must_use]
+    pub fn stream_count(&self, peer: &CertFingerprint) -> usize {
+        self.accepted.keys().filter(|(p, _)| p == peer).count()
+    }
 }
 
 /// Camera streams this device requested from peers; verifies every frame.
@@ -676,6 +681,11 @@ impl CameraHost {
     pub fn close_peer(&mut self, peer: &CertFingerprint) {
         self.streams.retain(|(p, _), _| p != peer);
     }
+
+    #[must_use]
+    pub fn stream_count(&self, peer: &CertFingerprint) -> usize {
+        self.streams.keys().filter(|(p, _)| p == peer).count()
+    }
 }
 
 const CAMERA_UNI_HEADER_BYTES: usize = 24;
@@ -738,17 +748,12 @@ pub async fn send_camera_frame(
     Ok(())
 }
 
-/// Receive and BLAKE3-verify the payload for `meta`, rejecting unsolicited streams upfront.
-pub async fn recv_camera_frame(
+/// Read the raw payload of one camera uni-stream matching `meta` without holding any lock across `.await`.
+pub async fn read_camera_uni_payload(
     sess: &QuicPeerSession,
-    inbound: &mut CameraInbound,
     meta: &CameraFrameMeta,
 ) -> Result<Vec<u8>, AvPtyError> {
     meta.validate()?;
-    let peer = sess.info().peer_fingerprint;
-    if !inbound.has_requested(peer, meta.stream_id) {
-        return Err(AvPtyError::Unsolicited("CameraFrame"));
-    }
     let mut uni = sess
         .connection()
         .accept_uni()
@@ -765,10 +770,23 @@ pub async fn recv_camera_frame(
     if Uuid::from_bytes(id_bytes) != meta.stream_id || u64::from_be_bytes(seq_bytes) != meta.seq {
         return Err(AvPtyError::Rejected("camera uni-stream header mismatch"));
     }
-    let payload = uni
-        .read_to_end(MAX_FRAME_PAYLOAD_BYTES as usize)
+    uni.read_to_end(MAX_FRAME_PAYLOAD_BYTES as usize)
         .await
-        .map_err(|e| ProtoError::Transport(e.to_string()))?;
+        .map_err(|e| ProtoError::Transport(e.to_string()).into())
+}
+
+/// Receive and BLAKE3-verify the payload for `meta`, rejecting unsolicited streams upfront.
+pub async fn recv_camera_frame(
+    sess: &QuicPeerSession,
+    inbound: &mut CameraInbound,
+    meta: &CameraFrameMeta,
+) -> Result<Vec<u8>, AvPtyError> {
+    meta.validate()?;
+    let peer = sess.info().peer_fingerprint;
+    if !inbound.has_requested(peer, meta.stream_id) {
+        return Err(AvPtyError::Unsolicited("CameraFrame"));
+    }
+    let payload = read_camera_uni_payload(sess, meta).await?;
     inbound.on_frame(peer, meta, &payload)?;
     Ok(payload)
 }
@@ -812,5 +830,10 @@ impl GamepadHost {
 
     pub fn close_peer(&mut self, peer: &CertFingerprint) {
         self.last_seq.retain(|(p, _), _| p != peer);
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.last_seq.is_empty()
     }
 }

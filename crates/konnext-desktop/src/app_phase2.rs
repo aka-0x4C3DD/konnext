@@ -47,6 +47,7 @@ pub(crate) fn sync_phase2_peer_context(app: &mut KonnextApp) {
         app.phase2.mount.connect.selected_peer =
             app.phase2.mount.connect.peers.first().map(|p| p.id.clone());
     }
+    update_mount_preview(app);
 
     match active {
         None => {
@@ -301,6 +302,7 @@ fn handle_mount_msg(app: &mut KonnextApp, msg: MountMsg) -> Task<Message> {
         MountMsg::OpenDrive => app.page = Page::Files,
         MountMsg::SelectPeer(id) => {
             app.phase2.mount.connect.selected_peer = Some(id);
+            arm_selected_mount_offer(app);
             update_mount_preview(app);
         }
         MountMsg::SetConnectProtocol(p) => {
@@ -315,48 +317,67 @@ fn handle_mount_msg(app: &mut KonnextApp, msg: MountMsg) -> Task<Message> {
         MountMsg::Unmount => return start_client_unmount(app),
         MountMsg::Reload => {
             app.phase2.mount.error = None;
+            arm_selected_mount_offer(app);
             let _ = app.engine.send(EngineCommand::DriveRescan);
         }
     }
     Task::none()
 }
 
+pub(crate) fn arm_selected_mount_offer(app: &KonnextApp) {
+    if let Some(peer) = selected_mount_peer(app) {
+        let _ = app.engine.send(EngineCommand::MountExpectOffer {
+            peer_fp: peer.fingerprint,
+        });
+    }
+}
+
+fn selected_mount_peer(app: &KonnextApp) -> Option<&konnext_core::store::PairedPeer> {
+    let sel = app.phase2.mount.connect.selected_peer.as_deref()?;
+    app.peers.iter().find(|p| p.device_id == sel)
+}
+
 fn update_mount_preview(app: &mut KonnextApp) {
-    let host = selected_mount_peer_host(app).unwrap_or_else(|| "127.0.0.1".to_string());
-    let port = match app.phase2.mount.host.state {
-        HostState::Running { port, .. } => port,
-        _ => 47910,
-    };
+    let peer = selected_mount_peer(app);
+    let host = peer
+        .and_then(|p| p.last_addr)
+        .map_or_else(|| "<peer-ip>".to_string(), |a| a.ip().to_string());
+    let offered = peer.and_then(|p| app.phase2.peer_mount_offers.get(&p.fingerprint));
+    let port_label = offered.map_or_else(|| "<port>".to_string(), |ep| ep.port.to_string());
     let preview = match app.phase2.mount.connect.protocol {
-        MountProtocol::WebDav => format!("gio mount dav://{host}:{port}/"),
-        MountProtocol::Sftp => format!("sshfs konnext@{host}:/ <mountpoint> -p {port}"),
-        MountProtocol::Fuse => "konnext fuse://<peer>/share".to_string(),
+        MountProtocol::WebDav => format!("gio mount dav://{host}:{port_label}/"),
+        MountProtocol::Sftp => format!("sshfs konnext@{host}:/ <mountpoint> -p {port_label}"),
+        MountProtocol::Fuse => {
+            let share = offered.map_or("share", |ep| ep.share_name.as_str());
+            format!("konnext fuse://{host}/{share}")
+        }
     };
     app.phase2.mount.connect.command = Some(preview);
 }
 
-fn selected_mount_peer_host(app: &KonnextApp) -> Option<String> {
-    let sel = app.phase2.mount.connect.selected_peer.as_deref()?;
-    app.peers
-        .iter()
-        .find(|p| p.device_id == sel)
-        .and_then(|p| p.last_addr)
-        .map(|a| a.ip().to_string())
-}
-
 fn start_client_mount(app: &mut KonnextApp) -> Task<Message> {
-    let Some(host) = selected_mount_peer_host(app) else {
+    let Some(peer) = selected_mount_peer(app).cloned() else {
+        app.phase2.mount.connect.state =
+            ConnectState::Error("Select a paired computer before mounting.".into());
+        return Task::none();
+    };
+    let Some(host) = peer.last_addr.map(|a| a.ip().to_string()) else {
         app.phase2.mount.connect.state =
             ConnectState::Error("Selected peer has no reachable LAN address.".into());
         return Task::none();
     };
-    let port = match app.phase2.mount.host.state {
-        HostState::Running { port, .. } => port,
-        _ => 47910,
+    let Some(endpoint) = app.phase2.peer_mount_offers.get(&peer.fingerprint).cloned() else {
+        let _ = app.engine.send(EngineCommand::MountExpectOffer {
+            peer_fp: peer.fingerprint,
+        });
+        app.phase2.mount.connect.state = ConnectState::Error(
+            "No active mount offer from selected peer; start hosting on the peer first.".into(),
+        );
+        return Task::none();
     };
     let token = app.phase2.mount.connect.token.trim().to_string();
     let mp = std::env::temp_dir().join("konnext-client-mount");
-    let built = build_client_mount_cmd(app.phase2.mount.connect.protocol, &host, port, &token, &mp);
+    let built = build_client_mount_cmd(endpoint.protocol, &host, endpoint.port, &token, &mp);
     let (cmd, unmount_cmd, target_label) = match built {
         Ok(v) => v,
         Err(err) => {
@@ -500,19 +521,32 @@ fn handle_share_screen_msg(app: &mut KonnextApp, msg: ShareScreenMsg) {
             app.phase2.share_screen.loading = false;
         }
         ShareScreenAction::StartMonitorStream { monitor_id } => {
-            if active_connected_fp(app).is_none() {
+            let Some(peer_fp) = active_connected_fp(app) else {
                 app.phase2.share_screen.active_shared_monitor = None;
                 let note = "Connect a paired computer before sharing a monitor.";
                 app.phase2.share_screen.error = Some(note.to_owned());
                 app.banner = Some((true, note.to_owned()));
                 return;
-            }
+            };
+            app.phase2.shared_monitor_peer = Some(peer_fp);
+            let _ = app.engine.send(EngineCommand::ShareStartMonitor {
+                peer_fp,
+                monitor_id,
+            });
             app.banner = Some((
                 false,
                 format!("Sharing Monitor {} with connected peer.", monitor_id + 1),
             ));
         }
         ShareScreenAction::StopMonitorStream => {
+            if let Some(peer_fp) = app
+                .phase2
+                .shared_monitor_peer
+                .take()
+                .or_else(|| active_connected_fp(app))
+            {
+                let _ = app.engine.send(EngineCommand::ShareStopMonitor { peer_fp });
+            }
             app.banner = Some((false, "Stopped monitor share.".into()));
         }
         ShareScreenAction::SetExtendedDisplay(on) => {
@@ -733,8 +767,20 @@ fn handle_camera_msg(app: &mut KonnextApp, msg: CameraViewMsg) {
                 .find(|c| c.device_id == device_id)
             {
                 item.sharing = enabled;
+                let stream_id = if enabled {
+                    let id = Uuid::new_v4();
+                    app.phase2
+                        .active_camera_streams
+                        .insert(device_id.clone(), id);
+                    id
+                } else {
+                    app.phase2
+                        .active_camera_streams
+                        .remove(&device_id)
+                        .unwrap_or_else(Uuid::new_v4)
+                };
                 let control = CameraStreamControl {
-                    stream_id: Uuid::new_v4(),
+                    stream_id,
                     device_id,
                     enabled,
                     width: item.max_width.max(640),
@@ -903,29 +949,7 @@ fn handle_terminal_msg(app: &mut KonnextApp, msg: TerminalMsg) {
 pub(crate) fn apply_phase2_engine_event(app: &mut KonnextApp, ev: EngineEvent) -> bool {
     match ev {
         EngineEvent::DriveStateUpdated { folders, conflicts } => {
-            app.phase2.drive.error = None;
-            app.phase2.drive.folders = folders
-                .iter()
-                .map(|f| FolderRow {
-                    folder_id: f.folder_id,
-                    name: f.name.clone(),
-                    path: f.path.display().to_string(),
-                    read_only: f.read_only,
-                    status: FolderStatus::Idle,
-                })
-                .collect();
-            app.phase2.drive.conflicts = conflicts.into_iter().map(ConflictRow::from).collect();
-            app.phase2.mount.host.shares = folders
-                .into_iter()
-                .map(|f| ShareChoice {
-                    folder_id: f.folder_id,
-                    name: f.name,
-                })
-                .collect();
-            if app.phase2.mount.host.selected.is_none() {
-                app.phase2.mount.host.selected =
-                    app.phase2.mount.host.shares.first().map(|s| s.folder_id);
-            }
+            apply_drive_state_updated(app, folders, conflicts);
         }
         EngineEvent::MountHostChanged { port, token, error } => {
             app.phase2.mount.host.state = if let Some(err) = error {
@@ -936,15 +960,23 @@ pub(crate) fn apply_phase2_engine_event(app: &mut KonnextApp, ev: EngineEvent) -
                 HostState::Stopped
             };
         }
-        EngineEvent::MountOfferReceived { endpoint, .. } => {
-            app.phase2.mount.connect.protocol = endpoint.protocol;
+        EngineEvent::MountOfferReceived { peer_fp, endpoint } => {
+            let share_name = endpoint.share_name.clone();
+            let port = endpoint.port;
+            let proto = endpoint.protocol;
+            app.phase2.peer_mount_offers.insert(peer_fp, endpoint);
+            if selected_mount_peer(app).is_none_or(|p| p.fingerprint == peer_fp) {
+                app.phase2.mount.connect.protocol = proto;
+                update_mount_preview(app);
+            }
             app.banner = Some((
                 false,
-                format!(
-                    "Peer offered mount '{}' on port {}.",
-                    endpoint.share_name, endpoint.port
-                ),
+                format!("Peer offered mount '{share_name}' on port {port}."),
             ));
+        }
+        EngineEvent::MountOfferRevoked { peer_fp } => {
+            app.phase2.peer_mount_offers.remove(&peer_fp);
+            update_mount_preview(app);
         }
         EngineEvent::ScreenFrameReceived(frame) => {
             app.phase2.mirroring.set_frame(&frame);
@@ -975,11 +1007,18 @@ pub(crate) fn apply_phase2_engine_event(app: &mut KonnextApp, ev: EngineEvent) -
                 .collect();
         }
         EngineEvent::CameraFrameReceived { meta, payload } => {
-            if let Some(writer) = &mut app.phase2.vcam_writer
-                && meta.format == FrameFormat::Rgba8
-                && let Ok(yuyv) = rgba_to_yuyv(meta.width, meta.height, &payload)
-            {
-                let _ = writer.write_frame(&yuyv);
+            if let Some(writer) = &mut app.phase2.vcam_writer {
+                match meta.format {
+                    FrameFormat::Rgba8 => {
+                        if let Ok(yuyv) = rgba_to_yuyv(meta.width, meta.height, &payload) {
+                            let _ = writer.write_frame(&yuyv);
+                        }
+                    }
+                    FrameFormat::Jpeg => {
+                        let _ = writer.write_frame(&payload);
+                    }
+                    _ => {}
+                }
             }
         }
         EngineEvent::TerminalUpdated {
@@ -995,4 +1034,33 @@ pub(crate) fn apply_phase2_engine_event(app: &mut KonnextApp, ev: EngineEvent) -
         _ => return false,
     }
     true
+}
+
+fn apply_drive_state_updated(
+    app: &mut KonnextApp,
+    folders: Vec<konnext_core::drive::DriveFolderSummary>,
+    conflicts: Vec<konnext_proto::drive::DriveConflictNotice>,
+) {
+    app.phase2.drive.error = None;
+    app.phase2.drive.folders = folders
+        .iter()
+        .map(|f| FolderRow {
+            folder_id: f.folder_id,
+            name: f.name.clone(),
+            path: f.path.display().to_string(),
+            read_only: f.read_only,
+            status: FolderStatus::Idle,
+        })
+        .collect();
+    app.phase2.drive.conflicts = conflicts.into_iter().map(ConflictRow::from).collect();
+    app.phase2.mount.host.shares = folders
+        .into_iter()
+        .map(|f| ShareChoice {
+            folder_id: f.folder_id,
+            name: f.name,
+        })
+        .collect();
+    if app.phase2.mount.host.selected.is_none() {
+        app.phase2.mount.host.selected = app.phase2.mount.host.shares.first().map(|s| s.folder_id);
+    }
 }

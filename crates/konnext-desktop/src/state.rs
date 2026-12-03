@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::path::PathBuf;
 
@@ -403,12 +403,15 @@ impl UpdateCheckState {
 pub struct Phase2DesktopState {
     pub drive: DriveViewModel,
     pub mount: MountViewModel,
+    pub peer_mount_offers: HashMap<CertFingerprint, konnext_proto::drive::MountEndpointInfo>,
     pub active_unmount_cmd: Option<MountCommand>,
     pub mirroring: MirroringState,
     pub share_screen: SharePageState,
+    pub shared_monitor_peer: Option<CertFingerprint>,
     pub apps: AppsState,
     pub audio: AudioViewState,
     pub camera: CameraControllerViewState,
+    pub active_camera_streams: HashMap<String, Uuid>,
     pub vcam_writer: Option<VirtualCameraWriter>,
     pub gamepad_reader: Option<GamepadReader>,
     pub shared_gamepads: HashSet<u8>,
@@ -483,15 +486,18 @@ impl Phase2DesktopState {
                 error: None,
             },
             mount,
+            peer_mount_offers: HashMap::new(),
             active_unmount_cmd: None,
             mirroring: MirroringState::new(),
             share_screen: SharePageState::with_os_defaults(snap.local_monitors.clone()),
+            shared_monitor_peer: None,
             apps: AppsState {
                 monitors: snap.local_monitors.clone(),
                 ..AppsState::default()
             },
             audio: probe_initial_audio_state(),
             camera,
+            active_camera_streams: HashMap::new(),
             vcam_writer: None,
             gamepad_reader,
             shared_gamepads: HashSet::new(),
@@ -606,6 +612,10 @@ pub(crate) fn probe_initial_camera_state() -> (CameraControllerViewState, Option
             .map(|p| GamepadCardItem::from_info(p, false))
             .collect();
     }
+    #[cfg(target_os = "linux")]
+    {
+        state.injector = probe_linux_uinput_path(std::path::Path::new("/dev/uinput"));
+    }
     #[cfg(not(target_os = "linux"))]
     {
         state.injector = crate::views::camera_controller::GamepadInjectorState::UnsupportedOs {
@@ -613,6 +623,22 @@ pub(crate) fn probe_initial_camera_state() -> (CameraControllerViewState, Option
         };
     }
     (state, reader)
+}
+
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn probe_linux_uinput_path(
+    path: &std::path::Path,
+) -> crate::views::camera_controller::GamepadInjectorState {
+    match std::fs::OpenOptions::new().write(true).open(path) {
+        Ok(_) => crate::views::camera_controller::GamepadInjectorState::Ready,
+        Err(err) => crate::views::camera_controller::GamepadInjectorState::Unavailable {
+            reason: format!(
+                "{} is unavailable ({err}); load uinput with write access to inject remote controllers.",
+                path.display()
+            ),
+        },
+    }
 }
 
 pub struct KonnextApp {

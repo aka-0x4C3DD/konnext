@@ -270,3 +270,228 @@ async fn phase2_message_handlers_surface_explicit_errors_when_peer_not_connected
 
     let _ = engine.send(konnext_core::engine::EngineCommand::Shutdown);
 }
+
+#[tokio::test]
+async fn mount_arms_expect_offer_and_uses_peer_offered_port_instead_of_local_or_default() {
+    let host_dir = TempDir::new().expect("host dir");
+    let client_dir = TempDir::new().expect("client dir");
+    let (host_engine, mut host_rx, host_snap) =
+        KonnextEngine::spawn(host_dir.path().to_path_buf(), Some(0))
+            .await
+            .expect("spawn host");
+    let (client_engine, client_rx, client_snap) =
+        KonnextEngine::spawn(client_dir.path().to_path_buf(), Some(0))
+            .await
+            .expect("spawn client");
+
+    let mut caps = CapabilitySet::default_desk();
+    caps.grant(Capability::Screen);
+    host_engine
+        .send(konnext_core::engine::EngineCommand::StartPairingHost { granted_caps: caps })
+        .expect("start host pairing");
+    let sas = loop {
+        if let Some(konnext_core::engine::EngineEvent::PairingHostReady { sas_code, .. }) =
+            host_rx.recv().await
+        {
+            break sas_code;
+        }
+    };
+
+    let mut app = KonnextApp::from_bootstrap(
+        client_engine.clone(),
+        client_rx,
+        None,
+        None,
+        false,
+        DetectedTheme {
+            style: DesktopStyle::GnomeAdwaita,
+            mode: ColorMode::Dark,
+            accent: None,
+        },
+        client_snap,
+    );
+
+    client_engine
+        .send(konnext_core::engine::EngineCommand::PairWithPeer {
+            addr: host_snap.quic_addr,
+            sas_code: sas,
+            requested_caps: caps,
+        })
+        .expect("pair client");
+    while app.peers.is_empty() {
+        let _ = update_app(&mut app, Message::EngineTick);
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    loop {
+        if let Some(konnext_core::engine::EngineEvent::PeerPaired(_)) = host_rx.recv().await {
+            break;
+        }
+    }
+
+    let host_fp = app.peers[0].fingerprint;
+    client_engine
+        .send(konnext_core::engine::EngineCommand::ConnectPeer {
+            peer_fp: host_fp,
+            addr: host_snap.quic_addr,
+        })
+        .expect("connect peer");
+    while !app.connected.contains(&host_fp) {
+        let _ = update_app(&mut app, Message::EngineTick);
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+    loop {
+        if let Some(konnext_core::engine::EngineEvent::SessionConnected(_)) = host_rx.recv().await {
+            break;
+        }
+    }
+
+    verify_mount_and_share_screen(&mut app, &host_engine, &mut host_rx, host_dir.path()).await;
+
+    let _ = client_engine.send(konnext_core::engine::EngineCommand::Shutdown);
+    let _ = host_engine.send(konnext_core::engine::EngineCommand::Shutdown);
+}
+
+async fn verify_mount_and_share_screen(
+    app: &mut KonnextApp,
+    host_engine: &konnext_core::engine::EngineHandle,
+    host_rx: &mut tokio::sync::mpsc::UnboundedReceiver<konnext_core::engine::EngineEvent>,
+    host_base: &std::path::Path,
+) {
+    let _ = update_app(app, Message::Navigate(Page::Mount));
+
+    // Local host port 55555 must NEVER leak into client mount preview or connect command.
+    app.phase2.mount.host.state = konnext_desktop::views::mount::HostState::Running {
+        port: 55555,
+        token: "local-tok".to_string(),
+    };
+
+    let share_dir = host_base.join("export");
+    std::fs::create_dir_all(&share_dir).expect("mkdir export");
+    host_engine
+        .send(konnext_core::engine::EngineCommand::DriveAddFolder {
+            path: share_dir,
+            name: "Export".to_string(),
+            read_only: true,
+        })
+        .expect("host add folder");
+    let folder_id = loop {
+        if let Some(konnext_core::engine::EngineEvent::DriveStateUpdated { folders, .. }) =
+            host_rx.recv().await
+            && !folders.is_empty()
+        {
+            break folders[0].folder_id;
+        }
+    };
+    host_engine
+        .send(konnext_core::engine::EngineCommand::MountStartHost {
+            folder_id,
+            protocol: konnext_proto::drive::MountProtocol::WebDav,
+            read_only: true,
+        })
+        .expect("host start webdav");
+    let offered = loop {
+        if let Some(konnext_core::engine::EngineEvent::MountHostChanged {
+            port: Some(port), ..
+        }) = host_rx.recv().await
+        {
+            break port;
+        }
+    };
+
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let _ = update_app(app, Message::EngineTick);
+            if app
+                .phase2
+                .mount
+                .connect
+                .command
+                .as_deref()
+                .is_some_and(|c| c.contains(&offered.to_string()))
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("MountExpectOffer must be armed so peer offered port populates preview");
+
+    assert_ne!(offered, 47910);
+    assert_ne!(offered, 55555);
+    let preview = app
+        .phase2
+        .mount
+        .connect
+        .command
+        .clone()
+        .expect("mount preview command");
+    assert!(!preview.contains("55555"));
+    verify_share_screen_and_uinput_probe(app, host_base).await;
+}
+
+async fn verify_share_screen_and_uinput_probe(app: &mut KonnextApp, temp_base: &std::path::Path) {
+    // Share screen monitor start when peer lacks Screen capability -> real engine command fires!
+    app.phase2.share_screen.monitors = vec![MonitorInfo {
+        id: "m0".to_string(),
+        name: "Primary".to_string(),
+        x: 0,
+        y: 0,
+        width: 640,
+        height: 480,
+        scale_percent: 100,
+        primary: true,
+    }];
+    let host_fp = app.peers[0].fingerprint;
+    let _ = update_app(
+        app,
+        Message::TogglePeerCap(host_fp, Capability::Screen, false),
+    );
+    app.banner = None;
+    let _ = update_app(app, Message::ShareScreen(ShareScreenMsg::ShareMonitor(0)));
+    let saw_engine_share_error = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let _ = update_app(app, Message::EngineTick);
+            if matches!(&app.banner, Some((true, msg)) if msg.contains("Screen")) {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or(false);
+    assert!(
+        saw_engine_share_error,
+        "ShareMonitor must dispatch real EngineCommand::ShareStartMonitor"
+    );
+    let _ = update_app(app, Message::ShareScreen(ShareScreenMsg::StopMonitorShare));
+
+    #[cfg(target_os = "linux")]
+    {
+        use konnext_desktop::state::probe_linux_uinput_path;
+        use konnext_desktop::views::camera_controller::GamepadInjectorState;
+
+        let writable = temp_base.join("writable-uinput-probe");
+        std::fs::write(&writable, b"").expect("create probe file");
+        assert_eq!(
+            probe_linux_uinput_path(&writable),
+            GamepadInjectorState::Ready
+        );
+        assert!(matches!(
+            probe_linux_uinput_path(&temp_base.join("missing-uinput-node")),
+            GamepadInjectorState::Unavailable { .. }
+        ));
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/uinput")
+            .is_err()
+        {
+            assert!(matches!(
+                app.phase2.camera.injector,
+                GamepadInjectorState::Unavailable { .. }
+            ));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = temp_base;
+}

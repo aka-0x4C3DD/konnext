@@ -21,11 +21,11 @@ use konnext_proto::drive::{
     DriveConflictNotice, DriveFolderMeta, MountEndpointInfo, MountOffer, MountProtocol,
 };
 use konnext_proto::identity::CertFingerprint;
-use konnext_proto::media::{AudioStreamConfig, CameraStreamControl};
+use konnext_proto::media::{AudioStreamConfig, CameraFrameMeta, CameraStreamControl};
 use konnext_proto::message::{Envelope, KvmDatagram};
 use konnext_proto::screen::{
-    AnnotationAction, FrameFormat, LaserAnnotationEvent, MoveWindowCommand, ScreenStreamStart,
-    ScreenStreamStop, VirtualDisplayConfig,
+    AnnotationAction, FrameFormat, LaserAnnotationEvent, MoveWindowCommand, ScreenSource,
+    ScreenStreamStart, ScreenStreamStop, VirtualDisplayConfig,
 };
 use konnext_proto::transport::PeerTransport as _;
 use konnext_proto::{Capability, CapabilitySet};
@@ -34,13 +34,16 @@ use uuid::Uuid;
 
 use crate::av_pty::{
     AudioInbound, CameraHost, CameraInbound, GamepadHost, TerminalClient, TerminalHost,
-    authorize_request, build_camera_frame_meta, recv_camera_frame, send_camera_frame,
+    authorize_request, read_camera_uni_payload, send_camera_frame,
 };
 use crate::drive::{DriveFolderSummary, DriveManager};
-use crate::drive_sync::{MountRegistry, SharedDrive, filter_peer_folders};
-use crate::engine::{EngineEvent, now_millis};
+use crate::drive_sync::{
+    MountRegistry, SharedDrive, authorize as authorize_drive, serve_single_request, sync_with_peer,
+};
+use crate::engine::{EngineEvent, InternalEvent, now_millis};
 use crate::screen_apps::{
-    CaptureBackend, HostOutcome, ScreenHost, ViewerSessions, read_frame, run_capture_stream,
+    CaptureBackend, HostOutcome, ScreenHost, ViewerSessions, read_frame_payload,
+    read_stream_header, run_capture_stream,
 };
 
 enum HostedMount {
@@ -61,12 +64,15 @@ enum HostedMount {
 
 pub(crate) struct EnginePhase2 {
     pub(crate) drive: SharedDrive,
+    drive_sync_inboxes: HashMap<CertFingerprint, mpsc::Sender<Envelope>>,
+    peer_granted_to_us: HashMap<CertFingerprint, CapabilitySet>,
     pub(crate) mount_registry: MountRegistry,
     hosted_mount: Option<HostedMount>,
     pub(crate) terminal_host: TerminalHost,
     pub(crate) terminal_client: TerminalClient,
     screen_hosts: HashMap<CertFingerprint, ScreenHost>,
     stream_stops: HashMap<Uuid, watch::Sender<bool>>,
+    shared_monitor_stops: HashMap<CertFingerprint, (Uuid, watch::Sender<bool>)>,
     viewer_sessions: HashMap<CertFingerprint, Arc<Mutex<ViewerSessions>>>,
     viewer_readers: HashMap<Uuid, watch::Sender<bool>>,
     local_displays: Option<VirtualDisplayManager>,
@@ -86,12 +92,15 @@ impl EnginePhase2 {
         terminal_host.set_allow_incoming(allow_incoming_terminal);
         Self {
             drive: Arc::new(Mutex::new(drive)),
+            drive_sync_inboxes: HashMap::new(),
+            peer_granted_to_us: HashMap::new(),
             mount_registry: MountRegistry::default(),
             hosted_mount: None,
             terminal_host,
             terminal_client: TerminalClient::new(),
             screen_hosts: HashMap::new(),
             stream_stops: HashMap::new(),
+            shared_monitor_stops: HashMap::new(),
             viewer_sessions: HashMap::new(),
             viewer_readers: HashMap::new(),
             local_displays: None,
@@ -124,7 +133,56 @@ impl EnginePhase2 {
         let _ = ev_tx.send(EngineEvent::DriveStateUpdated { folders, conflicts });
     }
 
+    pub(crate) async fn on_peer_caps_updated(
+        &mut self,
+        peer_fp: CertFingerprint,
+        caps: CapabilitySet,
+        ev_tx: &mpsc::UnboundedSender<EngineEvent>,
+    ) {
+        if !caps.contains(Capability::Terminal) {
+            self.terminal_host.close_peer(&peer_fp);
+            self.emit_terminal_state(ev_tx);
+        }
+        if !caps.contains(Capability::Screen) {
+            self.share_stop_monitor(peer_fp);
+            if let Some(mut sh) = self.screen_hosts.remove(&peer_fp) {
+                for id in sh.revoke_or_disconnect().await {
+                    if let Some(tx) = self.stream_stops.remove(&id) {
+                        let _ = tx.send(true);
+                    }
+                }
+            }
+        }
+        if !caps.contains(Capability::Camera) {
+            self.camera_host.close_peer(&peer_fp);
+            self.camera_stops.retain(|(p, _), tx| {
+                let keep = *p != peer_fp;
+                if !keep {
+                    let _ = tx.send(true);
+                }
+                keep
+            });
+        }
+        if !caps.contains(Capability::Audio) {
+            self.audio_inbound.close_peer(&peer_fp);
+            self.audio_playbacks.retain(|(p, _), _| *p != peer_fp);
+        }
+        if !caps.contains(Capability::Kvm) {
+            self.gamepad_host.close_peer(&peer_fp);
+            if self.gamepad_host.is_empty() {
+                self.uinput_pad = None;
+            }
+        }
+        if !caps.contains(Capability::Files) {
+            self.drive_sync_inboxes.remove(&peer_fp);
+        }
+    }
+
     pub(crate) async fn on_peer_disconnected(&mut self, peer_fp: CertFingerprint) {
+        self.drive_sync_inboxes.remove(&peer_fp);
+        self.peer_granted_to_us.remove(&peer_fp);
+        self.share_stop_monitor(peer_fp);
+        self.viewer_sessions.remove(&peer_fp);
         self.terminal_host.close_peer(&peer_fp);
         self.audio_inbound.close_peer(&peer_fp);
         self.audio_playbacks.retain(|(p, _), _| *p != peer_fp);
@@ -141,6 +199,9 @@ impl EnginePhase2 {
             .unwrap_or_else(PoisonError::into_inner)
             .close_peer(&peer_fp);
         self.gamepad_host.close_peer(&peer_fp);
+        if self.gamepad_host.is_empty() {
+            self.uinput_pad = None;
+        }
         if let Some(mut sh) = self.screen_hosts.remove(&peer_fp) {
             for id in sh.revoke_or_disconnect().await {
                 if let Some(tx) = self.stream_stops.remove(&id) {
@@ -268,6 +329,7 @@ impl EnginePhase2 {
                     name,
                     read_only,
                 } => m.add_folder(&path, &name, read_only).map(|_| ()),
+                DriveOp::Mirror { meta, path } => m.mirror_folder(&meta, &path),
                 DriveOp::Remove(id) => m.remove_folder(id),
                 DriveOp::SetReadOnly(id, ro) => m.set_read_only(id, ro).map(|_| ()),
                 DriveOp::DismissConflict(id, rel) => m.dismiss_conflict(id, &rel).map(|_| ()),
@@ -287,21 +349,91 @@ impl EnginePhase2 {
         }
     }
 
-    pub(crate) async fn drive_announce_to_peer(
-        &self,
-        sess: Option<&Arc<QuicPeerSession>>,
+    pub(crate) fn drive_sync_peer(
+        &mut self,
+        peer_fp: CertFingerprint,
+        paired_peers: &HashSet<CertFingerprint>,
+        granted: CapabilitySet,
+        sess: Option<Arc<QuicPeerSession>>,
+        int_tx: &mpsc::UnboundedSender<InternalEvent>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
-        self.drive_mutate(DriveOp::Rescan, ev_tx).await;
+        if !paired_peers.contains(&peer_fp) {
+            let _ = ev_tx.send(EngineEvent::Error("Peer is not paired.".into()));
+            return;
+        }
         let Some(sess) = sess else {
+            let _ = ev_tx.send(EngineEvent::Error("Peer is not connected.".into()));
             return;
         };
-        let metas: Vec<DriveFolderMeta> = self
-            .drive
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .metas();
-        let _ = sess.send_control(&Envelope::DriveFolders(metas)).await;
+        let peer_allows_files = self
+            .peer_granted_to_us
+            .get(&peer_fp)
+            .is_none_or(|c| c.contains(Capability::Files));
+        if !granted.contains(Capability::Files) || !peer_allows_files {
+            let _ = ev_tx.send(EngineEvent::Error(
+                "Files capability is revoked for this peer.".into(),
+            ));
+            return;
+        }
+        if self.drive_sync_inboxes.contains_key(&peer_fp) {
+            return;
+        }
+        self.spawn_drive_sync_task(peer_fp, paired_peers.clone(), granted, sess, None, int_tx);
+    }
+
+    fn spawn_drive_sync_task(
+        &mut self,
+        peer_fp: CertFingerprint,
+        paired: HashSet<CertFingerprint>,
+        granted: CapabilitySet,
+        sess: Arc<QuicPeerSession>,
+        initial_msg: Option<Envelope>,
+        int_tx: &mpsc::UnboundedSender<InternalEvent>,
+    ) {
+        let (tx, mut rx) = mpsc::channel::<Envelope>(64);
+        if let Some(first) = initial_msg {
+            let _ = tx.try_send(first);
+        }
+        self.drive_sync_inboxes.insert(peer_fp, tx);
+        let drive = Arc::clone(&self.drive);
+        let done_tx = int_tx.clone();
+        tokio::spawn(async move {
+            let res = sync_with_peer(&drive, &sess, &mut rx, &paired, granted)
+                .await
+                .map(|_| ())
+                .map_err(|e| format!("Drive sync failed: {e}"));
+            let _ = done_tx.send(InternalEvent::DriveSyncFinished {
+                peer_fp,
+                result: res,
+            });
+        });
+    }
+
+    pub(crate) fn on_drive_sync_finished(
+        &mut self,
+        peer_fp: CertFingerprint,
+        result: Result<(), String>,
+        ev_tx: &mpsc::UnboundedSender<EngineEvent>,
+    ) {
+        self.drive_sync_inboxes.remove(&peer_fp);
+        self.emit_drive_state(ev_tx);
+        if let Err(err) = result {
+            let _ = ev_tx.send(EngineEvent::Error(err));
+        }
+    }
+
+    pub(crate) fn forward_drive_refusal(&mut self, peer_fp: CertFingerprint, transfer_id: Uuid) {
+        if let Some(tx) = self.drive_sync_inboxes.get(&peer_fp)
+            && tx
+                .try_send(Envelope::FileDecision {
+                    transfer_id,
+                    accepted: false,
+                })
+                .is_err()
+        {
+            self.drive_sync_inboxes.remove(&peer_fp);
+        }
     }
 
     pub(crate) async fn mount_start_host(
@@ -514,11 +646,18 @@ impl EnginePhase2 {
                     _ = stop_rx.changed() => break,
                     accepted = conn.accept_uni() => {
                         let Ok(mut uni) = accepted else { break };
-                        let mut tmp = ViewerSessions::new();
-                        std::mem::swap(&mut tmp, &mut *vs.lock().unwrap_or_else(PoisonError::into_inner));
-                        let res = read_frame(&mut uni, &mut tmp).await;
-                        *vs.lock().unwrap_or_else(PoisonError::into_inner) = tmp;
-                        if let Ok(frame) = res {
+                        let Ok(Envelope::ScreenFrame(meta)) = read_stream_header(&mut uni).await else {
+                            continue;
+                        };
+                        let allowed = vs
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .accept_frame_meta(&meta)
+                            .is_ok();
+                        if !allowed {
+                            continue;
+                        }
+                        if let Ok(frame) = read_frame_payload(&mut uni, &meta).await {
                             let _ = tx.send(EngineEvent::ScreenFrameReceived(frame));
                         }
                     }
@@ -588,6 +727,87 @@ impl EnginePhase2 {
         };
         if let Err(err) = res {
             let _ = ev_tx.send(EngineEvent::Error(format!("Virtual display: {err}")));
+        }
+    }
+
+    pub(crate) fn share_start_monitor(
+        &mut self,
+        peer_fp: CertFingerprint,
+        monitor_id: u32,
+        granted: CapabilitySet,
+        sess: Option<Arc<QuicPeerSession>>,
+        ev_tx: &mpsc::UnboundedSender<EngineEvent>,
+    ) {
+        self.share_stop_monitor(peer_fp);
+        let Some(sess) = sess else {
+            let _ = ev_tx.send(EngineEvent::Error(
+                "Connect a paired computer before sharing a monitor.".into(),
+            ));
+            return;
+        };
+        if !granted.contains(Capability::Screen) {
+            let _ = ev_tx.send(EngineEvent::Error(
+                "Grant Screen capability to this peer before sharing a monitor.".into(),
+            ));
+            return;
+        }
+        let start = ScreenStreamStart {
+            stream_id: Uuid::new_v4(),
+            source: ScreenSource::Monitor { monitor_id },
+            format: FrameFormat::Png,
+            max_fps: 15,
+            max_width: 1920,
+            max_height: 1080,
+        };
+        let (stop_tx, stop_rx) = watch::channel(false);
+        self.shared_monitor_stops
+            .insert(peer_fp, (start.stream_id, stop_tx));
+        let conn = sess.connection().clone();
+        let tx = ev_tx.clone();
+        tokio::spawn(async move {
+            if let Err(err) =
+                run_capture_stream(&conn, start, stop_rx.clone(), CaptureBackend::Session).await
+                && !*stop_rx.borrow()
+            {
+                let _ = tx.send(EngineEvent::Error(format!("Monitor share stopped: {err}")));
+            }
+        });
+    }
+
+    pub(crate) fn share_stop_monitor(&mut self, peer_fp: CertFingerprint) {
+        if let Some((_, stop_tx)) = self.shared_monitor_stops.remove(&peer_fp) {
+            let _ = stop_tx.send(true);
+        }
+    }
+
+    pub(crate) async fn camera_request_remote(
+        &mut self,
+        peer_fp: CertFingerprint,
+        control: CameraStreamControl,
+        sess: Option<&Arc<QuicPeerSession>>,
+        ev_tx: &mpsc::UnboundedSender<EngineEvent>,
+    ) {
+        let Some(sess) = sess else {
+            let _ = ev_tx.send(EngineEvent::Error(
+                "Connect a paired peer before requesting a camera stream.".into(),
+            ));
+            return;
+        };
+        let env = {
+            let mut inbound = self
+                .camera_inbound
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match inbound.request(peer_fp, control) {
+                Ok(env) => env,
+                Err(err) => {
+                    let _ = ev_tx.send(EngineEvent::Error(err.to_string()));
+                    return;
+                }
+            }
+        };
+        if let Err(err) = sess.send_control(&env).await {
+            let _ = ev_tx.send(EngineEvent::Error(err.to_string()));
         }
     }
 
@@ -700,6 +920,7 @@ impl EnginePhase2 {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn dispatch_inbound(
         &mut self,
         peer_fp: CertFingerprint,
@@ -707,9 +928,16 @@ impl EnginePhase2 {
         paired_peers: &HashSet<CertFingerprint>,
         env: Envelope,
         sess: Option<Arc<QuicPeerSession>>,
+        int_tx: &mpsc::UnboundedSender<InternalEvent>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
         match env {
+            Envelope::CapabilityUpdate { granted_to_peer } => {
+                if !granted_to_peer.contains(Capability::Files) {
+                    self.drive_sync_inboxes.remove(&peer_fp);
+                }
+                self.peer_granted_to_us.insert(peer_fp, granted_to_peer);
+            }
             Envelope::PtyOpen(_) | Envelope::PtyInput(_) | Envelope::PtyResize(_) => {
                 self.dispatch_pty_host(peer_fp, granted, env, sess, ev_tx)
                     .await;
@@ -746,26 +974,20 @@ impl EnginePhase2 {
                     });
                 }
             }
-            Envelope::DriveFolders(theirs) => {
-                let mine = self
-                    .drive
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .metas();
-                if filter_peer_folders(&mine, paired_peers, &peer_fp, theirs).is_ok() {
-                    self.emit_drive_state(ev_tx);
-                }
-            }
-            Envelope::DriveConflict(notice) => {
-                if granted.contains(Capability::Files) {
-                    let mut m = self.drive.lock().unwrap_or_else(PoisonError::into_inner);
-                    if m.folder(notice.folder_id).is_ok() {
-                        m.record_conflict(notice);
-                        let _ = m.save();
-                    }
-                    drop(m);
-                    self.emit_drive_state(ev_tx);
-                }
+            Envelope::DriveFolders(_)
+            | Envelope::DriveManifest(_)
+            | Envelope::DriveRequest(_)
+            | Envelope::DriveConflict(_) => {
+                self.dispatch_drive_inbound(
+                    peer_fp,
+                    granted,
+                    paired_peers,
+                    env,
+                    sess,
+                    int_tx,
+                    ev_tx,
+                )
+                .await;
             }
             Envelope::MountOffer(offer) => {
                 if let Ok(endpoint) = self.mount_registry.accept_offer(
@@ -779,6 +1001,7 @@ impl EnginePhase2 {
             }
             Envelope::MountRevoke { offer_id } => {
                 if self.mount_registry.revoke(&peer_fp, offer_id).is_ok() {
+                    let _ = ev_tx.send(EngineEvent::MountOfferRevoked { peer_fp });
                     let _ = ev_tx.send(EngineEvent::Notice("Peer revoked mount offer.".into()));
                 }
             }
@@ -786,6 +1009,76 @@ impl EnginePhase2 {
                 self.dispatch_media_inbound(peer_fp, granted, other, sess, ev_tx)
                     .await;
             }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_drive_inbound(
+        &mut self,
+        peer_fp: CertFingerprint,
+        granted: CapabilitySet,
+        paired_peers: &HashSet<CertFingerprint>,
+        env: Envelope,
+        sess: Option<Arc<QuicPeerSession>>,
+        int_tx: &mpsc::UnboundedSender<InternalEvent>,
+        ev_tx: &mpsc::UnboundedSender<EngineEvent>,
+    ) {
+        if let Some(tx) = self.drive_sync_inboxes.get(&peer_fp) {
+            if tx.send(env).await.is_ok() {
+                return;
+            }
+            self.drive_sync_inboxes.remove(&peer_fp);
+            return;
+        }
+        match env {
+            Envelope::DriveFolders(theirs) => {
+                if !paired_peers.contains(&peer_fp) {
+                    return;
+                }
+                if !granted.contains(Capability::Files) {
+                    if let Some(s) = sess {
+                        let _ = s
+                            .send_control(&Envelope::CapabilityUpdate {
+                                granted_to_peer: granted,
+                            })
+                            .await;
+                    }
+                    return;
+                }
+                if let Some(sess) = sess {
+                    self.spawn_drive_sync_task(
+                        peer_fp,
+                        paired_peers.clone(),
+                        granted,
+                        sess,
+                        Some(Envelope::DriveFolders(theirs)),
+                        int_tx,
+                    );
+                }
+            }
+            Envelope::DriveRequest(req) => {
+                let auth_env = Envelope::DriveRequest(req.clone());
+                if authorize_drive(&auth_env, paired_peers, &peer_fp, granted).is_ok()
+                    && let Some(sess) = sess
+                {
+                    let drive = Arc::clone(&self.drive);
+                    tokio::spawn(async move {
+                        let _ = serve_single_request(&drive, &sess, &req).await;
+                    });
+                }
+            }
+            Envelope::DriveConflict(notice)
+                if paired_peers.contains(&peer_fp) && granted.contains(Capability::Files) =>
+            {
+                let mut m = self.drive.lock().unwrap_or_else(PoisonError::into_inner);
+                if m.folder(notice.folder_id).is_ok() {
+                    m.record_conflict(notice);
+                    let _ = m.save();
+                }
+                drop(m);
+                self.emit_drive_state(ev_tx);
+            }
+            _ => {}
         }
     }
 
@@ -879,7 +1172,8 @@ impl EnginePhase2 {
         match env {
             Envelope::AudioConfig(ref cfg) => self.handle_inbound_audio_cfg(peer_fp, granted, cfg),
             Envelope::AudioPcm(pkt) => {
-                if let Ok((_, valid)) = self.audio_inbound.on_packet(peer_fp, pkt)
+                if granted.contains(Capability::Audio)
+                    && let Ok((_, valid)) = self.audio_inbound.on_packet(peer_fp, pkt)
                     && let Some(pb) = self.audio_playbacks.get(&(peer_fp, valid.stream_id))
                 {
                     let _ = pb.push(valid);
@@ -910,17 +1204,26 @@ impl EnginePhase2 {
             }
             Envelope::CameraFrame(meta) => {
                 if let Some(s) = sess {
+                    let requested = self
+                        .camera_inbound
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .has_requested(peer_fp, meta.stream_id);
+                    if !requested {
+                        return;
+                    }
                     let inbound = Arc::clone(&self.camera_inbound);
                     let tx = ev_tx.clone();
                     tokio::spawn(async move {
-                        let mut tmp = CameraInbound::new();
-                        std::mem::swap(
-                            &mut tmp,
-                            &mut *inbound.lock().unwrap_or_else(PoisonError::into_inner),
-                        );
-                        let res = recv_camera_frame(&s, &mut tmp, &meta).await;
-                        *inbound.lock().unwrap_or_else(PoisonError::into_inner) = tmp;
-                        if let Ok(payload) = res {
+                        let Ok(payload) = read_camera_uni_payload(&s, &meta).await else {
+                            return;
+                        };
+                        let accepted = inbound
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .on_frame(peer_fp, &meta, &payload)
+                            .is_ok();
+                        if accepted {
                             let _ = tx.send(EngineEvent::CameraFrameReceived { meta, payload });
                         }
                     });
@@ -985,9 +1288,9 @@ fn spawn_camera_sender(
     stop_rx: watch::Receiver<bool>,
 ) {
     tokio::spawn(async move {
-        let (frame_tx, mut frame_rx) = mpsc::channel::<(u64, u32, u32, Vec<u8>)>(2);
-        let worker_ctrl = ctrl.clone();
-        let worker_stop = stop_rx.clone();
+        let (frame_tx, mut frame_rx) = mpsc::channel::<(CameraFrameMeta, Vec<u8>)>(2);
+        let worker_ctrl = ctrl;
+        let worker_stop = stop_rx;
         tokio::task::spawn_blocking(move || {
             let Ok(devs) = enumerate_cameras() else {
                 return;
@@ -999,11 +1302,16 @@ fn spawn_camera_sender(
             else {
                 return;
             };
+            let prefer = if worker_ctrl.format == FrameFormat::Jpeg {
+                PixelFormat::Mjpeg
+            } else {
+                PixelFormat::Yuyv
+            };
             let req = CaptureRequest {
                 width: worker_ctrl.width,
                 height: worker_ctrl.height,
                 fps: worker_ctrl.fps,
-                prefer: PixelFormat::Yuyv,
+                prefer,
             };
             let Ok(mut cap) = CameraCapture::open(&dev.path, &req) else {
                 return;
@@ -1012,20 +1320,17 @@ fn spawn_camera_sender(
             while !*worker_stop.borrow() {
                 if let Ok(raw) = cap.next_frame(std::time::Duration::from_millis(250)) {
                     seq += 1;
-                    if frame_tx
-                        .blocking_send((seq, raw.width, raw.height, raw.data))
-                        .is_err()
-                    {
+                    let Ok(wire) = raw.into_wire(worker_ctrl.stream_id, seq) else {
+                        continue;
+                    };
+                    if frame_tx.blocking_send(wire).is_err() {
                         break;
                     }
                 }
             }
         });
-        while let Some((seq, w, h, data)) = frame_rx.recv().await {
-            if let Ok(meta) =
-                build_camera_frame_meta(ctrl.stream_id, seq, FrameFormat::Rgba8, w, h, &data)
-                && send_camera_frame(&sess, &meta, &data).await.is_err()
-            {
+        while let Some((meta, payload)) = frame_rx.recv().await {
+            if send_camera_frame(&sess, &meta, &payload).await.is_err() {
                 break;
             }
         }
@@ -1038,6 +1343,10 @@ pub(crate) enum DriveOp {
         name: String,
         read_only: bool,
     },
+    Mirror {
+        meta: DriveFolderMeta,
+        path: PathBuf,
+    },
     Remove(Uuid),
     SetReadOnly(Uuid, bool),
     DismissConflict(Uuid, String),
@@ -1048,4 +1357,114 @@ pub(crate) enum LocalDisplayOp {
     Apply(VirtualDisplayConfig),
     Remove(u8),
     SetExtended(bool),
+}
+
+#[cfg(test)]
+mod tests {
+    use konnext_proto::media::{AudioPcmPacket, AudioSampleFormat};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn revoking_capabilities_immediately_tears_down_all_phase2_streams() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let drive = DriveManager::load_or_init(&dir.path().join("drive.json"), "dev-1", "Host")
+            .expect("drive init");
+        let mut p2 = EnginePhase2::new(drive, true);
+        let peer_fp = CertFingerprint([0x77; 32]);
+        let mut full = CapabilitySet::default_desk();
+        full.grant(Capability::Screen);
+        full.grant(Capability::Camera);
+        full.grant(Capability::Audio);
+        full.grant(Capability::Terminal);
+
+        // Seed active Audio, Camera, Gamepad, Screen monitor share, and Drive sync state for peer.
+        let audio_id = Uuid::new_v4();
+        p2.audio_inbound
+            .on_config(
+                peer_fp,
+                full,
+                AudioStreamConfig {
+                    stream_id: audio_id,
+                    sample_rate: 48_000,
+                    channels: 2,
+                    format: AudioSampleFormat::S16Le,
+                    enabled: true,
+                },
+            )
+            .expect("accept audio cfg");
+        assert_eq!(p2.audio_inbound.stream_count(&peer_fp), 1);
+
+        let cam_id = Uuid::new_v4();
+        assert!(
+            p2.camera_host
+                .on_control(
+                    peer_fp,
+                    full,
+                    CameraStreamControl {
+                        stream_id: cam_id,
+                        device_id: "cam0".to_string(),
+                        enabled: true,
+                        width: 640,
+                        height: 480,
+                        fps: 15,
+                        format: FrameFormat::Rgba8,
+                    },
+                )
+                .expect("accept camera ctrl")
+        );
+        let (cam_stop_tx, cam_stop_rx) = watch::channel(false);
+        p2.camera_stops.insert((peer_fp, cam_id), cam_stop_tx);
+
+        let (scr_stop_tx, scr_stop_rx) = watch::channel(false);
+        p2.shared_monitor_stops
+            .insert(peer_fp, (Uuid::new_v4(), scr_stop_tx));
+
+        let dgram = KvmDatagram::GamepadInput {
+            controller_id: 0,
+            seq: 5,
+            buttons_mask: 1,
+            lx: 0,
+            ly: 0,
+            rx: 0,
+            ry: 0,
+            lt: 0,
+            rt: 0,
+        };
+        assert!(
+            p2.gamepad_host
+                .accept(peer_fp, full, &dgram)
+                .unwrap()
+                .is_some()
+        );
+        assert!(!p2.gamepad_host.is_empty());
+
+        let (sync_tx, _sync_rx) = mpsc::channel(4);
+        p2.drive_sync_inboxes.insert(peer_fp, sync_tx);
+
+        let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
+        p2.on_peer_caps_updated(peer_fp, CapabilitySet::empty(), &ev_tx)
+            .await;
+
+        assert_eq!(p2.audio_inbound.stream_count(&peer_fp), 0);
+        assert!(
+            p2.audio_inbound
+                .on_packet(
+                    peer_fp,
+                    AudioPcmPacket {
+                        stream_id: audio_id,
+                        seq: 1,
+                        timestamp_ms: 10,
+                        data: vec![0; 1920],
+                    },
+                )
+                .is_err()
+        );
+        assert_eq!(p2.camera_host.stream_count(&peer_fp), 0);
+        assert!(*cam_stop_rx.borrow());
+        assert!(*scr_stop_rx.borrow());
+        assert!(!p2.shared_monitor_stops.contains_key(&peer_fp));
+        assert!(p2.gamepad_host.is_empty());
+        assert!(!p2.drive_sync_inboxes.contains_key(&peer_fp));
+    }
 }

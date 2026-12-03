@@ -161,6 +161,9 @@ fn update(app: &mut KonnextApp, message: Message) -> Task<Message> {
         Message::Navigate(page) => {
             if app.is_page_enabled(page) {
                 app.page = page;
+                if page == Page::Mount {
+                    crate::app_phase2::arm_selected_mount_offer(app);
+                }
             }
             app.search_open = false;
             Task::none()
@@ -984,10 +987,20 @@ fn apply_engine_event(app: &mut KonnextApp, ev: EngineEvent) {
         }
         EngineEvent::SessionConnected(fp) => {
             app.connected.insert(fp);
+            if app.peers.iter().any(|p| p.fingerprint == fp) {
+                let _ = app
+                    .engine
+                    .send(EngineCommand::MountExpectOffer { peer_fp: fp });
+            }
             sync_phase2_peer_context(app);
         }
         EngineEvent::SessionDisconnected(fp) => {
             app.connected.remove(&fp);
+            app.phase2.peer_mount_offers.remove(&fp);
+            if app.phase2.shared_monitor_peer == Some(fp) {
+                app.phase2.shared_monitor_peer = None;
+                app.phase2.share_screen.active_shared_monitor = None;
+            }
             sync_phase2_peer_context(app);
         }
         EngineEvent::ClipboardUpdated(entry) => apply_remote_clipboard(app, entry),

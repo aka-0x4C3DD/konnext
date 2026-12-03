@@ -453,6 +453,15 @@ async fn serve_side<S: BuildHasher>(
     }
 }
 
+/// Serve a single authorized `DriveRequestFile` outside a full two-way sync session.
+pub async fn serve_single_request(
+    drive: &SharedDrive,
+    session: &QuicPeerSession,
+    request: &DriveRequestFile,
+) -> Result<bool, DriveError> {
+    serve_one(drive, session, request).await
+}
+
 /// Serve one file; a request that cannot be served is refused with `FileDecision`.
 async fn serve_one(
     drive: &SharedDrive,

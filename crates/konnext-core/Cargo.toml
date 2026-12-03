@@ -1,0 +1,26 @@
+[package]
+name = "konnext-core"
+description = "Application state engine, persistent pairing store, KVM layout, guarded clipboard, and File Shelf"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+konnext-proto = { version = "0.1.0", path = "../konnext-proto" }
+konnext-net = { version = "0.1.0", path = "../konnext-net" }
+konnext-platform = { version = "0.1.0", path = "../konnext-platform" }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+blake3.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

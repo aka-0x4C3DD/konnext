@@ -1,0 +1,164 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use konnext_proto::identity::CertFingerprint;
+use konnext_proto::message::{DEFAULT_AUTO_ACCEPT_CAP_BYTES, PeerOs};
+use konnext_proto::{CapabilitySet, DEFAULT_DISCOVERY_PORT, DEFAULT_QUIC_PORT};
+use serde::{Deserialize, Serialize};
+
+use crate::error::CoreError;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemePreference {
+    #[default]
+    Auto,
+    GnomeAdwaita,
+    KdeBreeze,
+    WindowsFluent,
+    MacOsHig,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ColorModePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppConfig {
+    pub device_name: String,
+    pub theme_preference: ThemePreference,
+    pub color_mode: ColorModePreference,
+    pub subtle_glass: bool,
+    pub hide_to_tray: bool,
+    pub quic_port: u16,
+    pub discovery_port: u16,
+    pub receive_dir: PathBuf,
+    pub auto_accept_cap_bytes: u64,
+}
+
+impl AppConfig {
+    #[must_use]
+    pub fn default_for(base_dir: &Path) -> Self {
+        let receive_dir = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map_or_else(
+                || base_dir.join("received"),
+                |h| PathBuf::from(h).join("Downloads").join("Konnext"),
+            );
+        let device_name = std::env::var("HOSTNAME")
+            .or_else(|_| std::env::var("COMPUTERNAME"))
+            .unwrap_or_else(|_| "Konnext-Desk".to_string());
+        Self {
+            device_name,
+            theme_preference: ThemePreference::Auto,
+            color_mode: ColorModePreference::System,
+            subtle_glass: false,
+            hide_to_tray: true,
+            quic_port: DEFAULT_QUIC_PORT,
+            discovery_port: DEFAULT_DISCOVERY_PORT,
+            receive_dir,
+            auto_accept_cap_bytes: DEFAULT_AUTO_ACCEPT_CAP_BYTES,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairedPeer {
+    pub fingerprint: CertFingerprint,
+    pub device_id: String,
+    pub device_name: String,
+    pub os: PeerOs,
+    pub last_addr: Option<SocketAddr>,
+    pub granted_caps: CapabilitySet,
+    pub auto_accept_files: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct PersistedState {
+    config: AppConfig,
+    peers: Vec<PairedPeer>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CoreStore {
+    root_dir: PathBuf,
+    pub config: AppConfig,
+    peers: HashMap<CertFingerprint, PairedPeer>,
+}
+
+impl CoreStore {
+    pub fn load_or_init(root_dir: &Path) -> Result<Self, CoreError> {
+        fs::create_dir_all(root_dir)?;
+        let path = root_dir.join("state.json");
+        if path.exists() {
+            let raw = fs::read_to_string(&path)?;
+            let parsed: PersistedState = serde_json::from_str(&raw)?;
+            let peers = parsed
+                .peers
+                .into_iter()
+                .map(|p| (p.fingerprint, p))
+                .collect();
+            return Ok(Self {
+                root_dir: root_dir.to_path_buf(),
+                config: parsed.config,
+                peers,
+            });
+        }
+
+        let store = Self {
+            root_dir: root_dir.to_path_buf(),
+            config: AppConfig::default_for(root_dir),
+            peers: HashMap::new(),
+        };
+        store.save()?;
+        Ok(store)
+    }
+
+    pub fn save(&self) -> Result<(), CoreError> {
+        fs::create_dir_all(&self.root_dir)?;
+        let target = self.root_dir.join("state.json");
+        let tmp = self.root_dir.join("state.json.tmp");
+        let payload = PersistedState {
+            config: self.config.clone(),
+            peers: self.peers.values().cloned().collect(),
+        };
+        let bytes = serde_json::to_vec_pretty(&payload)?;
+        fs::write(&tmp, bytes)?;
+        fs::rename(tmp, target)?;
+        Ok(())
+    }
+
+    pub fn upsert_peer(&mut self, peer: PairedPeer) {
+        self.peers.insert(peer.fingerprint, peer);
+    }
+
+    pub fn remove_peer(&mut self, fp: &CertFingerprint) -> Option<PairedPeer> {
+        self.peers.remove(fp)
+    }
+
+    #[must_use]
+    pub fn peer(&self, fp: &CertFingerprint) -> Option<&PairedPeer> {
+        self.peers.get(fp)
+    }
+
+    pub fn peer_mut(&mut self, fp: &CertFingerprint) -> Option<&mut PairedPeer> {
+        self.peers.get_mut(fp)
+    }
+
+    #[must_use]
+    pub fn peers(&self) -> Vec<PairedPeer> {
+        let mut list: Vec<_> = self.peers.values().cloned().collect();
+        list.sort_by(|a, b| a.device_name.cmp(&b.device_name));
+        list
+    }
+
+    #[must_use]
+    pub fn pinned_fingerprint_set(&self) -> HashSet<CertFingerprint> {
+        self.peers.keys().copied().collect()
+    }
+}

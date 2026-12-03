@@ -1445,6 +1445,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "konnext-core"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "konnext-net",
+ "konnext-platform",
+ "konnext-proto",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "konnext-desktop"
 version = "0.1.0"
 dependencies = [

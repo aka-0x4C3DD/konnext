@@ -4,6 +4,7 @@ members = [
     "crates/konnext-proto",
     "crates/konnext-net",
     "crates/konnext-platform",
+    "crates/konnext-core",
     "crates/konnext-desktop",
 ]
 

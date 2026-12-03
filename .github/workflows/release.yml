@@ -30,7 +30,7 @@ jobs:
             appimage_arch: aarch64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -62,7 +62,7 @@ jobs:
           curl -fsSL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${{ matrix.appimage_arch }}.AppImage"
           chmod +x appimagetool
           ARCH=${{ matrix.appimage_arch }} ./appimagetool --appimage-extract-and-run AppDir dist/${{ env.BIN_NAME }}-linux-${{ matrix.arch }}.AppImage || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-${{ matrix.arch }}
           path: dist/*
@@ -74,13 +74,13 @@ jobs:
       image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-24.08
       options: --privileged
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build Flatpak bundle
         run: |
           flatpak-builder --user --disable-rofiles-fuse --repo=repo build-dir packaging/flatpak/org.konnext.Konnext.yml
           mkdir -p dist
           flatpak build-bundle repo dist/konnext.flatpak org.konnext.Konnext
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-flatpak
           path: dist/*.flatpak
@@ -97,7 +97,7 @@ jobs:
             target: aarch64-pc-windows-msvc
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -113,7 +113,7 @@ jobs:
         run: |
           dotnet tool install --global wix || true
           wix build packaging/windows/main.wxs -d BinPath="target/${{ matrix.target }}/release/konnext.exe" -o "dist/konnext-windows-${{ matrix.arch }}.msi" || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-${{ matrix.arch }}
           path: dist/*
@@ -122,7 +122,7 @@ jobs:
     name: macOS Universal
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -139,7 +139,7 @@ jobs:
           codesign --force --deep --sign - stage/Konnext.app
           tar -C stage -czf dist/konnext-macos-universal.tar.gz Konnext.app
           hdiutil create -volname "Konnext" -srcfolder stage/Konnext.app -ov -format UDZO dist/konnext-macos-universal.dmg
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-universal
           path: dist/*
@@ -152,7 +152,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') && vars.OBS_ENABLED == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Push OBS service & spec
         env:
           OSC_USER: ${{ secrets.OBS_USER }}
@@ -174,7 +174,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') && vars.COPR_ENABLED == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Trigger COPR SRPM build
         env:
           COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
@@ -194,10 +194,10 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
           files: artifacts/**/*

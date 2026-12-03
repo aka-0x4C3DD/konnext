@@ -79,11 +79,23 @@ pub fn run_gui(opts: LaunchOptions) -> iced::Result {
     let boot_cell = std::sync::Mutex::new(Some((ev_rx, tray_rx, guard)));
     iced::daemon(
         move || {
-            let (ev_rx, tray_rx, guard) = boot_cell
+            let (ev_rx, tray_rx_opt, guard) = boot_cell
                 .lock()
                 .expect("boot lock")
                 .take()
                 .expect("boot called once");
+            #[cfg(not(target_os = "linux"))]
+            let tray_rx = if tray_ok {
+                tray_rx_opt.or_else(|| {
+                    konnext_platform::tray_notify::spawn_desktop_tray()
+                        .ok()
+                        .map(|(_, rx)| rx)
+                })
+            } else {
+                tray_rx_opt
+            };
+            #[cfg(target_os = "linux")]
+            let tray_rx = tray_rx_opt;
             let mut app = KonnextApp::from_bootstrap(
                 engine.clone(),
                 ev_rx,
@@ -132,8 +144,8 @@ fn update(app: &mut KonnextApp, message: Message) -> Task<Message> {
     match message {
         Message::WindowOpened(id) => {
             app.main_window = Some(id);
-            apply_platform_vibrancy(id);
-            Task::none()
+            let dark = app.tokens().mode == konnext_platform::theme::ColorMode::Dark;
+            apply_platform_vibrancy(id, dark, app.config.subtle_glass)
         }
         Message::WindowCloseRequested(id) => handle_close_request(app, id),
         Message::Navigate(page) => {
@@ -630,10 +642,18 @@ fn handle_files_settings_about(app: &mut KonnextApp, msg: Message) -> Task<Messa
         Message::ColorModeChanged(mode) => {
             app.config.color_mode = mode;
             save_config(app);
+            if let Some(id) = app.main_window {
+                let dark = app.tokens().mode == konnext_platform::theme::ColorMode::Dark;
+                return apply_platform_vibrancy(id, dark, app.config.subtle_glass);
+            }
         }
         Message::ToggleSubtleGlass(v) => {
             app.config.subtle_glass = v;
             save_config(app);
+            if let Some(id) = app.main_window {
+                let dark = app.tokens().mode == konnext_platform::theme::ColorMode::Dark;
+                return apply_platform_vibrancy(id, dark, app.config.subtle_glass);
+            }
         }
         Message::ToggleHideToTray(v) => {
             app.config.hide_to_tray = v;
@@ -1105,6 +1125,40 @@ fn view(app: &KonnextApp, _window: window::Id) -> Element<'_, Message> {
         .into()
 }
 
-fn apply_platform_vibrancy(_id: window::Id) {
-    // shortcut: native Windows Mica / macOS NSVisualEffectView attaches to window raw handle on those OSes.
+fn apply_platform_vibrancy(id: window::Id, dark: bool, subtle_glass: bool) -> Task<Message> {
+    #[cfg(target_os = "windows")]
+    {
+        window::run(id, move |win| {
+            if subtle_glass {
+                let _ = window_vibrancy::apply_mica(win, Some(dark));
+            } else {
+                let _ = window_vibrancy::clear_mica(win);
+            }
+        })
+        .discard()
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = dark;
+        window::run(id, move |win| {
+            if subtle_glass {
+                let _ = window_vibrancy::apply_vibrancy(
+                    win,
+                    window_vibrancy::NSVisualEffectMaterial::Sidebar,
+                    None,
+                    None,
+                );
+            } else {
+                let _ = window_vibrancy::clear_vibrancy(win);
+            }
+        })
+        .discard()
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let _ = (id, dark, subtle_glass);
+        Task::none()
+    }
 }

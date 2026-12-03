@@ -1,5 +1,4 @@
 use konnext_platform::clipboard::is_concealed_mime_list;
-use konnext_platform::error::PlatformError;
 use konnext_platform::keystore::IdentityKeystore;
 use konnext_platform::single_instance::{AcquireOutcome, InstanceSignal, SingleInstanceGuard};
 use konnext_platform::theme::{
@@ -79,7 +78,10 @@ fn keystore_fallback_persists_exact_fingerprint_and_enforces_0600() {
         let err = IdentityKeystore::load_or_create_file_only("unit-test", "TestDesk", dir.path())
             .err()
             .expect("must reject insecure file permissions");
-        assert!(matches!(err, PlatformError::InsecurePermissions(_)));
+        assert!(matches!(
+            err,
+            konnext_platform::error::PlatformError::InsecurePermissions(_)
+        ));
     }
 }
 
@@ -118,6 +120,14 @@ async fn single_instance_socket_detects_second_launch_and_delivers_raise() {
         .expect("wakeup within 2s")
         .expect("signal delivered");
     assert_eq!(signal, InstanceSignal::RaiseWindow);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn wayland_portal_proxies_probe_live_dbus_session() {
+    let _ = konnext_platform::display_kvm::probe_wayland_portals()
+        .await
+        .expect("probe XDG desktop portal proxies");
 }
 
 #[cfg(target_os = "linux")]
@@ -273,4 +283,16 @@ async fn single_instance_ipc_delivers_raise_and_task_alert_payloads() {
             body: "cargo test exited 0".to_string(),
         }
     );
+}
+
+#[test]
+fn evdev_to_macos_keycode_maps_keys_arrows_and_modifiers() {
+    use konnext_platform::display_kvm::evdev_to_macos_keycode;
+
+    assert_eq!(evdev_to_macos_keycode(30), Some(0));
+    assert_eq!(evdev_to_macos_keycode(28), Some(36));
+    assert_eq!(evdev_to_macos_keycode(57), Some(49));
+    assert_eq!(evdev_to_macos_keycode(103), Some(126));
+    assert_eq!(evdev_to_macos_keycode(125), Some(55));
+    assert_eq!(evdev_to_macos_keycode(u32::MAX), None);
 }

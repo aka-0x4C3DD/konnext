@@ -133,13 +133,11 @@ impl Drop for MdnsAdvertiser {
 
 #[must_use]
 pub fn local_lan_ips() -> Vec<IpAddr> {
-    if_addrs::get_if_addrs()
-        .map(|ifaces| {
-            ifaces
-                .into_iter()
-                .map(|i| i.ip())
-                .filter(|ip| !ip.is_loopback() && crate::net_guard::is_private_or_tailscale_ip(*ip))
-                .collect()
-        })
-        .unwrap_or_default()
+    if_addrs::get_if_addrs().map_or_default(|ifaces| {
+        ifaces
+            .into_iter()
+            .map(|i| i.ip())
+            .filter(|ip| !ip.is_loopback() && crate::net_guard::is_private_or_tailscale_ip(*ip))
+            .collect()
+    })
 }

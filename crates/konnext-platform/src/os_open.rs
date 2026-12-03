@@ -71,7 +71,7 @@ pub fn open_konnext_github_url(url: &str) -> Result<(), PlatformError> {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {

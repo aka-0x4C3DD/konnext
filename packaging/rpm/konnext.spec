@@ -7,7 +7,7 @@ URL:            https://github.com/aka-0x4C3DD/konnext
 Source0:        %{name}-%{version}.tar.gz
 
 BuildRequires:  cargo
-BuildRequires:  rust >= 1.95
+BuildRequires:  rust >= 1.100
 BuildRequires:  desktop-file-utils
 
 %description

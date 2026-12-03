@@ -11,7 +11,7 @@
 | **App ID / Binary / Daemon** | `org.konnext.Konnext`, `konnext`, `konnextd` | Clean open-source reverse-DNS ID for Flatpak, F-Droid, D-Bus, and OS Keyring. |
 | **GitHub Repository** | `aka-0x4C3DD/konnext` (public) | Enables GitHub Actions CI/CD, Releases, OBS, COPR, and F-Droid builds. |
 | **License** | `GPL-3.0-or-later` | Aligns with `slint` (`GPL-3.0-only` for mobile binaries), F-Droid, and TwinDesk v3.3. |
-| **MSRV & Rust Edition** | Rust `1.95`, Edition `2024` | Floor required by `iced 0.14` (`1.88`) + `slint 1.19` (`1.95`). |
+| **Toolchain & Rust Edition** | Rust `1.100` (latest stable), Edition `2024` | Always tracks latest stable Rust & Cargo; meets `iced 0.14` (`1.88`) and `slint 1.19` (`1.95`) floors. |
 | **Desktop UI** | `iced 0.14` | Single GPU-accelerated Rust UI adapting at runtime to KDE Breeze, GNOME Adwaita, Windows 11 Fluent 2 (+ Mica), and macOS HIG (+ Vibrancy). |
 | **Mobile & TV UI** | `slint 1.19` | Android 10+ (`material`), Android TV (D-pad), iOS / iPadOS 16+ (`cupertino`) with Kotlin/JNI and Swift/UniFFI OS bridges. |
 | **Protocol** | Konnext-first QUIC (`47900`) + mDNS/LAN (`47901`) | Mutual TLS with pinned Ed25519 certs, SPAKE2 + 6-digit SAS pairing, unreliable datagrams for zero-HoL KVM/gamepad, parallel BLAKE3 streams for files, `PeerTransport` trait seam for Phase 4 optional TwinDesk v3.3 interop. |

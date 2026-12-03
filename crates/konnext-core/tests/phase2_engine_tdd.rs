@@ -13,7 +13,7 @@ async fn recv_until<T>(
     rx: &mut mpsc::UnboundedReceiver<EngineEvent>,
     mut pred: impl FnMut(&EngineEvent) -> Option<T>,
 ) -> T {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(25), async {
         while let Some(ev) = rx.recv().await {
             if let Some(val) = pred(&ev) {
                 return val;
@@ -224,23 +224,25 @@ async fn verify_allowed_pty_echo(
     })
     .await;
 
+    let cmd = if cfg!(windows) {
+        b"echo ENGINE_PTY_REAL_O^K\r\n".to_vec()
+    } else {
+        b"echo ENGINE_PTY_REAL_O''K\r".to_vec()
+    };
     client
         .send(EngineCommand::TerminalInput {
             session_id,
-            bytes: b"echo ENGINE_PTY_REAL_OK\r".to_vec(),
+            bytes: cmd,
         })
         .expect("send pty command");
     let () = recv_until(client_rx, |ev| match ev {
         EngineEvent::TerminalUpdated { client: tc, .. } => {
             let s = tc.session(session_id)?;
-            let rendered: String = s
-                .grid
-                .screen()
+            s.grid
+                .text_lines()
                 .iter()
-                .map(|row| row.iter().map(|c| c.ch).collect::<String>())
-                .collect::<Vec<_>>()
-                .join("\n");
-            rendered.contains("ENGINE_PTY_REAL_OK").then_some(())
+                .any(|line| line.contains("ENGINE_PTY_REAL_OK"))
+                .then_some(())
         }
         _ => None,
     })

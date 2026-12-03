@@ -120,6 +120,10 @@ impl RandrMonitors {
             .reply()
             .map_err(|e| display_err(e.to_string()))?
             .atom;
+        self.monitors.remove(&cfg.id);
+        if let Ok(cookie) = self.conn.randr_delete_monitor(self.root, name) {
+            let _ = cookie.check();
+        }
         let (x, y) = self.placement_for(cfg.id, width)?;
         let info = randr::MonitorInfo {
             name,

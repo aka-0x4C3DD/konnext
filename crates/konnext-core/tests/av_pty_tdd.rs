@@ -584,7 +584,13 @@ async fn pump_client(
     let fp = sess.info().peer_fingerprint;
     let deadline = Instant::now() + WAIT;
     while !done(client) {
-        assert!(Instant::now() < deadline, "terminal e2e timed out");
+        if Instant::now() >= deadline {
+            let dump: Vec<_> = client
+                .sessions()
+                .map(|(id, s)| (id, s.state.clone(), s.grid.text_lines()))
+                .collect();
+            panic!("terminal e2e timed out; sessions={dump:?}");
+        }
         if let Ok(Ok(env)) =
             tokio::time::timeout(Duration::from_millis(250), sess.recv_control()).await
         {

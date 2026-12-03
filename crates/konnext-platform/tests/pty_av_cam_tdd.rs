@@ -8,6 +8,7 @@ mod camera_gamepad;
 use std::time::{Duration, Instant};
 
 use konnext_platform::pty_terminal::{PtyEvent, PtyProgram, PtySession};
+#[cfg(unix)]
 use konnext_proto::terminal::MAX_PTY_CHUNK_BYTES;
 use tokio::sync::mpsc::Receiver;
 

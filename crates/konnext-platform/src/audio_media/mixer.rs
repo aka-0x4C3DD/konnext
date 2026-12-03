@@ -6,7 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use konnext_proto::media::{MAX_MIXER_APPS, MixerAppEntry, MixerUpdateCommand};
+#[cfg(not(any(windows, target_os = "macos")))]
+use konnext_proto::media::MixerUpdateCommand;
+use konnext_proto::media::{MAX_MIXER_APPS, MixerAppEntry};
 use konnext_proto::screen::MAX_NAME_BYTES;
 use serde::Deserialize;
 

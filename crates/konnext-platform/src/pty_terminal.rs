@@ -5,6 +5,8 @@
 //! through a bounded channel so a slow consumer applies back-pressure to the child.
 
 use std::io::{Read, Write};
+#[cfg(windows)]
+use std::sync::Condvar;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,6 +20,8 @@ use tokio::sync::mpsc;
 const OUTPUT_QUEUE_CHUNKS: usize = 64;
 const CHILD_POLL: Duration = Duration::from_millis(20);
 const EXIT_DRAIN_GRACE: Duration = Duration::from_millis(500);
+#[cfg(windows)]
+const CONPTY_INIT_WAIT: Duration = Duration::from_millis(300);
 
 #[derive(Debug, Error)]
 pub enum PtyError {
@@ -52,9 +56,15 @@ pub enum PtyEvent {
     Exited(Option<i32>),
 }
 
+type SharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
+#[cfg(windows)]
+type ConPtyGate = Arc<(Mutex<bool>, Condvar)>;
+
 pub struct PtySession {
     master: Mutex<Box<dyn MasterPty + Send>>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    writer: SharedWriter,
+    #[cfg(windows)]
+    conpty_gate: ConPtyGate,
     pid: Option<u32>,
     kill: Arc<AtomicBool>,
 }
@@ -107,7 +117,10 @@ impl PtySession {
         // Close our copy of the slave so EOF is observable when the child exits.
         drop(pair.slave);
         let reader = pair.master.try_clone_reader().map_err(backend)?;
-        let writer = pair.master.take_writer().map_err(backend)?;
+        let writer: SharedWriter =
+            Arc::new(Mutex::new(pair.master.take_writer().map_err(backend)?));
+        #[cfg(windows)]
+        let conpty_gate: ConPtyGate = Arc::new((Mutex::new(false), Condvar::new()));
         let pid = child.process_id();
 
         let (tx, rx) = mpsc::channel(OUTPUT_QUEUE_CHUNKS);
@@ -115,7 +128,14 @@ impl PtySession {
         let reader_done = Arc::new(AtomicBool::new(false));
         drop(tokio::task::spawn_blocking({
             let (tx, done) = (tx.clone(), Arc::clone(&reader_done));
-            move || pump_output(reader, &tx, &done)
+            #[cfg(windows)]
+            let (writer_for_pump, gate_for_pump) = (Arc::clone(&writer), Arc::clone(&conpty_gate));
+            move || {
+                #[cfg(windows)]
+                pump_output(reader, &tx, &done, &writer_for_pump, &gate_for_pump);
+                #[cfg(not(windows))]
+                pump_output(reader, &tx, &done);
+            }
         }));
         drop(tokio::task::spawn_blocking({
             let (kill, done) = (Arc::clone(&kill), reader_done);
@@ -124,7 +144,9 @@ impl PtySession {
         Ok((
             Self {
                 master: Mutex::new(pair.master),
-                writer: Mutex::new(writer),
+                writer,
+                #[cfg(windows)]
+                conpty_gate,
                 pid,
                 kill,
             },
@@ -142,10 +164,24 @@ impl PtySession {
         if self.kill.load(Ordering::Acquire) {
             return Err(PtyError::Closed);
         }
+        #[cfg(windows)]
+        self.wait_conpty_ready();
         let mut w = self.writer.lock().map_err(|_| PtyError::Closed)?;
         w.write_all(data)?;
         w.flush()?;
         Ok(())
+    }
+
+    #[cfg(windows)]
+    fn wait_conpty_ready(&self) {
+        let (lock, cvar) = &*self.conpty_gate;
+        if let Ok(guard) = lock.lock()
+            && !*guard
+            && let Ok((mut guard, _)) =
+                cvar.wait_timeout_while(guard, CONPTY_INIT_WAIT, |ready| !*ready)
+        {
+            *guard = true;
+        }
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<(), PtyError> {
@@ -170,19 +206,63 @@ impl Drop for PtySession {
 }
 
 /// Blocking reader: PTY master -> bounded channel, in protocol-sized chunks.
-fn pump_output(mut reader: Box<dyn Read + Send>, tx: &mpsc::Sender<PtyEvent>, done: &AtomicBool) {
+fn pump_output(
+    mut reader: Box<dyn Read + Send>,
+    tx: &mpsc::Sender<PtyEvent>,
+    done: &AtomicBool,
+    #[cfg(windows)] writer: &Mutex<Box<dyn Write + Send>>,
+    #[cfg(windows)] gate: &(Mutex<bool>, Condvar),
+) {
     let mut buf = vec![0u8; MAX_PTY_CHUNK_BYTES];
+    #[cfg(windows)]
+    let mut dsr = DsrScanner::default();
     // Linux reports EIO at hangup; any read error ends the stream like EOF.
     while let Ok(n) = reader.read(&mut buf) {
-        if n == 0
-            || tx
-                .blocking_send(PtyEvent::Output(buf[..n].to_vec()))
-                .is_err()
+        if n == 0 {
+            break;
+        }
+        #[cfg(windows)]
+        answer_conpty_dsr(&mut dsr, &buf[..n], writer, gate);
+        if tx
+            .blocking_send(PtyEvent::Output(buf[..n].to_vec()))
+            .is_err()
         {
             break;
         }
     }
+    #[cfg(windows)]
+    mark_conpty_ready(gate);
     done.store(true, Ordering::Release);
+}
+
+#[cfg(windows)]
+fn answer_conpty_dsr(
+    dsr: &mut DsrScanner,
+    chunk: &[u8],
+    writer: &Mutex<Box<dyn Write + Send>>,
+    gate: &(Mutex<bool>, Condvar),
+) {
+    let replies = dsr.feed(chunk);
+    if replies.is_empty() {
+        return;
+    }
+    if let Ok(mut w) = writer.lock() {
+        for reply in replies {
+            let _ = w.write_all(reply);
+        }
+        let _ = w.flush();
+    }
+    mark_conpty_ready(gate);
+}
+
+#[cfg(windows)]
+fn mark_conpty_ready(gate: &(Mutex<bool>, Condvar)) {
+    if let Ok(mut ready) = gate.0.lock()
+        && !*ready
+    {
+        *ready = true;
+        gate.1.notify_all();
+    }
 }
 
 /// Blocking reaper: polls the child, honours kill requests, and always reaps (no zombies).
@@ -215,4 +295,75 @@ fn reap_child(
         .filter(|s| s.signal().is_none())
         .and_then(|s| i32::try_from(s.exit_code()).ok());
     let _ = tx.blocking_send(PtyEvent::Exited(code));
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum DsrState {
+    #[default]
+    Ground,
+    Esc,
+    Csi,
+    CsiPrivate,
+    Csi6,
+    CsiPrivate6,
+}
+
+/// Streaming detector for `ConPTY` cursor-inheritance DSR queries (`ESC[6n` / `ESC[?6n`).
+#[cfg(any(windows, test))]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct DsrScanner {
+    state: DsrState,
+}
+
+#[cfg(any(windows, test))]
+impl DsrScanner {
+    fn feed(&mut self, chunk: &[u8]) -> Vec<&'static [u8]> {
+        let mut replies = Vec::new();
+        for &byte in chunk {
+            if byte == 0x1b {
+                self.state = DsrState::Esc;
+                continue;
+            }
+            self.state = match (self.state, byte) {
+                (DsrState::Esc, b'[') => DsrState::Csi,
+                (DsrState::Csi, b'?') => DsrState::CsiPrivate,
+                (DsrState::Csi, b'6') => DsrState::Csi6,
+                (DsrState::CsiPrivate, b'6') => DsrState::CsiPrivate6,
+                (DsrState::Csi6, b'n') => {
+                    replies.push(b"\x1b[1;1R".as_slice());
+                    DsrState::Ground
+                }
+                (DsrState::CsiPrivate6, b'n') => {
+                    replies.push(b"\x1b[?1;1R".as_slice());
+                    DsrState::Ground
+                }
+                _ => DsrState::Ground,
+            };
+        }
+        replies
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DsrScanner;
+
+    #[test]
+    fn dsr_scanner_detects_standard_and_private_cpr_across_splits() {
+        const EMPTY: [&[u8]; 0] = [];
+        let mut scanner = DsrScanner::default();
+        assert_eq!(scanner.feed(b"\x1b[?9001h\x1b[31mhello\x1b[5n"), EMPTY);
+        assert_eq!(scanner.feed(b"\x1b[6n"), vec![b"\x1b[1;1R".as_slice()]);
+
+        // Split byte-by-byte across chunks, including aborted CSI before valid DSR.
+        assert_eq!(scanner.feed(b"\x1b[\x1b"), EMPTY);
+        assert_eq!(scanner.feed(b"["), EMPTY);
+        assert_eq!(scanner.feed(b"6"), EMPTY);
+        assert_eq!(scanner.feed(b"n"), vec![b"\x1b[1;1R".as_slice()]);
+
+        // Private DECXCPR (`ESC [ ? 6 n`) split across chunks.
+        assert_eq!(scanner.feed(b"\x1b[?"), EMPTY);
+        assert_eq!(scanner.feed(b"6n"), vec![b"\x1b[?1;1R".as_slice()]);
+    }
 }

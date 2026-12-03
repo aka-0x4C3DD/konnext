@@ -11,3 +11,13 @@
   - Added GitHub Actions workflows (`.github/workflows/ci.yml`, `.github/workflows/release.yml`) and multi-channel packaging metadata (`packaging/linux/*.desktop`, `*.metainfo.xml`, `packaging/flatpak/*.yml`, `packaging/rpm/konnext.spec`, `packaging/obs/_service`, `packaging/windows/main.wxs`, `packaging/macos/Info.plist`, `packaging/fdroid/*.yml`).
   - Verified all gates locally: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo +1.95 check --workspace --all-targets`, `cargo deny check`, `desktop-file-validate`, and `appstreamcli validate --no-net`.
 - **End:** All Phase 0 quality and packaging metadata gates pass cleanly on `chore/phase-0-scaffold`; ready to push `chore/phase-0-scaffold` to `origin` and begin Phase 1 (`feat/phase-1-desktop-core`).
+
+## 2026-12-03 — Phase 0 Follow-up: Persist Phase 1 Grill-Me Decisions & Branch CI
+
+- **Before:** `chore/phase-0-scaffold` (`3fae0e7`) had CI triggering only on `main`/PRs and lacked the 4 Phase 1 pairing/tray/file-consent UX & workflow defaults resolved in the follow-up `/grill-me`.
+- **During:**
+  - Updated `.github/workflows/ci.yml` to run on all pushed branches (`on: push / pull_request / workflow_dispatch`).
+  - Persisted stacked branch/CI workflow, pairing consent defaults (`Kvm | Clipboard | Files` pre-checked; sensitive caps opt-in), tray hide-on-close when tray host exists, and hybrid per-peer auto-accept + `2 GiB` cap in [docs/plan.md](plan.md) and [docs/security/threat-model.md](security/threat-model.md).
+  - Added `CapabilitySet::default_desk()` in `crates/konnext-proto/src/lib.rs` via TDD (`default_desk_grants_only_everyday_capabilities`: red on missing symbol, green after implementation).
+  - Verified all gates (`fmt`, `clippy -D warnings`, `cargo test --workspace` with 5 passing tests, `cargo +1.95 check`, `cargo deny check`, `desktop-file-validate`, `appstreamcli validate --no-net`).
+- **End:** All gates green on `chore/phase-0-scaffold`; pushed to `origin` and verified GitHub Actions CI triggered.

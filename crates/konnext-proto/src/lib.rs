@@ -48,6 +48,11 @@ impl CapabilitySet {
     }
 
     #[must_use]
+    pub const fn default_desk() -> Self {
+        Self((Capability::Kvm as u16) | (Capability::Clipboard as u16) | (Capability::Files as u16))
+    }
+
+    #[must_use]
     pub const fn from_bits_truncate(bits: u16) -> Self {
         Self(bits & KNOWN_CAPABILITY_MASK)
     }
@@ -119,5 +124,34 @@ mod tests {
         let decoded: CapabilitySet =
             serde_json::from_str(&json).expect("deserialize capability set");
         assert_eq!(decoded, caps);
+    }
+
+    #[test]
+    fn default_desk_grants_only_everyday_capabilities() {
+        let caps = CapabilitySet::default_desk();
+        assert!(caps.contains(Capability::Kvm));
+        assert!(caps.contains(Capability::Clipboard));
+        assert!(caps.contains(Capability::Files));
+
+        assert_eq!(
+            caps.require(Capability::Screen),
+            Err(AccessDenied(Capability::Screen))
+        );
+        assert_eq!(
+            caps.require(Capability::Audio),
+            Err(AccessDenied(Capability::Audio))
+        );
+        assert_eq!(
+            caps.require(Capability::Camera),
+            Err(AccessDenied(Capability::Camera))
+        );
+        assert_eq!(
+            caps.require(Capability::Power),
+            Err(AccessDenied(Capability::Power))
+        );
+        assert_eq!(
+            caps.require(Capability::Unlock),
+            Err(AccessDenied(Capability::Unlock))
+        );
     }
 }

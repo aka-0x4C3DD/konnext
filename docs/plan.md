@@ -18,6 +18,10 @@
 | **Testing Policy** | **Zero mocks — real implementations only** | Every automated test runs real crypto, real loopback QUIC/mDNS, real filesystems, and real OS APIs (`dbus-run-session` / `xvfb-run` in CI; interactive portal consent marked `#[ignore]`). |
 | **Scope vs TwinDesk v3.3** | Full 1:1 parity except TwinDesk Web | Includes Full-KVM daemon, virtual displays/camera/audio/gamepad, AirPlay + SMB host, Android TV, desktop iOS IPA signer, Mesh, ReZume, Deck, File Shelf. |
 | **Phase 1 Linux KVM** | XDG Portals (`InputCapture` + `RemoteDesktop` + `reis`) + X11 (`x11rb`) | Works natively on GNOME/KDE Wayland and X11 without root; wlroots & `uinput`/`evdev` deferred to Phase 4 `konnextd`. |
+| **Branch & CI Workflow** | Stacked phase branches + CI on all branches | `feat/phase-1-desktop-core` branches off `chore/phase-0-scaffold` (`main` untouched until PR requested); GitHub Actions CI runs on every pushed branch. |
+| **Pairing Default Grants** | `CapabilitySet::default_desk()` (`Kvm`, `Clipboard`, `Files`) pre-checked | Pairing consent dialog shows explicit capability checkboxes with everyday desk basics pre-checked and sensitive ones (`Screen`, `Audio`, `Camera`, `Power`, `Unlock`) unchecked. |
+| **Desktop Close & Tray** | Hide to tray when tray host exists; else quit cleanly | Hides on close when `org.kde.StatusNotifierWatcher` / Win32 / macOS StatusBar is available (using XDG Background Portal + single-instance window raise), and quits cleanly if no tray host exists; configurable in `General`. |
+| **Incoming File Consent** | Hybrid: per-peer auto-accept + `2 GiB` cap | Per-peer `"Auto-accept files"` toggle: prompts `Accept / Decline` when off; auto-saves into sandboxed `~/Downloads/Konnext` up to configurable cap (`2 GiB` default, prompting above cap) with atomic `.part` + BLAKE3 verify, OS notification, and File Shelf entry when on. |
 
 ---
 

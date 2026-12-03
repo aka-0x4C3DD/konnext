@@ -85,6 +85,7 @@ impl CapturedFrame {
 /// Monitor ids index [`enumerate_monitors`]. On a Wayland session monitors are captured through
 /// the `ScreenCast` portal (the compositor asks the user for consent); windows and X11 sessions
 /// use the X server directly.
+#[cfg_attr(not(target_os = "linux"), allow(clippy::unused_async))]
 pub async fn capture(source: ScreenSource) -> Result<CapturedFrame, PlatformError> {
     #[cfg(target_os = "linux")]
     if matches!(source, ScreenSource::Monitor { .. }) && wayland::is_wayland_session() {

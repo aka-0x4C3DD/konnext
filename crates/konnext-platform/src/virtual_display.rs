@@ -42,6 +42,14 @@ pub struct VirtualDisplayManager {
 
 impl VirtualDisplayManager {
     /// Pick the backend for the running session (Wayland session -> Wayland, else X11).
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(
+            clippy::unused_async,
+            clippy::unused_async_trait_impl,
+            clippy::unnecessary_wraps
+        )
+    )]
     pub async fn detect() -> Result<Self, PlatformError> {
         #[cfg(target_os = "linux")]
         {
@@ -165,6 +173,10 @@ impl VirtualDisplayManager {
         self.displays.values().cloned().collect()
     }
 
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(clippy::unused_async, clippy::unused_async_trait_impl)
+    )]
     async fn backend_create(&mut self, cfg: &VirtualDisplayConfig) -> Result<(), PlatformError> {
         match &mut self.backend {
             #[cfg(target_os = "linux")]
@@ -179,6 +191,10 @@ impl VirtualDisplayManager {
         }
     }
 
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(clippy::unused_async, clippy::unused_async_trait_impl)
+    )]
     async fn backend_remove(&mut self, id: u8) -> Result<(), PlatformError> {
         match &mut self.backend {
             #[cfg(target_os = "linux")]

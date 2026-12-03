@@ -10,10 +10,12 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use konnext_core::screen_apps::{
-    AnnotationBoard, CaptureBackend, HostOutcome, MAX_PEN_WIDTH_PX, MAX_STROKE_POINTS, MAX_STROKES,
+    AnnotationBoard, HostOutcome, MAX_PEN_WIDTH_PX, MAX_STROKE_POINTS, MAX_STROKES,
     ScreenAppsError, ScreenHost, ViewerSessions, read_frame, read_frame_payload,
-    read_stream_header, run_capture_stream, write_frame,
+    read_stream_header, write_frame,
 };
+#[cfg(target_os = "linux")]
+use konnext_core::screen_apps::{CaptureBackend, run_capture_stream};
 use konnext_net::quic::{KonnextEndpoint, LocalDeviceMeta};
 use konnext_platform::screen_capture::CapturedFrame;
 use konnext_platform::virtual_display::VirtualDisplayManager;
@@ -25,6 +27,7 @@ use konnext_proto::screen::{
 };
 use konnext_proto::transport::PeerTransport;
 use konnext_proto::{AccessDenied, Capability, CapabilitySet};
+#[cfg(target_os = "linux")]
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -459,29 +462,41 @@ async fn real_quic_loopback_enforces_screen_capability_and_streams_frames_and_an
     assert_eq!(hdr, Envelope::AppWindowListRequest);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg_attr(target_os = "linux", allow(clippy::unused_async))]
+async fn test_virtual_display_manager() -> VirtualDisplayManager {
+    #[cfg(target_os = "linux")]
+    {
+        assert!(
+            std::env::var_os("DISPLAY").is_some(),
+            "BLOCKED/NOT EXECUTED: DISPLAY is unset; run under xvfb-run -a or an X11/Xwayland session"
+        );
+        VirtualDisplayManager::x11()
+            .unwrap_or_else(|e| panic!("BLOCKED/NOT EXECUTED: RandR 1.5 unavailable: {e}"))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        VirtualDisplayManager::detect().await.unwrap()
+    }
+}
+
 #[tokio::test]
-async fn linux_screen_host_denies_requests_without_screen_capability() {
-    assert!(
-        std::env::var_os("DISPLAY").is_some(),
-        "BLOCKED/NOT EXECUTED: DISPLAY is unset; run under xvfb-run -a or an X11/Xwayland session"
-    );
-    let displays = VirtualDisplayManager::x11()
-        .unwrap_or_else(|e| panic!("BLOCKED/NOT EXECUTED: RandR 1.5 unavailable: {e}"));
+async fn screen_host_denies_requests_without_screen_capability() {
+    let displays = test_virtual_display_manager().await;
     let mut host = ScreenHost::new(displays);
 
     let denied_caps = CapabilitySet::default_desk();
     let stream_id = Uuid::new_v4();
-    let start_req = Envelope::ScreenStreamStart(ScreenStreamStart {
+    let start = ScreenStreamStart {
         stream_id,
         source: ScreenSource::Monitor { monitor_id: 0 },
         format: FrameFormat::Png,
         max_fps: 20,
         max_width: 640,
         max_height: 480,
-    });
+    };
+    let start_req = Envelope::ScreenStreamStart(start.clone());
     for req in [
-        start_req,
+        start_req.clone(),
         Envelope::ScreenStreamStop(ScreenStreamStop { stream_id }),
         Envelope::ScreenAnnotation(LaserAnnotationEvent {
             stream_id,
@@ -521,6 +536,22 @@ async fn linux_screen_host_denies_requests_without_screen_capability() {
         host.handle(&non_host, CapabilitySet::empty()).await,
         Err(ScreenAppsError::Unsolicited(_))
     ));
+
+    let mut granted = CapabilitySet::default_desk();
+    granted.grant(Capability::Screen);
+    assert_eq!(
+        host.handle(&start_req, granted).await.unwrap(),
+        HostOutcome::StartStream(start)
+    );
+    assert_eq!(
+        host.handle(
+            &Envelope::ScreenStreamStop(ScreenStreamStop { stream_id }),
+            granted
+        )
+        .await
+        .unwrap(),
+        HostOutcome::StopStream(stream_id)
+    );
 }
 
 #[cfg(target_os = "linux")]

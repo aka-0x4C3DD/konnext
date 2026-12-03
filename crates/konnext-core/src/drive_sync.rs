@@ -267,7 +267,15 @@ async fn request_side(
     let mut report = SyncReport::default();
     for (folder_id, actions) in plans {
         for action in actions {
-            match apply_action(drive, session, folder_id, action, &mut refusals, &mut report).await
+            match apply_action(
+                drive,
+                session,
+                folder_id,
+                action,
+                &mut refusals,
+                &mut report,
+            )
+            .await
             {
                 Ok(()) => {}
                 Err(DriveError::LocallyModified(path) | DriveError::NotAvailable(path)) => {
@@ -304,9 +312,10 @@ async fn apply_action(
             report.downloaded += 1;
         }
         SyncAction::ConflictThenDownload { remote, .. } => {
-            let (notice, resolved_remote) =
-                with_drive(drive, move |m| m.folder_mut(folder_id)?.stash_conflict(&remote))
-                    .await?;
+            let (notice, resolved_remote) = with_drive(drive, move |m| {
+                m.folder_mut(folder_id)?.stash_conflict(&remote)
+            })
+            .await?;
             send(session, Envelope::DriveConflict(notice.clone())).await?;
             with_drive(drive, move |m| {
                 m.record_conflict(notice);
@@ -318,7 +327,10 @@ async fn apply_action(
             report.downloaded += 1;
         }
         SyncAction::TrashLocal(remote) => {
-            with_drive(drive, move |m| m.folder_mut(folder_id)?.trash_local(&remote)).await?;
+            with_drive(drive, move |m| {
+                m.folder_mut(folder_id)?.trash_local(&remote)
+            })
+            .await?;
             report.trashed += 1;
         }
         SyncAction::AdoptVersion(remote) => {
@@ -384,7 +396,10 @@ async fn download(
             return Err(DriveError::NotAvailable(rel));
         }
     }
-    with_drive(drive, move |m| m.folder_mut(folder_id)?.finish_download(&remote)).await
+    with_drive(drive, move |m| {
+        m.folder_mut(folder_id)?.finish_download(&remote)
+    })
+    .await
 }
 
 async fn wait_refusal(

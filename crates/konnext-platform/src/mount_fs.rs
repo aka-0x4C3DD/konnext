@@ -86,11 +86,16 @@ fn label<'a>(what: &str, value: &'a str) -> Result<&'a str, PlatformError> {
     }
 }
 
-/// Absolute path without control characters (so it can never read as an option).
+/// Unix mountpoint path (`/run/...`, `/mnt/...`) without `..` or control chars,
+/// checked lexically so pure builders behave identically on Linux, macOS, and Windows.
 fn mountpoint_arg(mountpoint: &Path) -> Result<String, PlatformError> {
     let text = mountpoint
         .to_str()
-        .filter(|s| mountpoint.is_absolute() && !s.chars().any(char::is_control))
+        .filter(|s| {
+            s.starts_with('/')
+                && !s.split('/').any(|seg| seg == "..")
+                && !s.chars().any(char::is_control)
+        })
         .ok_or_else(|| invalid(format!("unsafe mountpoint {}", mountpoint.display())))?;
     Ok(text.to_string())
 }

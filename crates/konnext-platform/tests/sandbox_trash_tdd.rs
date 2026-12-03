@@ -27,8 +27,16 @@ fn resolve_accepts_nested_and_new_paths_inside_root() {
 fn resolve_rejects_traversal_absolute_drive_streams_and_nul() {
     let (_tmp, root) = root();
     for bad in [
-        "../x", "sub/../../x", "/etc/passwd", "a//b", "./a", "C:foo", "report.txt:secret",
-        "a\\b", "a\0b", "sub/..",
+        "../x",
+        "sub/../../x",
+        "/etc/passwd",
+        "a//b",
+        "./a",
+        "C:foo",
+        "report.txt:secret",
+        "a\\b",
+        "a\0b",
+        "sub/..",
     ] {
         assert!(
             matches!(root.resolve(bad), Err(SandboxError::Unsafe(_))),
@@ -93,7 +101,10 @@ fn freedesktop_fallback_writes_files_and_info_per_spec() {
     let info = fs::read_to_string(trash.join("info/my file %1.txt.trashinfo")).unwrap();
     assert!(info.starts_with("[Trash Info]\nPath="));
     assert!(info.contains("my%20file%20%251.txt"));
-    let date = info.lines().find_map(|l| l.strip_prefix("DeletionDate=")).unwrap();
+    let date = info
+        .lines()
+        .find_map(|l| l.strip_prefix("DeletionDate="))
+        .unwrap();
     assert_eq!(date.len(), 19);
 
     // Name collision gets a numeric suffix instead of overwriting.

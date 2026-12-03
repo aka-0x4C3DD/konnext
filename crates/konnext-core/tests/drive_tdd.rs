@@ -61,7 +61,10 @@ fn version_vectors_compare_causally_and_merge() {
     let base = vv(&[("a", 1)]);
     assert_eq!(base.compare(&base.clone()), Causality::Equal);
     assert_eq!(vv(&[("a", 2)]).compare(&base), Causality::Dominates);
-    assert_eq!(base.compare(&vv(&[("a", 1), ("b", 1)])), Causality::Dominated);
+    assert_eq!(
+        base.compare(&vv(&[("a", 1), ("b", 1)])),
+        Causality::Dominated
+    );
     assert_eq!(
         vv(&[("a", 2)]).compare(&vv(&[("a", 1), ("b", 1)])),
         Causality::Concurrent
@@ -397,14 +400,22 @@ fn mount_offers_are_accepted_only_when_requested_once_and_from_paired_peer() {
         Err(DriveError::Unsolicited(_))
     ));
     reg.expect_offer_from(&paired, peer, now).unwrap();
-    assert!(reg.accept_offer(&paired, &other_paired, offer.clone(), now).is_err());
-    assert!(reg.accept_offer(&paired, &stranger, offer.clone(), now).is_err());
+    assert!(
+        reg.accept_offer(&paired, &other_paired, offer.clone(), now)
+            .is_err()
+    );
+    assert!(
+        reg.accept_offer(&paired, &stranger, offer.clone(), now)
+            .is_err()
+    );
     assert_eq!(
-        reg.accept_offer(&paired, &peer, offer.clone(), now).unwrap(),
+        reg.accept_offer(&paired, &peer, offer.clone(), now)
+            .unwrap(),
         offer.endpoint
     );
     assert!(
-        reg.accept_offer(&paired, &peer, offer.clone(), now).is_err(),
+        reg.accept_offer(&paired, &peer, offer.clone(), now)
+            .is_err(),
         "no replay"
     );
     assert!(reg.revoke(&other_paired, offer.offer_id).is_err());
@@ -771,7 +782,14 @@ async fn quic_sync_refuses_unpaired_missing_capability_and_unsolicited_manifest(
 
     let mut kvm_only = CapabilitySet::empty();
     kvm_only.grant(Capability::Kvm);
-    let denied = sync_with_peer(&rig.bob, &rig.b_sess, &mut rig.b_in, &rig.b_paired, kvm_only).await;
+    let denied = sync_with_peer(
+        &rig.bob,
+        &rig.b_sess,
+        &mut rig.b_in,
+        &rig.b_paired,
+        kvm_only,
+    )
+    .await;
     assert!(matches!(denied, Err(DriveError::Access(_))));
 
     // Bob injects a DriveManifest for a folder Alice never shared -> rejected as Unsolicited.

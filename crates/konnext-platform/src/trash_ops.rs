@@ -13,11 +13,13 @@ pub fn move_to_trash(path: &Path) -> Result<(), PlatformError> {
     match trash::delete(path) {
         Ok(()) => Ok(()),
         #[cfg(target_os = "linux")]
-        Err(first) => freedesktop::trash_into_home(path).map(|_| ()).map_err(|fallback| {
-            PlatformError::Io(std::io::Error::other(format!(
-                "OS trash failed ({first}); FreeDesktop fallback failed ({fallback})"
-            )))
-        }),
+        Err(first) => freedesktop::trash_into_home(path)
+            .map(|_| ())
+            .map_err(|fallback| {
+                PlatformError::Io(std::io::Error::other(format!(
+                    "OS trash failed ({first}); FreeDesktop fallback failed ({fallback})"
+                )))
+            }),
         #[cfg(not(target_os = "linux"))]
         Err(err) => Err(PlatformError::Io(std::io::Error::other(format!(
             "OS trash failed: {err}"
@@ -54,8 +56,10 @@ pub mod freedesktop {
 
     /// Move `path` into `trash_dir` (`files/` + `info/`); returns the new location.
     pub fn trash_into(path: &Path, trash_dir: &Path) -> io::Result<PathBuf> {
-        let abs = fs::canonicalize(path.parent().unwrap_or_else(|| Path::new(".")))?
-            .join(path.file_name().ok_or_else(|| io::Error::other("no file name"))?);
+        let abs = fs::canonicalize(path.parent().unwrap_or_else(|| Path::new(".")))?.join(
+            path.file_name()
+                .ok_or_else(|| io::Error::other("no file name"))?,
+        );
         fs::symlink_metadata(&abs)?;
         let files = trash_dir.join("files");
         let info = trash_dir.join("info");
@@ -65,10 +69,7 @@ pub mod freedesktop {
         let _guard = NAME_LOCK
             .lock()
             .map_err(|_| io::Error::other("trash lock poisoned"))?;
-        let base = abs
-            .file_name()
-            .map_or_default(OsStrExt::as_bytes)
-            .to_vec();
+        let base = abs.file_name().map_or_default(OsStrExt::as_bytes).to_vec();
         let mut n = 1u32;
         let (dest, info_path) = loop {
             let mut name = base.clone();

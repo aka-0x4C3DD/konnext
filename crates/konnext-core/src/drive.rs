@@ -434,7 +434,10 @@ impl DriveFolder {
             entry.record.size = 0;
             entry.record.blake3_hash = [0; 32];
             entry.record.modified_ms = now_ms;
-            entry.record.origin_device_name.clone_from(&self.device_name);
+            entry
+                .record
+                .origin_device_name
+                .clone_from(&self.device_name);
             entry.disk_size = 0;
             entry.disk_mtime_ms = 0;
             report.changed += 1;
@@ -571,7 +574,9 @@ impl DriveFolder {
             .map(|n| conflict_name(rel, &local.origin_device_name, local.modified_ms, n))
             .find_map(|candidate| {
                 let path = self.root.resolve(&candidate).ok()?;
-                fs::symlink_metadata(&path).is_err().then_some((candidate, path))
+                fs::symlink_metadata(&path)
+                    .is_err()
+                    .then_some((candidate, path))
             })
             .ok_or_else(|| DriveError::NotAvailable(rel.clone()))?;
         fs::rename(&source, &copy_path)?;
@@ -770,7 +775,11 @@ impl DriveManager {
         if self.folders.len() >= MAX_SHARED_FOLDERS {
             return Err(DriveError::TooManyFolders);
         }
-        if self.folders.iter().any(|f| f.meta.folder_id == meta.folder_id) {
+        if self
+            .folders
+            .iter()
+            .any(|f| f.meta.folder_id == meta.folder_id)
+        {
             return Err(DriveError::Overlap(meta.name));
         }
         let mut folder = DriveFolder::open(

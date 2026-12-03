@@ -178,6 +178,7 @@ fn hostile_mountpoints_drives_and_passwords_are_rejected() {
         "relative/dir",
         "-oevil",
         "",
+        "/mnt/../escape",
         "/mnt/with\nnewline",
         "/mnt/nul\0x",
     ] {

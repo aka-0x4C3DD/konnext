@@ -833,13 +833,30 @@ impl EngineRuntime {
                     &self.ev_tx,
                 );
             }
+            other => self.handle_phase2_mount(other).await,
+        }
+    }
+
+    async fn handle_phase2_mount(&mut self, cmd: EngineCommand) {
+        match cmd {
             EngineCommand::MountStartHost {
                 folder_id,
                 protocol,
                 read_only,
             } => {
+                let lo = self
+                    .endpoint
+                    .local_addr()
+                    .is_ok_and(|a| a.ip().is_loopback());
                 self.phase2
-                    .mount_start_host(folder_id, protocol, read_only, &self.sessions, &self.ev_tx)
+                    .mount_start_host(
+                        folder_id,
+                        protocol,
+                        read_only,
+                        lo,
+                        &self.sessions,
+                        &self.ev_tx,
+                    )
                     .await;
             }
             EngineCommand::MountStopHost => {

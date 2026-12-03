@@ -441,6 +441,7 @@ impl EnginePhase2 {
         folder_id: Uuid,
         protocol: MountProtocol,
         read_only: bool,
+        loopback_only: bool,
         sessions: &HashMap<CertFingerprint, Arc<QuicPeerSession>>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
@@ -476,10 +477,14 @@ impl EnginePhase2 {
         let token = MountToken::generate();
         let token_str = token.as_str().to_owned();
         let token_hash = token.hash();
-        let bind_ip = local_lan_ips()
-            .into_iter()
-            .next()
-            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let bind_ip = if loopback_only {
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        } else {
+            local_lan_ips()
+                .into_iter()
+                .next()
+                .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+        };
         let offer_id = Uuid::new_v4();
 
         let port = match self

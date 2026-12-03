@@ -271,84 +271,98 @@ async fn phase2_message_handlers_surface_explicit_errors_when_peer_not_connected
     let _ = engine.send(konnext_core::engine::EngineCommand::Shutdown);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn mount_arms_expect_offer_and_uses_peer_offered_port_instead_of_local_or_default() {
-    let host_dir = TempDir::new().expect("host dir");
-    let client_dir = TempDir::new().expect("client dir");
-    let (host_engine, mut host_rx, host_snap) =
-        KonnextEngine::spawn(host_dir.path().to_path_buf(), Some(0))
-            .await
-            .expect("spawn host");
-    let (client_engine, client_rx, client_snap) =
-        KonnextEngine::spawn(client_dir.path().to_path_buf(), Some(0))
-            .await
-            .expect("spawn client");
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let host_dir = TempDir::new().expect("host dir");
+        let client_dir = TempDir::new().expect("client dir");
+        let (host_engine, mut host_rx, host_snap) =
+            KonnextEngine::spawn(host_dir.path().to_path_buf(), Some(0))
+                .await
+                .expect("spawn host");
+        let (client_engine, client_rx, client_snap) =
+            KonnextEngine::spawn(client_dir.path().to_path_buf(), Some(0))
+                .await
+                .expect("spawn client");
 
-    let mut caps = CapabilitySet::default_desk();
-    caps.grant(Capability::Screen);
-    host_engine
-        .send(konnext_core::engine::EngineCommand::StartPairingHost { granted_caps: caps })
-        .expect("start host pairing");
-    let sas = loop {
-        if let Some(konnext_core::engine::EngineEvent::PairingHostReady { sas_code, .. }) =
-            host_rx.recv().await
-        {
-            break sas_code;
+        let mut caps = CapabilitySet::default_desk();
+        caps.grant(Capability::Screen);
+        host_engine
+            .send(konnext_core::engine::EngineCommand::StartPairingHost { granted_caps: caps })
+            .expect("start host pairing");
+        let sas = loop {
+            match host_rx.recv().await.expect("host rx open") {
+                konnext_core::engine::EngineEvent::PairingHostReady { sas_code, .. } => {
+                    break sas_code;
+                }
+                konnext_core::engine::EngineEvent::Error(err) => {
+                    panic!("unexpected host pairing error: {err}");
+                }
+                _ => {}
+            }
+        };
+
+        let mut app = KonnextApp::from_bootstrap(
+            client_engine.clone(),
+            client_rx,
+            None,
+            None,
+            false,
+            DetectedTheme {
+                style: DesktopStyle::GnomeAdwaita,
+                mode: ColorMode::Dark,
+                accent: None,
+            },
+            client_snap,
+        );
+
+        client_engine
+            .send(konnext_core::engine::EngineCommand::PairWithPeer {
+                addr: host_snap.quic_addr,
+                sas_code: sas,
+                requested_caps: caps,
+            })
+            .expect("pair client");
+        while app.peers.is_empty() {
+            let _ = update_app(&mut app, Message::EngineTick);
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
         }
-    };
-
-    let mut app = KonnextApp::from_bootstrap(
-        client_engine.clone(),
-        client_rx,
-        None,
-        None,
-        false,
-        DetectedTheme {
-            style: DesktopStyle::GnomeAdwaita,
-            mode: ColorMode::Dark,
-            accent: None,
-        },
-        client_snap,
-    );
-
-    client_engine
-        .send(konnext_core::engine::EngineCommand::PairWithPeer {
-            addr: host_snap.quic_addr,
-            sas_code: sas,
-            requested_caps: caps,
-        })
-        .expect("pair client");
-    while app.peers.is_empty() {
-        let _ = update_app(&mut app, Message::EngineTick);
-        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-    }
-    loop {
-        if let Some(konnext_core::engine::EngineEvent::PeerPaired(_)) = host_rx.recv().await {
-            break;
+        loop {
+            if matches!(
+                host_rx.recv().await.expect("host rx open"),
+                konnext_core::engine::EngineEvent::PeerPaired(_)
+            ) {
+                break;
+            }
         }
-    }
 
-    let host_fp = app.peers[0].fingerprint;
-    client_engine
-        .send(konnext_core::engine::EngineCommand::ConnectPeer {
-            peer_fp: host_fp,
-            addr: host_snap.quic_addr,
-        })
-        .expect("connect peer");
-    while !app.connected.contains(&host_fp) {
-        let _ = update_app(&mut app, Message::EngineTick);
-        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-    }
-    loop {
-        if let Some(konnext_core::engine::EngineEvent::SessionConnected(_)) = host_rx.recv().await {
-            break;
+        let host_fp = app.peers[0].fingerprint;
+        client_engine
+            .send(konnext_core::engine::EngineCommand::ConnectPeer {
+                peer_fp: host_fp,
+                addr: host_snap.quic_addr,
+            })
+            .expect("connect peer");
+        while !app.connected.contains(&host_fp) {
+            let _ = update_app(&mut app, Message::EngineTick);
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
         }
-    }
+        loop {
+            if matches!(
+                host_rx.recv().await.expect("host rx open"),
+                konnext_core::engine::EngineEvent::SessionConnected(_)
+            ) {
+                break;
+            }
+        }
 
-    verify_mount_and_share_screen(&mut app, &host_engine, &mut host_rx, host_dir.path()).await;
+        verify_mount_and_share_screen(&mut app, &host_engine, &mut host_rx, host_dir.path()).await;
 
-    let _ = client_engine.send(konnext_core::engine::EngineCommand::Shutdown);
-    let _ = host_engine.send(konnext_core::engine::EngineCommand::Shutdown);
+        let _ = client_engine.send(konnext_core::engine::EngineCommand::Shutdown);
+        let _ = host_engine.send(konnext_core::engine::EngineCommand::Shutdown);
+    })
+    .await
+    .expect("mount/share desktop integration test timed out");
 }
 
 async fn verify_mount_and_share_screen(
@@ -375,8 +389,8 @@ async fn verify_mount_and_share_screen(
         })
         .expect("host add folder");
     let folder_id = loop {
-        if let Some(konnext_core::engine::EngineEvent::DriveStateUpdated { folders, .. }) =
-            host_rx.recv().await
+        if let konnext_core::engine::EngineEvent::DriveStateUpdated { folders, .. } =
+            host_rx.recv().await.expect("host rx open")
             && !folders.is_empty()
         {
             break folders[0].folder_id;
@@ -390,11 +404,13 @@ async fn verify_mount_and_share_screen(
         })
         .expect("host start webdav");
     let offered = loop {
-        if let Some(konnext_core::engine::EngineEvent::MountHostChanged {
-            port: Some(port), ..
-        }) = host_rx.recv().await
+        if let konnext_core::engine::EngineEvent::MountHostChanged { port, error, .. } =
+            host_rx.recv().await.expect("host rx open")
         {
-            break port;
+            assert!(error.is_none(), "MountStartHost failed: {error:?}");
+            if let Some(port) = port {
+                break port;
+            }
         }
     };
 

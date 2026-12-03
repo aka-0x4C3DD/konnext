@@ -132,12 +132,63 @@ impl Drop for MdnsAdvertiser {
 }
 
 #[must_use]
+pub fn filter_routable_lan_ips(candidates: impl IntoIterator<Item = IpAddr>) -> Vec<IpAddr> {
+    let mut ips = Vec::new();
+    for ip in candidates {
+        let is_unscoped_link_local_v6 =
+            matches!(ip, IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80);
+        if !ip.is_loopback()
+            && !is_unscoped_link_local_v6
+            && crate::net_guard::is_private_or_tailscale_ip(ip)
+            && !ips.contains(&ip)
+        {
+            ips.push(ip);
+        }
+    }
+    ips.sort_by_key(IpAddr::is_ipv6);
+    ips
+}
+
+#[must_use]
 pub fn local_lan_ips() -> Vec<IpAddr> {
-    if_addrs::get_if_addrs().map_or_default(|ifaces| {
-        ifaces
-            .into_iter()
-            .map(|i| i.ip())
-            .filter(|ip| !ip.is_loopback() && crate::net_guard::is_private_or_tailscale_ip(*ip))
-            .collect()
-    })
+    if_addrs::get_if_addrs()
+        .map_or_default(|ifaces| filter_routable_lan_ips(ifaces.into_iter().map(|i| i.ip())))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, SocketAddr, TcpListener};
+
+    use super::{filter_routable_lan_ips, local_lan_ips};
+
+    #[test]
+    fn filter_routable_lan_ips_excludes_macos_unscoped_link_local_v6_and_prefers_ipv4() {
+        let macos_ifaces: Vec<IpAddr> = [
+            "127.0.0.1",
+            "::1",
+            "fe80::1",
+            "fe80::aede:48ff:fe00:1122",
+            "fd12:3456:789a::5",
+            "192.168.64.2",
+            "192.168.64.2",
+            "203.0.113.9",
+        ]
+        .into_iter()
+        .map(|s| s.parse().expect("ip"))
+        .collect();
+
+        let filtered = filter_routable_lan_ips(macos_ifaces);
+        assert_eq!(
+            filtered,
+            vec![
+                "192.168.64.2".parse::<IpAddr>().expect("v4"),
+                "fd12:3456:789a::5".parse::<IpAddr>().expect("ula v6"),
+            ]
+        );
+
+        for ip in local_lan_ips() {
+            TcpListener::bind(SocketAddr::new(ip, 0))
+                .unwrap_or_else(|e| panic!("local_lan_ips returned unbindable {ip}: {e}"));
+        }
+    }
 }

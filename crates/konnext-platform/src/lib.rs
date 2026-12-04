@@ -12,10 +12,12 @@ pub mod pty_terminal;
 pub mod screen_capture;
 pub mod shared_root;
 pub mod single_instance;
+pub mod stylus;
 pub mod theme;
 pub mod trash_ops;
 pub mod tray_notify;
 pub mod updater;
+pub mod video_codec;
 pub mod virtual_display;
 
 use std::path::PathBuf;

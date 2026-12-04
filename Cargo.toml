@@ -64,3 +64,15 @@ hyper = { version = "1.13", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 time = { version = "0.3", features = ["formatting"] }
+
+# Phase 2.5 (codecs / off-net crypto / BLE / macOS AV bindings) pins.
+openh264 = "0.9.10"
+png = "0.18.1"
+chacha20poly1305 = { version = "0.11.0", features = ["zeroize"] }
+hkdf = "0.13.0"
+sha2 = "0.11.3"
+btleplug = "0.13.5"
+objc2-av-foundation = "0.3.2"
+objc2-core-media = "0.3.2"
+objc2-core-video = "0.3.2"
+objc2-foundation = "0.3.2"

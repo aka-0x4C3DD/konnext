@@ -2,6 +2,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::ProtoError;
+pub use crate::media::{
+    MAX_VIDEO_HEIGHT, MAX_VIDEO_WIDTH, StreamPlaybackMode, VideoCodec, VideoFrameMeta,
+    VideoKeyframeRequest, VideoStreamConfig, negotiate_video_codec,
+};
+pub use crate::message::StylusSample;
 
 pub const MAX_VIRTUAL_DISPLAYS: usize = 10;
 pub const MAX_APP_WINDOWS: usize = 256;
@@ -21,6 +26,10 @@ pub(crate) fn check(ok: bool, what: &str) -> Result<(), ProtoError> {
 
 pub(crate) fn unit(v: f32) -> bool {
     v.is_finite() && (0.0..=1.0).contains(&v)
+}
+
+pub(crate) fn signed_unit(v: f32) -> bool {
+    v.is_finite() && (-1.0..=1.0).contains(&v)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

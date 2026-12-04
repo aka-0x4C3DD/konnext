@@ -966,6 +966,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "chacha20poly1305"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b89e1c441e926b9c82a8d023f6e1b7ae0adcfaa7d621814e4d60789bac751cb"
+dependencies = [
+ "aead",
+ "chacha20",
+ "cipher",
+ "poly1305",
+ "zeroize",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3746,11 +3759,14 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "bytes",
+ "chacha20poly1305",
+ "hkdf 0.13.0",
  "postcard",
  "rcgen",
  "rustls",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "spake2",
  "subtle",
  "thiserror 2.0.21",

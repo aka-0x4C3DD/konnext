@@ -1,8 +1,10 @@
+pub mod desktop_deep;
 pub mod drive;
 pub mod error;
 pub mod identity;
 pub mod media;
 pub mod message;
+pub mod offnet;
 pub mod pairing;
 pub mod screen;
 pub mod terminal;

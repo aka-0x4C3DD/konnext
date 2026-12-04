@@ -2,6 +2,12 @@ use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
 
+use konnext_proto::desktop_deep::{
+    ClipboardPngChunk, DebugTelemetrySnapshot, DiagnosticSeverity, EdgeDragModifier,
+    EdgeDragPayload, EdgeDragTransfer, MediaKeyAction, NotificationActionInvoke,
+    NotificationInlineReply, NotificationProgressUpdate, OverviewQuickAction, PeerBatteryStatus,
+    PeerDiagnosticLine, PortalReturnMode, TrackpadGesture,
+};
 use konnext_proto::drive::{
     DriveConflictNotice, DriveFileRecord, DriveFolderMeta, DriveRequestFile, DriveSyncManifest,
     MAX_DRIVE_MANIFEST_RECORDS, MAX_DRIVE_PATH_BYTES, MAX_SHARED_FOLDERS,
@@ -11,13 +17,15 @@ use konnext_proto::identity::{CertFingerprint, DeviceIdentity, PinnedPeerVerifie
 use konnext_proto::media::{
     AudioPcmPacket, AudioSampleFormat, AudioStreamConfig, CameraDeviceInfo, CameraFrameMeta,
     CameraStreamControl, MAX_AUDIO_PACKET_BYTES, MixerAppEntry, MixerUpdateCommand, MprisAction,
-    MprisControlCommand, MprisNowPlaying,
+    MprisControlCommand, MprisNowPlaying, StreamPlaybackMode, VideoCodec, VideoFrameMeta,
+    VideoKeyframeRequest, VideoStreamConfig,
 };
 use konnext_proto::message::{
-    Envelope, KvmDatagram, KvmReliableEvent, MAX_CONTROL_FRAME_BYTES, MAX_DROP_FILE_BYTES,
-    MAX_DROP_TEXT_BYTES, PeerOs, ScreenEdge, decode_datagram, decode_envelope, encode_datagram,
-    encode_envelope,
+    Envelope, FileEntryMeta, KvmDatagram, KvmReliableEvent, MAX_CONTROL_FRAME_BYTES,
+    MAX_DROP_FILE_BYTES, MAX_DROP_TEXT_BYTES, PeerOs, ScreenEdge, StylusSample, decode_datagram,
+    decode_envelope, encode_datagram, encode_envelope,
 };
+use konnext_proto::offnet::{OffNetAuthConfirm, OffNetSpakeHello, TransportKind};
 use konnext_proto::pairing::{PairQrPayload, SpakePairing, generate_sas_code};
 use konnext_proto::screen::{
     AnnotationAction, AppWindowInfo, AppWindowList, FrameFormat, LaserAnnotationEvent,
@@ -736,6 +744,192 @@ fn pty_samples() -> Vec<Sample> {
     ]
 }
 
+fn p25_media_offnet_samples() -> Vec<Sample> {
+    let fp = CertFingerprint::from_der(b"peer");
+    vec![
+        (
+            Envelope::VideoStreamStart(VideoStreamConfig {
+                stream_id: SID,
+                source: ScreenSource::Monitor { monitor_id: 0 },
+                preferred_codecs: vec![VideoCodec::H264, VideoCodec::RawRgba8],
+                playback_mode: StreamPlaybackMode::Fastest,
+                max_width: 3840,
+                max_height: 2160,
+                max_fps: 60,
+            }),
+            Some(Capability::Screen),
+            true,
+        ),
+        (
+            Envelope::VideoFrame(VideoFrameMeta {
+                stream_id: SID,
+                seq: 1,
+                codec: VideoCodec::H264,
+                keyframe: true,
+                width: 1920,
+                height: 1080,
+                timestamp_ms: 100,
+                payload_len: 4096,
+                blake3_hash: hash(),
+            }),
+            Some(Capability::Screen),
+            false,
+        ),
+        (
+            Envelope::VideoKeyframeRequest(VideoKeyframeRequest {
+                stream_id: SID,
+                reason_seq: 1,
+            }),
+            Some(Capability::Screen),
+            true,
+        ),
+        (
+            Envelope::StylusInput(StylusSample {
+                x_norm: 0.5,
+                y_norm: 0.5,
+                pressure: 0.5,
+                tilt_x: 0.0,
+                tilt_y: 0.0,
+                barrel_button: false,
+                eraser: false,
+                tip_down: true,
+            }),
+            Some(Capability::Kvm),
+            true,
+        ),
+        (
+            Envelope::OffNetSpakeHello(OffNetSpakeHello {
+                protocol_version: 1,
+                transport: TransportKind::BleGatt,
+                sender_fingerprint: fp,
+                session_nonce: [7; 32],
+                spake_msg: vec![1, 2, 3],
+            }),
+            None,
+            false,
+        ),
+        (
+            Envelope::OffNetAuthConfirm(OffNetAuthConfirm {
+                sender_fingerprint: fp,
+                confirm_mac: hash(),
+            }),
+            None,
+            false,
+        ),
+    ]
+}
+
+fn p25_desktop_deep_samples() -> Vec<Sample> {
+    vec![
+        (
+            Envelope::OverviewAction(OverviewQuickAction::LockScreen),
+            Some(Capability::Power),
+            true,
+        ),
+        (
+            Envelope::PeerBattery(PeerBatteryStatus {
+                present: true,
+                percent: 90,
+                charging: false,
+            }),
+            None,
+            false,
+        ),
+        (
+            Envelope::PortalReturnPolicy(PortalReturnMode::Both),
+            Some(Capability::Kvm),
+            true,
+        ),
+        (
+            Envelope::TrackpadGesture(TrackpadGesture::ShowDesktop),
+            Some(Capability::Kvm),
+            true,
+        ),
+        (
+            Envelope::MediaKey(MediaKeyAction::PlayPause),
+            Some(Capability::Kvm),
+            true,
+        ),
+        (
+            Envelope::EdgeDragTransfer(EdgeDragTransfer {
+                edge: ScreenEdge::Right,
+                offset_norm: 0.5,
+                modifier: EdgeDragModifier::RightCtrl,
+                payload: EdgeDragPayload::Files {
+                    transfer_id: SID,
+                    files: vec![FileEntryMeta {
+                        relative_path: "a.txt".into(),
+                        size: 1,
+                        blake3_hash: hash(),
+                    }],
+                },
+            }),
+            Some(Capability::Files),
+            true,
+        ),
+        (
+            Envelope::ClipboardPngChunk(ClipboardPngChunk {
+                seq: 1,
+                chunk_index: 0,
+                total_chunks: 1,
+                total_len: 4,
+                image_blake3: hash(),
+                data: vec![1, 2, 3, 4],
+            }),
+            Some(Capability::Clipboard),
+            false,
+        ),
+    ]
+}
+
+fn p25_notification_debug_samples() -> Vec<Sample> {
+    vec![
+        (
+            Envelope::NotificationActionInvoke(NotificationActionInvoke {
+                notification_id: SID,
+                action_id: "open".into(),
+            }),
+            Some(Capability::Kvm),
+            true,
+        ),
+        (
+            Envelope::NotificationInlineReply(NotificationInlineReply {
+                notification_id: SID,
+                action_id: "reply".into(),
+                reply_text: "ok".into(),
+            }),
+            Some(Capability::Kvm),
+            true,
+        ),
+        (
+            Envelope::NotificationProgressUpdate(NotificationProgressUpdate {
+                notification_id: SID,
+                title: "Transfer".into(),
+                progress_percent: Some(50),
+                completed: false,
+            }),
+            None,
+            false,
+        ),
+        (
+            Envelope::DebugTelemetry(DebugTelemetrySnapshot {
+                transport: TransportKind::QuicLan,
+                engines_in_use: vec!["quic".into()],
+                rtt_ms: 2,
+                dropped_datagrams: 0,
+                lines: vec![PeerDiagnosticLine {
+                    timestamp_ms: 1,
+                    severity: DiagnosticSeverity::Info,
+                    subsystem: "net".into(),
+                    message: "ok".into(),
+                }],
+            }),
+            None,
+            false,
+        ),
+    ]
+}
+
 fn all_samples() -> Vec<Sample> {
     [
         core_samples(),
@@ -745,6 +939,9 @@ fn all_samples() -> Vec<Sample> {
         audio_camera_samples(),
         camera_samples(),
         pty_samples(),
+        p25_media_offnet_samples(),
+        p25_desktop_deep_samples(),
+        p25_notification_debug_samples(),
     ]
     .concat()
 }

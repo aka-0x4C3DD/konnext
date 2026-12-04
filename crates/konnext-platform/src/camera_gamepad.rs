@@ -375,7 +375,7 @@ impl GamepadState {
                 lt,
                 rt,
             }),
-            KvmDatagram::PointerRunningTotal { .. } => None,
+            _ => None,
         }
     }
 

@@ -6,6 +6,7 @@ use bytes::Bytes;
 use crate::error::ProtoError;
 use crate::identity::CertFingerprint;
 use crate::message::{Envelope, KvmDatagram};
+pub use crate::offnet::TransportKind;
 
 #[derive(Debug, Clone)]
 pub struct PeerSessionInfo {
@@ -13,10 +14,24 @@ pub struct PeerSessionInfo {
     pub remote_addr: SocketAddr,
 }
 
-/// Transport abstraction allowing `konnext-core` to run over QUIC (`konnext-net`)
-/// or an optional protocol adapter (`konnext-compat-twindesk` in Phase 4).
+impl PeerSessionInfo {
+    #[must_use]
+    pub const fn new(peer_fingerprint: CertFingerprint, remote_addr: SocketAddr) -> Self {
+        Self {
+            peer_fingerprint,
+            remote_addr,
+        }
+    }
+}
+
+/// Transport abstraction allowing `konnext-core` to run over QUIC (`konnext-net`),
+/// Tailscale, BLE GATT (`blepipe`), or Wi-Fi Direct (`netlink`).
 pub trait PeerTransport: Send + Sync {
     fn info(&self) -> &PeerSessionInfo;
+
+    fn transport_kind(&self) -> TransportKind {
+        TransportKind::QuicLan
+    }
 
     fn send_control(
         &self,

@@ -4,13 +4,120 @@ use uuid::Uuid;
 use crate::error::ProtoError;
 use crate::screen::{
     FrameFormat, MAX_DISPLAY_DIMENSION, MAX_FRAME_PAYLOAD_BYTES, MAX_NAME_BYTES, MAX_TITLE_BYTES,
-    check,
+    ScreenSource, ScreenStreamStart, check,
 };
 
 /// PCM payload per packet; ~340 ms of 48 kHz stereo S16 at the cap.
 pub const MAX_AUDIO_PACKET_BYTES: usize = 64 * 1024;
 pub const MAX_MIXER_APPS: usize = 64;
 pub const MAX_CAMERA_DEVICES: usize = 16;
+pub const MAX_VIDEO_WIDTH: u32 = 7_680;
+pub const MAX_VIDEO_HEIGHT: u32 = 4_320;
+pub const MAX_VIDEO_CODECS_PER_OFFER: usize = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum VideoCodec {
+    #[default]
+    RawRgba8,
+    H264,
+    Hevc,
+}
+
+impl VideoCodec {
+    #[must_use]
+    pub const fn is_compressed(self) -> bool {
+        matches!(self, Self::H264 | Self::Hevc)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum StreamPlaybackMode {
+    Fastest,
+    #[default]
+    Smooth,
+    Steady,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoStreamConfig {
+    pub stream_id: Uuid,
+    pub source: ScreenSource,
+    pub preferred_codecs: Vec<VideoCodec>,
+    pub playback_mode: StreamPlaybackMode,
+    pub max_width: u32,
+    pub max_height: u32,
+    pub max_fps: u8,
+}
+
+impl VideoStreamConfig {
+    #[must_use]
+    pub fn from_screen_start(
+        start: &ScreenStreamStart,
+        preferred_codecs: Vec<VideoCodec>,
+        playback_mode: StreamPlaybackMode,
+    ) -> Self {
+        Self {
+            stream_id: start.stream_id,
+            source: start.source,
+            preferred_codecs,
+            playback_mode,
+            max_width: start.max_width.min(MAX_VIDEO_WIDTH),
+            max_height: start.max_height.min(MAX_VIDEO_HEIGHT),
+            max_fps: start.max_fps,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        check(
+            !self.preferred_codecs.is_empty()
+                && self.preferred_codecs.len() <= MAX_VIDEO_CODECS_PER_OFFER
+                && (1..=MAX_VIDEO_WIDTH).contains(&self.max_width)
+                && (1..=MAX_VIDEO_HEIGHT).contains(&self.max_height)
+                && (1..=240).contains(&self.max_fps),
+            "video stream config out of 8K/codec/fps bounds",
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoFrameMeta {
+    pub stream_id: Uuid,
+    pub seq: u64,
+    pub codec: VideoCodec,
+    pub keyframe: bool,
+    pub width: u32,
+    pub height: u32,
+    pub timestamp_ms: u64,
+    pub payload_len: u32,
+    pub blake3_hash: [u8; 32],
+}
+
+impl VideoFrameMeta {
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        check(
+            (1..=MAX_VIDEO_WIDTH).contains(&self.width)
+                && (1..=MAX_VIDEO_HEIGHT).contains(&self.height)
+                && (1..=MAX_FRAME_PAYLOAD_BYTES).contains(&self.payload_len),
+            "video frame dimensions or payload length out of bounds",
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoKeyframeRequest {
+    pub stream_id: Uuid,
+    pub reason_seq: u64,
+}
+
+/// Select the highest-priority codec offered by the requester that the sender supports.
+#[must_use]
+pub fn negotiate_video_codec(offered: &[VideoCodec], supported: &[VideoCodec]) -> VideoCodec {
+    offered
+        .iter()
+        .copied()
+        .find(|codec| supported.contains(codec))
+        .unwrap_or(VideoCodec::RawRgba8)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AudioSampleFormat {

@@ -1,6 +1,11 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::desktop_deep::{
+    ClipboardPngChunk, DebugTelemetrySnapshot, EdgeDragTransfer, MediaKeyAction,
+    NotificationActionInvoke, NotificationInlineReply, NotificationProgressUpdate,
+    OverviewQuickAction, PeerBatteryStatus, PortalReturnMode, TrackpadGesture,
+};
 use crate::drive::{
     DriveConflictNotice, DriveFolderMeta, DriveRequestFile, DriveSyncManifest, MAX_SHARED_FOLDERS,
     MountOffer,
@@ -10,11 +15,12 @@ use crate::identity::CertFingerprint;
 use crate::media::{
     AudioPcmPacket, AudioStreamConfig, CameraDeviceInfo, CameraFrameMeta, CameraStreamControl,
     MAX_CAMERA_DEVICES, MAX_MIXER_APPS, MixerAppEntry, MixerUpdateCommand, MprisControlCommand,
-    MprisNowPlaying,
+    MprisNowPlaying, VideoFrameMeta, VideoKeyframeRequest, VideoStreamConfig,
 };
+use crate::offnet::{OffNetAuthConfirm, OffNetSpakeHello};
 use crate::screen::{
     AppWindowList, LaserAnnotationEvent, MoveWindowCommand, ScreenFrameMeta, ScreenStreamStart,
-    ScreenStreamStop, VirtualDisplayConfig, check,
+    ScreenStreamStop, VirtualDisplayConfig, check, signed_unit, unit,
 };
 use crate::terminal::{PtyClosed, PtyInput, PtyOpenDecision, PtyOpenRequest, PtyOutput, PtyResize};
 use crate::{Capability, CapabilitySet};
@@ -57,6 +63,31 @@ pub struct FileEntryMeta {
     pub relative_path: String,
     pub size: u64,
     pub blake3_hash: [u8; 32],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct StylusSample {
+    pub x_norm: f32,
+    pub y_norm: f32,
+    pub pressure: f32,
+    pub tilt_x: f32,
+    pub tilt_y: f32,
+    pub barrel_button: bool,
+    pub eraser: bool,
+    pub tip_down: bool,
+}
+
+impl StylusSample {
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        check(
+            unit(self.x_norm)
+                && unit(self.y_norm)
+                && unit(self.pressure)
+                && signed_unit(self.tilt_x)
+                && signed_unit(self.tilt_y),
+            "stylus sample coordinates, pressure, or tilt out of finite unit bounds",
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -221,6 +252,24 @@ pub enum Envelope {
     PtyInput(PtyInput),
     PtyResize(PtyResize),
     PtyClosed(PtyClosed),
+    // Phase 2.5: Video codecs, stylus, off-net auth, and desktop deep parity
+    VideoStreamStart(VideoStreamConfig),
+    VideoFrame(VideoFrameMeta),
+    VideoKeyframeRequest(VideoKeyframeRequest),
+    StylusInput(StylusSample),
+    OffNetSpakeHello(OffNetSpakeHello),
+    OffNetAuthConfirm(OffNetAuthConfirm),
+    OverviewAction(OverviewQuickAction),
+    PeerBattery(PeerBatteryStatus),
+    PortalReturnPolicy(PortalReturnMode),
+    TrackpadGesture(TrackpadGesture),
+    MediaKey(MediaKeyAction),
+    EdgeDragTransfer(EdgeDragTransfer),
+    ClipboardPngChunk(ClipboardPngChunk),
+    NotificationActionInvoke(NotificationActionInvoke),
+    NotificationInlineReply(NotificationInlineReply),
+    NotificationProgressUpdate(NotificationProgressUpdate),
+    DebugTelemetry(DebugTelemetrySnapshot),
 }
 
 impl Envelope {
@@ -241,9 +290,22 @@ impl Envelope {
             | Self::CapabilityUpdate { .. }
             | Self::Notification { .. }
             | Self::DropEntry { .. }
-            | Self::DropDelete { .. } => None,
-            Self::Kvm(_) => Some(Capability::Kvm),
-            Self::ClipText { .. } | Self::ClipImageMeta { .. } => Some(Capability::Clipboard),
+            | Self::DropDelete { .. }
+            | Self::OffNetSpakeHello(_)
+            | Self::OffNetAuthConfirm(_)
+            | Self::PeerBattery(_)
+            | Self::NotificationProgressUpdate(_)
+            | Self::DebugTelemetry(_) => None,
+            Self::Kvm(_)
+            | Self::StylusInput(_)
+            | Self::PortalReturnPolicy(_)
+            | Self::TrackpadGesture(_)
+            | Self::MediaKey(_)
+            | Self::NotificationActionInvoke(_)
+            | Self::NotificationInlineReply(_) => Some(Capability::Kvm),
+            Self::ClipText { .. } | Self::ClipImageMeta { .. } | Self::ClipboardPngChunk(_) => {
+                Some(Capability::Clipboard)
+            }
             Self::FileOffer { .. }
             | Self::FileDecision { .. }
             | Self::FileRangeHeader { .. }
@@ -261,7 +323,10 @@ impl Envelope {
             | Self::VirtualDisplay(_)
             | Self::AppWindowListRequest
             | Self::AppWindows(_)
-            | Self::MoveWindow(_) => Some(Capability::Screen),
+            | Self::MoveWindow(_)
+            | Self::VideoStreamStart(_)
+            | Self::VideoFrame(_)
+            | Self::VideoKeyframeRequest(_) => Some(Capability::Screen),
             Self::AudioConfig(_)
             | Self::AudioPcm(_)
             | Self::MixerState(_)
@@ -277,6 +342,8 @@ impl Envelope {
             | Self::PtyInput(_)
             | Self::PtyResize(_)
             | Self::PtyClosed(_) => Some(Capability::Terminal),
+            Self::OverviewAction(action) => Some(action.required_capability()),
+            Self::EdgeDragTransfer(drag) => Some(drag.required_capability()),
         }
     }
 
@@ -305,10 +372,20 @@ impl Envelope {
                 | Self::PtyOpen(_)
                 | Self::PtyInput(_)
                 | Self::PtyResize(_)
+                | Self::VideoStreamStart(_)
+                | Self::VideoKeyframeRequest(_)
+                | Self::StylusInput(_)
+                | Self::OverviewAction(_)
+                | Self::PortalReturnPolicy(_)
+                | Self::TrackpadGesture(_)
+                | Self::MediaKey(_)
+                | Self::EdgeDragTransfer(_)
+                | Self::NotificationActionInvoke(_)
+                | Self::NotificationInlineReply(_)
         )
     }
 
-    /// Bounds-check Phase 2 payloads; run on both encode and decode.
+    /// Bounds-check Phase 2 and Phase 2.5 payloads; run on both encode and decode.
     pub fn validate(&self) -> Result<(), ProtoError> {
         match self {
             Self::ScreenStreamStart(m) => m.validate(),
@@ -344,12 +421,25 @@ impl Envelope {
             Self::PtyOutput(m) => m.validate(),
             Self::PtyInput(m) => m.validate(),
             Self::PtyResize(m) => m.validate(),
+            Self::VideoStreamStart(m) => m.validate(),
+            Self::VideoFrame(m) => m.validate(),
+            Self::StylusInput(m) => m.validate(),
+            Self::OffNetSpakeHello(m) => m.validate(),
+            Self::OverviewAction(m) => m.validate(),
+            Self::PeerBattery(m) => m.validate(),
+            Self::TrackpadGesture(m) => m.validate(),
+            Self::EdgeDragTransfer(m) => m.validate(),
+            Self::ClipboardPngChunk(m) => m.validate(),
+            Self::NotificationActionInvoke(m) => m.validate(),
+            Self::NotificationInlineReply(m) => m.validate(),
+            Self::NotificationProgressUpdate(m) => m.validate(),
+            Self::DebugTelemetry(m) => m.validate(),
             _ => Ok(()),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum KvmDatagram {
     PointerRunningTotal {
         session_epoch: u32,
@@ -368,13 +458,26 @@ pub enum KvmDatagram {
         lt: u8,
         rt: u8,
     },
+    StylusInput {
+        seq: u64,
+        sample: StylusSample,
+    },
 }
 
 impl KvmDatagram {
     #[must_use]
     pub const fn required_capability(&self) -> Capability {
         match self {
-            Self::PointerRunningTotal { .. } | Self::GamepadInput { .. } => Capability::Kvm,
+            Self::PointerRunningTotal { .. }
+            | Self::GamepadInput { .. }
+            | Self::StylusInput { .. } => Capability::Kvm,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        match self {
+            Self::PointerRunningTotal { .. } | Self::GamepadInput { .. } => Ok(()),
+            Self::StylusInput { sample, .. } => sample.validate(),
         }
     }
 }
@@ -404,9 +507,12 @@ pub fn decode_envelope(bytes: &[u8]) -> Result<Envelope, ProtoError> {
 }
 
 pub fn encode_datagram(dgram: &KvmDatagram) -> Result<Vec<u8>, ProtoError> {
+    dgram.validate()?;
     Ok(postcard::to_allocvec(dgram)?)
 }
 
 pub fn decode_datagram(bytes: &[u8]) -> Result<KvmDatagram, ProtoError> {
-    Ok(postcard::from_bytes(bytes)?)
+    let dgram: KvmDatagram = postcard::from_bytes(bytes)?;
+    dgram.validate()?;
+    Ok(dgram)
 }

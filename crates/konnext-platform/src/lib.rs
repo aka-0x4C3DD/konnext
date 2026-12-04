@@ -1,5 +1,6 @@
 pub mod app_windows;
 pub mod audio_media;
+pub mod battery_power;
 pub mod camera_gamepad;
 pub mod clipboard;
 pub mod display_kvm;
@@ -8,10 +9,13 @@ pub mod keystore;
 pub mod logging;
 pub mod mount_fs;
 pub mod os_open;
+pub mod persistent_clipboard;
 pub mod pty_terminal;
 pub mod screen_capture;
 pub mod shared_root;
+pub mod shell_hooks;
 pub mod single_instance;
+pub mod ssh_config;
 pub mod stylus;
 pub mod theme;
 pub mod trash_ops;
@@ -19,6 +23,7 @@ pub mod tray_notify;
 pub mod updater;
 pub mod video_codec;
 pub mod virtual_display;
+pub mod win_mac_drivers;
 
 use std::path::PathBuf;
 

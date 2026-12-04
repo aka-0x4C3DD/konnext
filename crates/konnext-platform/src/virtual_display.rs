@@ -2,11 +2,8 @@
 //!
 //! * **Linux X11** – real `RandR` 1.5 `SetMonitor` / `DeleteMonitor` (`x11` module).
 //! * **Linux Wayland** – mutter virtual monitor / portal `ScreenCast` virtual source (`wayland`).
-//! * **Windows** – there is no documented user-space API to create a display; that needs a
-//!   signed Indirect Display Driver (`IddCx`) installed by the user. Requests fail with an explicit
-//!   [`PlatformError`]; nothing is faked.
-//! * **macOS** – `CGVirtualDisplay` is private/undocumented API and unavailable to sandboxed or
-//!   notarised apps, so requests fail with an explicit [`PlatformError`].
+//! * **Windows** – Indirect Display Driver (`IddCx`) client bridge (`win_mac_drivers::windows`).
+//! * **macOS** – `CGVirtualDisplay` `objc2` runtime bridge (`win_mac_drivers::macos`).
 
 use std::collections::BTreeMap;
 
@@ -29,7 +26,11 @@ enum Backend {
     X11(Box<x11::RandrMonitors>),
     #[cfg(target_os = "linux")]
     Wayland(wayland::WaylandVirtualDisplays),
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    WindowsIdd(crate::win_mac_drivers::windows::WindowsIddClient),
+    #[cfg(target_os = "macos")]
+    MacOsCg(crate::win_mac_drivers::macos::CgVirtualDisplayManager),
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     Unsupported(&'static str),
 }
 
@@ -41,7 +42,8 @@ pub struct VirtualDisplayManager {
 }
 
 impl VirtualDisplayManager {
-    /// Pick the backend for the running session (Wayland session -> Wayland, else X11).
+    /// Pick the backend for the running session (Wayland/X11 on Linux, IDD on Windows,
+    /// `CGVirtualDisplay` on `macOS`).
     #[cfg_attr(
         not(target_os = "linux"),
         allow(
@@ -62,14 +64,20 @@ impl VirtualDisplayManager {
         }
         #[cfg(target_os = "windows")]
         {
-            Ok(Self::with_backend(Backend::Unsupported(
-                "Windows has no user-space virtual display API (needs a signed Indirect Display Driver)",
+            Ok(Self::with_backend(Backend::WindowsIdd(
+                crate::win_mac_drivers::windows::WindowsIddClient::detect(),
             )))
         }
         #[cfg(target_os = "macos")]
         {
+            Ok(Self::with_backend(Backend::MacOsCg(
+                crate::win_mac_drivers::macos::CgVirtualDisplayManager::new(),
+            )))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        {
             Ok(Self::with_backend(Backend::Unsupported(
-                "macOS exposes no public virtual display API (CGVirtualDisplay is private)",
+                "No virtual display backend for this OS",
             )))
         }
     }
@@ -183,7 +191,11 @@ impl VirtualDisplayManager {
             Backend::X11(b) => b.create(cfg),
             #[cfg(target_os = "linux")]
             Backend::Wayland(b) => b.create(cfg).await,
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "windows")]
+            Backend::WindowsIdd(b) => b.create(cfg),
+            #[cfg(target_os = "macos")]
+            Backend::MacOsCg(b) => b.create(cfg),
+            #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
             Backend::Unsupported(why) => {
                 let _ = cfg;
                 Err(display_err(*why))
@@ -201,7 +213,11 @@ impl VirtualDisplayManager {
             Backend::X11(b) => b.remove(id),
             #[cfg(target_os = "linux")]
             Backend::Wayland(b) => b.remove(id).await,
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "windows")]
+            Backend::WindowsIdd(b) => b.remove(id),
+            #[cfg(target_os = "macos")]
+            Backend::MacOsCg(b) => b.remove(id),
+            #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
             Backend::Unsupported(why) => {
                 let _ = id;
                 Err(display_err(*why))

@@ -184,7 +184,6 @@ mod mpris {
 }
 
 /// Now-playing state of every media player on the session bus / OS.
-#[cfg_attr(not(target_os = "linux"), allow(clippy::unused_async))]
 pub async fn list_now_playing() -> Result<Vec<MprisNowPlaying>, AudioError> {
     #[cfg(target_os = "linux")]
     {
@@ -193,12 +192,23 @@ pub async fn list_now_playing() -> Result<Vec<MprisNowPlaying>, AudioError> {
             .map_err(|e| AudioError::Player(e.to_string()))?;
         list_now_playing_on(&conn).await
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        tokio::task::spawn_blocking(crate::win_mac_drivers::windows::list_smtc_now_playing)
+            .await
+            .map_err(|e| AudioError::Player(e.to_string()))?
+    }
+    #[cfg(target_os = "macos")]
+    {
+        tokio::task::spawn_blocking(crate::win_mac_drivers::macos::list_mediaremote_now_playing)
+            .await
+            .map_err(|e| AudioError::Player(e.to_string()))?
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     Err(AudioError::Unsupported("now-playing"))
 }
 
 /// Send a transport command to a media player.
-#[cfg_attr(not(target_os = "linux"), allow(clippy::unused_async))]
 pub async fn control(cmd: &MprisControlCommand) -> Result<(), AudioError> {
     #[cfg(target_os = "linux")]
     {
@@ -207,7 +217,25 @@ pub async fn control(cmd: &MprisControlCommand) -> Result<(), AudioError> {
             .map_err(|e| AudioError::Player(e.to_string()))?;
         control_on(&conn, cmd).await
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        let owned = cmd.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::win_mac_drivers::windows::control_smtc_now_playing(&owned)
+        })
+        .await
+        .map_err(|e| AudioError::Player(e.to_string()))?
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let owned = cmd.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::win_mac_drivers::macos::control_mediaremote_now_playing(&owned)
+        })
+        .await
+        .map_err(|e| AudioError::Player(e.to_string()))?
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         let _ = cmd;
         Err(AudioError::Unsupported("now-playing"))

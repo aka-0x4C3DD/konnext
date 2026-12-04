@@ -18,9 +18,10 @@
 use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use konnext_proto::error::ProtoError;
+use konnext_proto::identity::CertFingerprint;
 use konnext_proto::media::{CameraDeviceInfo, CameraFrameMeta};
 use konnext_proto::message::KvmDatagram;
 use konnext_proto::screen::{FrameFormat, MAX_NAME_BYTES};
@@ -504,6 +505,346 @@ impl GamepadReader {
             out.push(state.to_datagram(cid, *seq));
         }
         out
+    }
+}
+
+/// Default inactivity window after which held remote gamepad inputs and virtual controllers are
+/// automatically released and torn down.
+pub const GAMEPAD_IDLE_RELEASE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Cross-platform availability of local virtual gamepad injection.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum GamepadInjectorState {
+    #[default]
+    Ready,
+    Unavailable {
+        reason: String,
+    },
+    /// `macOS` can capture and send local physical gamepads to peers, but Apple HID `DriverKit`
+    /// entitlement limits prevent third-party apps from hosting a local virtual gamepad.
+    SendOnlyMacOs {
+        reason: String,
+    },
+    UnsupportedOs {
+        reason: String,
+    },
+}
+
+/// Probe local OS support for hosting a virtual gamepad (`uinput` on Linux, `ViGEmBus` on Windows,
+/// send-only on `macOS`).
+#[must_use]
+pub fn probe_gamepad_injector_state() -> GamepadInjectorState {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    {
+        match std::fs::OpenOptions::new().write(true).open("/dev/uinput") {
+            Ok(_) => GamepadInjectorState::Ready,
+            Err(err) => GamepadInjectorState::Unavailable {
+                reason: format!(
+                    "/dev/uinput is unavailable ({err}); load uinput with write access to inject remote controllers."
+                ),
+            },
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let status = crate::win_mac_drivers::probe_vigembus();
+        if status.installed {
+            GamepadInjectorState::Ready
+        } else {
+            GamepadInjectorState::Unavailable {
+                reason: status.setup_hint.map_or(status.detail.clone(), |hint| {
+                    format!("{} {hint}", status.detail)
+                }),
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        GamepadInjectorState::SendOnlyMacOs {
+            reason: "macOS can capture and forward physical controllers to peers (send-only); hosting a virtual gamepad requires Apple HID DriverKit system entitlements.".to_owned(),
+        }
+    }
+    #[cfg(not(any(
+        all(target_os = "linux", target_pointer_width = "64"),
+        target_os = "windows",
+        target_os = "macos"
+    )))]
+    {
+        GamepadInjectorState::UnsupportedOs {
+            reason: "Virtual gamepad injection is not implemented on this operating system."
+                .to_owned(),
+        }
+    }
+}
+
+/// Neutral release instruction emitted by [`GamepadIdleTracker`] when a virtual pad idles out or
+/// its owning peer disconnects / loses `Capability::Kvm`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GamepadReleaseDirective {
+    pub peer_fp: CertFingerprint,
+    pub controller_id: u8,
+    pub neutral_datagram: KvmDatagram,
+}
+
+#[derive(Debug, Clone)]
+struct TrackedController {
+    activity_at: Instant,
+    seq: u64,
+}
+
+/// Watchdog tracking active remote virtual controllers and enforcing the 30-second idle
+/// auto-release as well as immediate teardown on capability revocation or peer disconnect.
+#[derive(Debug)]
+pub struct GamepadIdleTracker {
+    timeout: Duration,
+    active: HashMap<(CertFingerprint, u8), TrackedController>,
+}
+
+impl Default for GamepadIdleTracker {
+    fn default() -> Self {
+        Self::new(GAMEPAD_IDLE_RELEASE_TIMEOUT)
+    }
+}
+
+impl GamepadIdleTracker {
+    #[must_use]
+    pub fn new(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            active: HashMap::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn active_count(&self) -> usize {
+        self.active.len()
+    }
+
+    #[must_use]
+    pub const fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    /// Record a peer `GamepadInput` datagram at `now`. Returns `false` if `dgram` is not a gamepad
+    /// input or has a stale sequence number.
+    pub fn record_input_at(
+        &mut self,
+        peer_fp: CertFingerprint,
+        dgram: &KvmDatagram,
+        now: Instant,
+    ) -> bool {
+        let KvmDatagram::GamepadInput {
+            controller_id, seq, ..
+        } = *dgram
+        else {
+            return false;
+        };
+        let Some(_state) = GamepadState::from_datagram(dgram) else {
+            return false;
+        };
+        if let Some(existing) = self.active.get_mut(&(peer_fp, controller_id)) {
+            if seq <= existing.seq {
+                return false;
+            }
+            existing.activity_at = now;
+            existing.seq = seq;
+            return true;
+        }
+        self.active.insert(
+            (peer_fp, controller_id),
+            TrackedController {
+                activity_at: now,
+                seq,
+            },
+        );
+        true
+    }
+
+    /// Convenience wrapper recording a datagram at `Instant::now()`.
+    pub fn record_input(&mut self, peer_fp: CertFingerprint, dgram: &KvmDatagram) -> bool {
+        self.record_input_at(peer_fp, dgram, Instant::now())
+    }
+
+    /// Release any virtual controller whose last input is at least `timeout` older than `now`.
+    pub fn poll_expired_at(&mut self, now: Instant) -> Vec<GamepadReleaseDirective> {
+        let mut expired_keys: Vec<(CertFingerprint, u8)> = self
+            .active
+            .iter()
+            .filter_map(|(&key, entry)| {
+                (now.saturating_duration_since(entry.activity_at) >= self.timeout).then_some(key)
+            })
+            .collect();
+        expired_keys.sort_by_key(|(fp, cid)| (fp.0, *cid));
+        self.drain_keys(&expired_keys)
+    }
+
+    /// Release any virtual controller idle at `Instant::now()`.
+    pub fn poll_expired(&mut self) -> Vec<GamepadReleaseDirective> {
+        self.poll_expired_at(Instant::now())
+    }
+
+    /// Immediately release all held inputs and tear down virtual devices owned by `peer_fp`
+    /// (called on `Capability::Kvm` revocation or disconnect).
+    pub fn revoke_or_disconnect_peer(
+        &mut self,
+        peer_fp: &CertFingerprint,
+    ) -> Vec<GamepadReleaseDirective> {
+        let mut keys: Vec<(CertFingerprint, u8)> = self
+            .active
+            .keys()
+            .filter(|(fp, _)| fp == peer_fp)
+            .copied()
+            .collect();
+        keys.sort_by_key(|(fp, cid)| (fp.0, *cid));
+        self.drain_keys(&keys)
+    }
+
+    fn drain_keys(&mut self, keys: &[(CertFingerprint, u8)]) -> Vec<GamepadReleaseDirective> {
+        let mut out = Vec::with_capacity(keys.len());
+        for key in keys {
+            if let Some(entry) = self.active.remove(key) {
+                let neutral_datagram =
+                    GamepadState::default().to_datagram(key.1, entry.seq.saturating_add(1));
+                out.push(GamepadReleaseDirective {
+                    peer_fp: key.0,
+                    controller_id: key.1,
+                    neutral_datagram,
+                });
+            }
+        }
+        out
+    }
+}
+
+/// Cross-platform virtual gamepad host combining native device injection (`uinput` / `ViGEmBus`)
+/// with [`GamepadIdleTracker`] auto-release and immediate revoke/disconnect teardown.
+pub struct VirtualGamepadSession {
+    tracker: GamepadIdleTracker,
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    devices: HashMap<(CertFingerprint, u8), UinputGamepad>,
+    #[cfg(target_os = "windows")]
+    vigem: Option<crate::win_mac_drivers::windows::VigEmClient>,
+    #[cfg(target_os = "windows")]
+    devices: HashMap<(CertFingerprint, u8), crate::win_mac_drivers::windows::VigEmTarget>,
+}
+
+impl Default for VirtualGamepadSession {
+    fn default() -> Self {
+        Self::new(GAMEPAD_IDLE_RELEASE_TIMEOUT)
+    }
+}
+
+impl VirtualGamepadSession {
+    #[must_use]
+    pub fn new(timeout: Duration) -> Self {
+        Self {
+            tracker: GamepadIdleTracker::new(timeout),
+            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+            devices: HashMap::new(),
+            #[cfg(target_os = "windows")]
+            vigem: None,
+            #[cfg(target_os = "windows")]
+            devices: HashMap::new(),
+        }
+    }
+
+    /// Inject `dgram` into the OS virtual controller for `(peer_fp, controller_id)`.
+    pub fn inject(
+        &mut self,
+        peer_fp: CertFingerprint,
+        dgram: &KvmDatagram,
+    ) -> Result<(), CameraError> {
+        let KvmDatagram::GamepadInput { controller_id, .. } = *dgram else {
+            return Err(CameraError::Invalid("not a GamepadInput datagram".into()));
+        };
+        if !self.tracker.record_input(peer_fp, dgram) {
+            return Ok(());
+        }
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                self.devices.entry((peer_fp, controller_id))
+            {
+                let pad = UinputGamepad::create(&format!("Konnext Gamepad {controller_id}"))?;
+                entry.insert(pad);
+            }
+            if let Some(pad) = self.devices.get_mut(&(peer_fp, controller_id)) {
+                pad.inject(dgram)?;
+            }
+            Ok(())
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let state = GamepadState::from_datagram(dgram)
+                .ok_or_else(|| CameraError::Invalid("not a GamepadInput datagram".into()))?;
+            if self.vigem.is_none() {
+                self.vigem = Some(crate::win_mac_drivers::windows::VigEmClient::connect()?);
+            }
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                self.devices.entry((peer_fp, controller_id))
+                && let Some(bus) = self.vigem.as_mut()
+            {
+                let target = bus.plugin(crate::win_mac_drivers::ViGEmTargetKind::Xbox360)?;
+                entry.insert(target);
+            }
+            if let Some(target) = self.devices.get_mut(&(peer_fp, controller_id)) {
+                target.submit(&state)?;
+            }
+            Ok(())
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = (peer_fp, controller_id);
+            Err(CameraError::Unsupported {
+                what: "macOS virtual gamepad hosting (send-only due to Apple HID entitlements)",
+            })
+        }
+        #[cfg(not(any(
+            all(target_os = "linux", target_pointer_width = "64"),
+            target_os = "windows",
+            target_os = "macos"
+        )))]
+        {
+            let _ = (peer_fp, controller_id);
+            Err(CameraError::Unsupported {
+                what: "gamepad injection",
+            })
+        }
+    }
+
+    /// Release and tear down any virtual controllers idle longer than `tracker.timeout()`.
+    pub fn sweep_idle(&mut self) -> Vec<GamepadReleaseDirective> {
+        let released = self.tracker.poll_expired();
+        self.teardown_directives(&released);
+        released
+    }
+
+    /// Immediately neutralize and unplug all virtual controllers for `peer_fp`.
+    pub fn revoke_or_disconnect_peer(
+        &mut self,
+        peer_fp: &CertFingerprint,
+    ) -> Vec<GamepadReleaseDirective> {
+        let released = self.tracker.revoke_or_disconnect_peer(peer_fp);
+        self.teardown_directives(&released);
+        released
+    }
+
+    fn teardown_directives(&mut self, directives: &[GamepadReleaseDirective]) {
+        for dir in directives {
+            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+            if let Some(mut pad) = self.devices.remove(&(dir.peer_fp, dir.controller_id)) {
+                let _ = pad.inject(&dir.neutral_datagram);
+            }
+            #[cfg(target_os = "windows")]
+            if let Some(target) = self.devices.remove(&(dir.peer_fp, dir.controller_id)) {
+                let _ = target.unplug();
+            }
+            #[cfg(not(any(
+                all(target_os = "linux", target_pointer_width = "64"),
+                target_os = "windows"
+            )))]
+            let _ = dir;
+        }
     }
 }
 

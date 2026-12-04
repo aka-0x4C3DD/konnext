@@ -800,7 +800,7 @@ fn ticks_100ns_to_ms(ticks: i64) -> u64 {
 fn read_smtc_session(
     session: &GlobalSystemMediaTransportControlsSession,
 ) -> Option<MprisNowPlaying> {
-    let app_id = session.SourceAppUserModelId().ok()?.to_string();
+    let app_id = session.SourceAppUserModelId().ok()?.to_string_lossy();
     let player_id = truncate_utf8(
         if app_id.trim().is_empty() {
             "windows.smtc"
@@ -811,21 +811,24 @@ fn read_smtc_session(
     );
     let props = session.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
     let title = truncate_utf8(
-        &props.Title().unwrap_or_else(|_| HSTRING::new()).to_string(),
+        &props
+            .Title()
+            .unwrap_or_else(|_| HSTRING::new())
+            .to_string_lossy(),
         MAX_TITLE_BYTES,
     );
     let artist = truncate_utf8(
         &props
             .Artist()
             .unwrap_or_else(|_| HSTRING::new())
-            .to_string(),
+            .to_string_lossy(),
         MAX_TITLE_BYTES,
     );
     let album = truncate_utf8(
         &props
             .AlbumTitle()
             .unwrap_or_else(|_| HSTRING::new())
-            .to_string(),
+            .to_string_lossy(),
         MAX_TITLE_BYTES,
     );
     let playing = session
@@ -874,9 +877,9 @@ pub fn control_smtc_now_playing(cmd: &MprisControlCommand) -> Result<(), AudioEr
     let target = sessions
         .into_iter()
         .find(|s| {
-            s.SourceAppUserModelId()
-                .ok()
-                .is_some_and(|id| truncate_utf8(&id.to_string(), MAX_NAME_BYTES) == cmd.player_id)
+            s.SourceAppUserModelId().ok().is_some_and(|id| {
+                truncate_utf8(&id.to_string_lossy(), MAX_NAME_BYTES) == cmd.player_id
+            })
         })
         .ok_or(AudioError::InvalidPlayerId)?;
 

@@ -4,6 +4,7 @@
 use std::fs;
 use std::io;
 use std::path::Path;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::process::{Command, Stdio};
 
 use konnext_proto::CapabilitySet;

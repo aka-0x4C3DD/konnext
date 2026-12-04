@@ -7,9 +7,7 @@ use std::path::PathBuf;
 use std::ptr::NonNull;
 
 use konnext_proto::media::{CameraDeviceInfo, MprisAction, MprisControlCommand, MprisNowPlaying};
-use konnext_proto::screen::{
-    MAX_NAME_BYTES, MAX_TITLE_BYTES, MAX_VIRTUAL_DISPLAYS, VirtualDisplayConfig,
-};
+use konnext_proto::screen::{MAX_NAME_BYTES, MAX_VIRTUAL_DISPLAYS, VirtualDisplayConfig};
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2::{msg_send, sel};

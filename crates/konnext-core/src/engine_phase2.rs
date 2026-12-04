@@ -79,6 +79,7 @@ type VideoHostEntry = (
 pub(crate) struct EnginePhase2 {
     pub(crate) drive: SharedDrive,
     drive_sync_inboxes: HashMap<CertFingerprint, mpsc::Sender<Envelope>>,
+    pending_drive_resync: HashSet<CertFingerprint>,
     peer_granted_to_us: HashMap<CertFingerprint, CapabilitySet>,
     pub(crate) mount_registry: MountRegistry,
     hosted_mount: Option<HostedMount>,
@@ -108,6 +109,7 @@ impl EnginePhase2 {
         Self {
             drive: Arc::new(Mutex::new(drive)),
             drive_sync_inboxes: HashMap::new(),
+            pending_drive_resync: HashSet::new(),
             peer_granted_to_us: HashMap::new(),
             mount_registry: MountRegistry::default(),
             hosted_mount: None,
@@ -195,6 +197,7 @@ impl EnginePhase2 {
 
     pub(crate) async fn on_peer_disconnected(&mut self, peer_fp: CertFingerprint) {
         self.drive_sync_inboxes.remove(&peer_fp);
+        self.pending_drive_resync.remove(&peer_fp);
         self.peer_granted_to_us.remove(&peer_fp);
         self.share_stop_monitor(peer_fp);
         self.stop_video_hosts_for_peer(&peer_fp);
@@ -401,8 +404,12 @@ impl EnginePhase2 {
             ));
             return;
         }
-        if self.drive_sync_inboxes.contains_key(&peer_fp) {
-            return;
+        if let Some(tx) = self.drive_sync_inboxes.get(&peer_fp) {
+            if !tx.is_closed() {
+                self.pending_drive_resync.insert(peer_fp);
+                return;
+            }
+            self.drive_sync_inboxes.remove(&peer_fp);
         }
         self.spawn_drive_sync_task(peer_fp, paired_peers.clone(), granted, sess, None, int_tx);
     }
@@ -440,12 +447,15 @@ impl EnginePhase2 {
         peer_fp: CertFingerprint,
         result: Result<(), String>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
-    ) {
+    ) -> bool {
         self.drive_sync_inboxes.remove(&peer_fp);
         self.emit_drive_state(ev_tx);
+        let resync = self.pending_drive_resync.remove(&peer_fp);
+        let ok = result.is_ok();
         if let Err(err) = result {
             let _ = ev_tx.send(EngineEvent::Error(err));
         }
+        resync && ok
     }
 
     pub(crate) fn forward_drive_refusal(&mut self, peer_fp: CertFingerprint, transfer_id: Uuid) {

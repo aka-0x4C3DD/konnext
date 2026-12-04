@@ -44,7 +44,7 @@ use crate::views::apps::{AppsMsg, AppsState};
 use crate::views::audio::{AudioDeviceChoice, AudioViewMsg, AudioViewState};
 use crate::views::camera_controller::{
     CameraCardItem, CameraControllerViewState, CameraViewMsg, GamepadCardItem, PageLoadState,
-    V4L2LOOPBACK_INSTALL_HINT, VirtualCameraState,
+    VirtualCameraState,
 };
 use crate::views::debug::{DebugMsg, DebugViewState};
 use crate::views::drive_panel::{ConflictRow, DriveMsg, DriveViewModel, FolderRow, FolderStatus};
@@ -690,13 +690,34 @@ pub(crate) fn probe_initial_camera_state() -> (CameraControllerViewState, Option
     (state, reader)
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn virtual_cam_state_from_driver(
+    status: konnext_platform::win_mac_drivers::DriverProbeStatus,
+    format_label: &str,
+) -> VirtualCameraState {
+    if status.installed {
+        VirtualCameraState::Ready {
+            device_path: status.driver_name.to_owned(),
+            card_name: status.detail,
+            format_label: format_label.to_owned(),
+        }
+    } else {
+        let install_hint = match status.setup_hint {
+            Some(hint) => format!("{} {hint}", status.detail),
+            None => status.detail,
+        };
+        VirtualCameraState::DriverMissing { install_hint }
+    }
+}
+
 fn probe_initial_virtual_camera() -> VirtualCameraState {
     #[cfg(target_os = "linux")]
     {
         match konnext_platform::camera_gamepad::find_virtual_cameras() {
             Ok(list) => list.into_iter().next().map_or_else(
                 || VirtualCameraState::DriverMissing {
-                    install_hint: V4L2LOOPBACK_INSTALL_HINT.to_owned(),
+                    install_hint: crate::views::camera_controller::V4L2LOOPBACK_INSTALL_HINT
+                        .to_owned(),
                 },
                 |dev| VirtualCameraState::Ready {
                     device_path: dev.path.display().to_string(),
@@ -716,37 +737,17 @@ fn probe_initial_virtual_camera() -> VirtualCameraState {
     }
     #[cfg(target_os = "windows")]
     {
-        let status = konnext_platform::win_mac_drivers::probe_windows_virtual_camera();
-        if status.installed {
-            VirtualCameraState::Ready {
-                device_path: status.driver_name.to_owned(),
-                card_name: status.detail,
-                format_label: "MediaFoundation".to_owned(),
-            }
-        } else {
-            VirtualCameraState::DriverMissing {
-                install_hint: status
-                    .setup_hint
-                    .map_or(status.detail, |hint| format!("{} {hint}", status.detail)),
-            }
-        }
+        virtual_cam_state_from_driver(
+            konnext_platform::win_mac_drivers::probe_windows_virtual_camera(),
+            "MediaFoundation",
+        )
     }
     #[cfg(target_os = "macos")]
     {
-        let status = konnext_platform::win_mac_drivers::probe_macos_cmio_camera();
-        if status.installed {
-            VirtualCameraState::Ready {
-                device_path: status.driver_name.to_owned(),
-                card_name: status.detail,
-                format_label: "CMIOExtension".to_owned(),
-            }
-        } else {
-            VirtualCameraState::DriverMissing {
-                install_hint: status
-                    .setup_hint
-                    .map_or(status.detail, |hint| format!("{} {hint}", status.detail)),
-            }
-        }
+        virtual_cam_state_from_driver(
+            konnext_platform::win_mac_drivers::probe_macos_cmio_camera(),
+            "CMIOExtension",
+        )
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {

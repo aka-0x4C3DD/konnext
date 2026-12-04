@@ -226,12 +226,14 @@ async fn probe_ble_availability() -> EngineAvailability {
         Ok(adapters) if adapters.iter().any(|a| a.powered) => EngineAvailability::Active,
         Ok(adapters) if !adapters.is_empty() => EngineAvailability::Standby,
         Ok(_) => {
+            #[cfg(target_os = "linux")]
             if let Some(st) = probe_ble_bluez_fallback().await {
                 return st;
             }
             EngineAvailability::Unavailable("no BLE adapter".to_string())
         }
         Err(err) => {
+            #[cfg(target_os = "linux")]
             if let Some(st) = probe_ble_bluez_fallback().await {
                 return st;
             }
@@ -240,8 +242,8 @@ async fn probe_ble_availability() -> EngineAvailability {
     }
 }
 
+#[cfg(target_os = "linux")]
 async fn probe_ble_bluez_fallback() -> Option<EngineAvailability> {
-    #[cfg(target_os = "linux")]
     if let Ok(bz) = konnext_net::ble_transport::probe_bluez_dbus_adapters().await {
         if bz.iter().any(|a| a.powered) {
             return Some(EngineAvailability::Active);

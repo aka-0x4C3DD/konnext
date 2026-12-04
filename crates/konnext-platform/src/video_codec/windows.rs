@@ -665,7 +665,7 @@ impl MediaFoundationEncoder {
                 let name = state.backend_name.clone();
                 Ok((state, name))
             },
-            |state, cmd| match cmd {
+            |state: &mut MfEncoderState, cmd: EncodeCmd| match cmd {
                 EncodeCmd::SetMode(next) => {
                     state.mode = next;
                     EncodeReply::Ack
@@ -853,7 +853,9 @@ impl MediaFoundationDecoder {
                 let name = state.backend_name.clone();
                 Ok((state, name))
             },
-            |state, cmd| state.decode(&cmd.payload, cmd.width, cmd.height),
+            |state: &mut MfDecoderState, cmd: DecodeCmd| {
+                state.decode(&cmd.payload, cmd.width, cmd.height)
+            },
         )?;
         Ok(Self { actor })
     }

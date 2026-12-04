@@ -1130,23 +1130,21 @@ impl EngineRuntime {
                 self.phase2.drive_mutate(DriveOp::Rescan, &self.ev_tx).await;
             }
             EngineCommand::DriveSyncPeer { peer_fp } => {
-                let sess = self.sessions.get(&peer_fp).cloned();
-                let paired = self.store.pinned_fingerprint_set();
-                let granted = self
-                    .store
-                    .peer(&peer_fp)
-                    .map_or_else(CapabilitySet::empty, |p| p.granted_caps);
-                self.phase2.drive_sync_peer(
-                    peer_fp,
-                    &paired,
-                    granted,
-                    sess,
-                    &self.int_tx,
-                    &self.ev_tx,
-                );
+                self.trigger_drive_sync_peer(peer_fp);
             }
             other => self.handle_phase2_mount(other).await,
         }
+    }
+
+    fn trigger_drive_sync_peer(&mut self, peer_fp: CertFingerprint) {
+        let sess = self.sessions.get(&peer_fp).cloned();
+        let paired = self.store.pinned_fingerprint_set();
+        let granted = self
+            .store
+            .peer(&peer_fp)
+            .map_or_else(CapabilitySet::empty, |p| p.granted_caps);
+        self.phase2
+            .drive_sync_peer(peer_fp, &paired, granted, sess, &self.int_tx, &self.ev_tx);
     }
 
     async fn handle_phase2_mount(&mut self, cmd: EngineCommand) {
@@ -1844,8 +1842,12 @@ impl EngineRuntime {
                 let _ = self.ev_tx.send(EngineEvent::Error(err));
             }
             InternalEvent::DriveSyncFinished { peer_fp, result } => {
-                self.phase2
-                    .on_drive_sync_finished(peer_fp, result, &self.ev_tx);
+                if self
+                    .phase2
+                    .on_drive_sync_finished(peer_fp, result, &self.ev_tx)
+                {
+                    self.trigger_drive_sync_peer(peer_fp);
+                }
             }
         }
     }

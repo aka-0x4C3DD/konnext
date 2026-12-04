@@ -11,14 +11,47 @@ const BUNDLE_SPLIT: &str = "\n---KONNEXT-KEY-SPLIT---\n";
 
 pub struct IdentityKeystore;
 
+#[cfg(target_os = "linux")]
+pub(crate) fn is_os_keyring_available() -> bool {
+    std::thread::spawn(|| {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return false;
+        };
+        rt.block_on(async {
+            let Ok(conn) = zbus::Connection::session().await else {
+                return false;
+            };
+            let Ok(proxy) = zbus::fdo::DBusProxy::new(&conn).await else {
+                return false;
+            };
+            let Ok(name) = zbus::names::BusName::try_from("org.freedesktop.secrets") else {
+                return false;
+            };
+            proxy.name_has_owner(name).await.unwrap_or(false)
+        })
+    })
+    .join()
+    .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) const fn is_os_keyring_available() -> bool {
+    true
+}
+
 impl IdentityKeystore {
     pub fn load_or_create(
         profile: &str,
         common_name: &str,
         fallback_dir: &Path,
     ) -> Result<DeviceIdentity, PlatformError> {
-        match keyring::Entry::new(APP_ID, profile) {
-            Ok(entry) => match entry.get_password() {
+        if is_os_keyring_available()
+            && let Ok(entry) = keyring::Entry::new(APP_ID, profile)
+        {
+            match entry.get_password() {
                 Ok(raw) => match decode_bundle(&raw) {
                     Ok(id) => return Ok(id),
                     Err(err) => {
@@ -36,9 +69,6 @@ impl IdentityKeystore {
                 Err(err) => {
                     tracing::debug!("keyring unavailable ({err}), falling back to 0600 file");
                 }
-            },
-            Err(err) => {
-                tracing::debug!("keyring entry init failed ({err}), falling back to 0600 file");
             }
         }
 

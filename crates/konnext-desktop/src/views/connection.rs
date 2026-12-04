@@ -279,6 +279,9 @@ fn view_paired_peers(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Messa
                             .on_toggle(move |v| {
                                 Message::TogglePeerCap(fp, Capability::Terminal, v)
                             }),
+                        checkbox(peer.granted_caps.contains(Capability::Power))
+                            .label("Power")
+                            .on_toggle(move |v| Message::TogglePeerCap(fp, Capability::Power, v)),
                         checkbox(peer.auto_accept_files)
                             .label("Auto-accept files (<= 2 GiB)")
                             .on_toggle(move |v| Message::TogglePeerAutoAccept(fp, v)),

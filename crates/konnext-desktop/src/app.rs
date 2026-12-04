@@ -5,16 +5,15 @@ use std::time::Duration;
 use iced::widget::{column, container, qr_code, row, text};
 use iced::{Alignment, Element, Fill, Size, Subscription, Task, Theme, keyboard, time, window};
 use konnext_core::activity::{ActivityCategory, ActivityItem};
-use konnext_core::clipboard::encode_rgba_to_png;
+use konnext_core::clipboard::{decode_and_verify_png, encode_rgba_to_png};
 use konnext_core::engine::{EngineCommand, EngineEvent, KonnextEngine, now_millis};
 use konnext_core::i18n::{TextKey, t};
 use konnext_core::kvm::PeerDockPlacement;
-use konnext_core::kvm_deep::{
-    EmergencyReturnShortcut, ShellHookDriver as _, UserSpaceShellHookDriver,
-};
+use konnext_core::kvm_deep::EmergencyReturnShortcut;
 use konnext_core::modmap::LogicalMod;
 use konnext_core::notifications::{MirroredNotification, normalize_app_key};
 use konnext_core::otp::extract_otp;
+use konnext_platform::battery_power::probe_battery_status;
 use konnext_platform::clipboard::PlatformClipboard;
 use konnext_platform::display_kvm::connect_default_injector;
 use konnext_platform::os_open::{open_dir_in_os, open_konnext_github_url};
@@ -40,47 +39,81 @@ pub struct LaunchOptions {
     pub port_override: Option<u16>,
 }
 
+type GuiBootstrapPayload = (
+    konnext_core::engine::EngineHandle,
+    tokio::sync::mpsc::UnboundedReceiver<EngineEvent>,
+    Option<tokio::sync::mpsc::UnboundedReceiver<TrayCommand>>,
+    Option<SingleInstanceGuard>,
+    Option<SendIpcServer>,
+    bool,
+    konnext_platform::theme::DetectedTheme,
+    konnext_core::engine::EngineSnapshot,
+    bool,
+);
+
+async fn bootstrap_gui_async(
+    opts: LaunchOptions,
+) -> Result<Option<GuiBootstrapPayload>, iced::Error> {
+    let sock_path = opts.config_dir.join("konnext.sock");
+    let guard = match SingleInstanceGuard::acquire(&sock_path).await {
+        Ok(AcquireOutcome::SecondaryNotifiedPrimary) => return Ok(None),
+        Ok(AcquireOutcome::Primary(g)) => Some(g),
+        Err(err) => {
+            tracing::warn!("single-instance guard disabled: {err}");
+            None
+        }
+    };
+
+    let tray_ok = is_tray_available().await;
+    let detected = detect_desktop_theme().await;
+    let send_ipc = SendIpcServer::bind(&opts.config_dir).ok();
+    let port_override = opts.port_override;
+    let (engine, ev_rx, snap) = KonnextEngine::spawn(opts.config_dir, port_override)
+        .await
+        .expect("spawn KonnextEngine");
+
+    #[cfg(target_os = "linux")]
+    let tray_rx = if tray_ok {
+        konnext_platform::tray_notify::spawn_tray()
+            .await
+            .ok()
+            .map(|(handle, rx)| {
+                std::mem::forget(handle);
+                rx
+            })
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
+    let tray_rx = None;
+
+    Ok(Some((
+        engine,
+        ev_rx,
+        tray_rx,
+        guard,
+        send_ipc,
+        tray_ok,
+        detected,
+        snap,
+        port_override.is_none(),
+    )))
+}
+
 pub fn run_gui(opts: LaunchOptions) -> iced::Result {
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-    let bootstrap = rt.block_on(async move {
-        let sock_path = opts.config_dir.join("konnext.sock");
-        let guard = match SingleInstanceGuard::acquire(&sock_path).await {
-            Ok(AcquireOutcome::SecondaryNotifiedPrimary) => return Ok(None),
-            Ok(AcquireOutcome::Primary(g)) => Some(g),
-            Err(err) => {
-                tracing::warn!("single-instance guard disabled: {err}");
-                None
-            }
-        };
-
-        let tray_ok = is_tray_available().await;
-        let detected = detect_desktop_theme().await;
-        let send_ipc = SendIpcServer::bind(&opts.config_dir).ok();
-        let (engine, ev_rx, snap) = KonnextEngine::spawn(opts.config_dir, opts.port_override)
-            .await
-            .expect("spawn KonnextEngine");
-
-        #[cfg(target_os = "linux")]
-        let tray_rx = if tray_ok {
-            konnext_platform::tray_notify::spawn_tray()
-                .await
-                .ok()
-                .map(|(handle, rx)| {
-                    std::mem::forget(handle);
-                    rx
-                })
-        } else {
-            None
-        };
-        #[cfg(not(target_os = "linux"))]
-        let tray_rx = None;
-
-        Ok::<_, iced::Error>(Some((
-            engine, ev_rx, tray_rx, guard, send_ipc, tray_ok, detected, snap,
-        )))
-    })?;
-
-    let Some((engine, ev_rx, tray_rx, guard, send_ipc, tray_ok, detected, snap)) = bootstrap else {
+    let Some((
+        engine,
+        ev_rx,
+        tray_rx,
+        guard,
+        send_ipc,
+        tray_ok,
+        detected,
+        snap,
+        use_real_user_drivers,
+    )) = rt.block_on(bootstrap_gui_async(opts))?
+    else {
         return Ok(());
     };
 
@@ -114,6 +147,9 @@ pub fn run_gui(opts: LaunchOptions) -> iced::Result {
                 detected,
                 snap.clone(),
             );
+            if use_real_user_drivers {
+                app.use_platform_user_drivers();
+            }
             app.send_ipc = send_ipc;
             app.windows.clear();
             let (id, open_task) = window::open(window::Settings {
@@ -230,6 +266,12 @@ fn update(app: &mut KonnextApp, message: Message) -> Task<Message> {
         Message::EngineTick => drain_background(app),
         Message::ClipboardPollTick => {
             poll_local_clipboard(app);
+            app.battery_poll_ticks = app.battery_poll_ticks.wrapping_add(1);
+            if app.battery_poll_ticks.is_multiple_of(34) && !app.connected.is_empty() {
+                let bat = probe_battery_status();
+                app.local_battery = Some(bat);
+                let _ = app.engine.send(EngineCommand::BroadcastBattery(bat));
+            }
             Task::none()
         }
         Message::AutoUpdateTick => trigger_update_check(app),
@@ -1194,17 +1236,14 @@ fn handle_settings_action(app: &mut KonnextApp, msg: Message) -> Task<Message> {
             app.phase2.terminal.locale = resolved;
             save_config(app);
         }
-        Message::ToggleSendContextHook(on) => {
-            let driver = UserSpaceShellHookDriver::new(app.config_dir.join("shell-hooks"));
-            match driver.set_enabled(on) {
-                Ok(status) => {
-                    app.shell_hook_status = status;
-                    app.config.send_context_hook_enabled = on;
-                    save_config(app);
-                }
-                Err(err) => app.banner = Some((true, err.to_string())),
+        Message::ToggleSendContextHook(on) => match app.shell_hook_driver.set_enabled(on) {
+            Ok(status) => {
+                app.shell_hook_status = status;
+                app.config.send_context_hook_enabled = on;
+                save_config(app);
             }
-        }
+            Err(err) => app.banner = Some((true, err.to_string())),
+        },
         other => return handle_about_search_action(app, other),
     }
     Task::none()
@@ -1400,14 +1439,31 @@ fn poll_local_clipboard(app: &mut KonnextApp) {
     if !app.clip_sync.send || app.connected.is_empty() {
         return;
     }
-    if let Ok(mut cb) = PlatformClipboard::new()
-        && let Ok(text) = cb.get_text_guarded()
+    let Ok(mut cb) = PlatformClipboard::new() else {
+        return;
+    };
+    if let Ok(text) = cb.get_text_guarded()
         && !text.is_empty()
     {
         let hash = *blake3::hash(text.as_bytes()).as_bytes();
         if app.last_local_clip_hash != Some(hash) {
             app.last_local_clip_hash = Some(hash);
             let _ = app.engine.send(EngineCommand::SendClipboardText { text });
+        }
+        return;
+    }
+    if let Ok((w, h, rgba)) = cb.get_image_rgba()
+        && let (Ok(w_u32), Ok(h_u32)) = (u32::try_from(w), u32::try_from(h))
+        && w_u32 > 0
+        && h_u32 > 0
+        && let Ok(png_bytes) = encode_rgba_to_png(w_u32, h_u32, &rgba)
+    {
+        let hash = *blake3::hash(&png_bytes).as_bytes();
+        if app.last_local_clip_hash != Some(hash) {
+            app.last_local_clip_hash = Some(hash);
+            let _ = app
+                .engine
+                .send(EngineCommand::SendClipboardPng { png_bytes });
         }
     }
 }
@@ -1474,13 +1530,36 @@ fn drain_background(app: &mut KonnextApp) -> Task<Message> {
         if let Some(fp) = req.fingerprint() {
             app.selected_peer = Some(fp);
         }
+        let target_fp = req
+            .fingerprint()
+            .or(app.selected_peer)
+            .filter(|fp| app.connected.contains(fp))
+            .or_else(|| {
+                (app.connected.len() == 1)
+                    .then(|| app.connected.iter().next().copied())
+                    .flatten()
+            });
         let count = req.paths.len();
-        app.shelf.stage_paths(&req.paths);
         app.page = Page::Files;
-        app.banner = Some((
-            false,
-            format!("Staged {count} file(s) from CLI --send onto File Shelf."),
-        ));
+        if let Some(peer_fp) = target_fp
+            && !req.paths.is_empty()
+        {
+            let _ = app.engine.send(EngineCommand::SendFiles {
+                peer_fp,
+                paths: req.paths,
+                shelf_only: false,
+            });
+            app.banner = Some((
+                false,
+                format!("Sending {count} file(s) from CLI --send to connected peer."),
+            ));
+        } else {
+            app.shelf.stage_paths(&req.paths);
+            app.banner = Some((
+                false,
+                format!("Staged {count} file(s) from CLI --send onto File Shelf."),
+            ));
+        }
         return raise_main_window(app);
     }
 
@@ -1513,6 +1592,9 @@ fn apply_engine_event(app: &mut KonnextApp, ev: EngineEvent) {
                 let _ = app
                     .engine
                     .send(EngineCommand::MountExpectOffer { peer_fp: fp });
+                let bat = probe_battery_status();
+                app.local_battery = Some(bat);
+                let _ = app.engine.send(EngineCommand::BroadcastBattery(bat));
             }
             sync_phase2_peer_context(app);
         }
@@ -1637,7 +1719,13 @@ fn apply_remote_clipboard(app: &mut KonnextApp, entry: konnext_core::clipboard::
     }
     app.last_local_clip_hash = Some(entry.blake3_hash);
     if let Ok(mut cb) = PlatformClipboard::new() {
-        let _ = cb.set_text(&entry.text);
+        if let Some(img) = &entry.image_png {
+            if let Ok((w, h, rgba)) = decode_and_verify_png(&img.png_bytes) {
+                let _ = cb.set_image_rgba(w as usize, h as usize, rgba);
+            }
+        } else {
+            let _ = cb.set_text(&entry.text);
+        }
     }
     app.activity.push(ActivityItem {
         id: Uuid::new_v4(),

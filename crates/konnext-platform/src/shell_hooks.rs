@@ -387,6 +387,48 @@ pub fn install_current_os_hook(exe: &Path) -> Result<(), PlatformError> {
     }
 }
 
+/// Returns `true` when user-space file hooks are installed at `paths`.
+#[must_use]
+pub fn are_user_hooks_installed_at(paths: &ShellHookPaths) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        paths
+            .macos_workflow_dir
+            .join("Contents/document.wflow")
+            .is_file()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        paths.kde_service_menu_file.is_file() || paths.nautilus_script_file.is_file()
+    }
+}
+
+/// Returns `true` when the `"Send with Konnext"` context-menu hook is registered for this user.
+#[must_use]
+pub fn is_current_os_hook_installed() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        ShellHookPaths::for_current_user()
+            .is_ok_and(|p| p.kde_service_menu_file.is_file() && p.nautilus_script_file.is_file())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        ShellHookPaths::for_current_user().is_ok_and(|p| {
+            p.macos_workflow_dir
+                .join("Contents/document.wflow")
+                .is_file()
+        })
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_reg::is_installed()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        false
+    }
+}
+
 /// Removes the `"Send with Konnext"` context-menu hook for the current host OS.
 pub fn remove_current_os_hook() -> Result<(), PlatformError> {
     #[cfg(target_os = "linux")]
@@ -421,8 +463,8 @@ mod windows_reg {
 
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
     use windows::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
-        RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW,
+        HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+        RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegSetValueExW,
     };
     use windows::core::{HSTRING, PCWSTR};
 
@@ -503,5 +545,19 @@ mod windows_reg {
             }
         }
         Ok(())
+    }
+
+    pub fn is_installed() -> bool {
+        let subkey_w = HSTRING::from(FILE_CMD_KEY);
+        let mut hkey = HKEY::default();
+        // SAFETY: Valid root `HKEY_CURRENT_USER`, NUL-terminated subkey string, and out handle.
+        let status =
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &subkey_w, None, KEY_READ, &raw mut hkey) };
+        if status == ERROR_SUCCESS {
+            let _guard = RegKeyGuard(hkey);
+            true
+        } else {
+            false
+        }
     }
 }

@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
@@ -13,15 +14,20 @@ use konnext_platform::audio_media::{
     default_input_stream_config, list_mixer_apps,
 };
 use konnext_platform::camera_gamepad::{
-    CameraCapture, CaptureRequest, PixelFormat, UinputGamepad, enumerate_cameras,
+    CameraCapture, CaptureRequest, GAMEPAD_IDLE_RELEASE_TIMEOUT, PixelFormat,
+    VirtualGamepadSession, enumerate_cameras,
 };
 use konnext_platform::shared_root::SharedRoot;
+use konnext_platform::video_codec::{VideoDecoder, negotiate_stream_codec};
 use konnext_platform::virtual_display::VirtualDisplayManager;
 use konnext_proto::drive::{
     DriveConflictNotice, DriveFolderMeta, MountEndpointInfo, MountOffer, MountProtocol,
 };
 use konnext_proto::identity::CertFingerprint;
-use konnext_proto::media::{AudioStreamConfig, CameraFrameMeta, CameraStreamControl};
+use konnext_proto::media::{
+    AudioStreamConfig, CameraFrameMeta, CameraStreamControl, StreamPlaybackMode, VideoCodec,
+    VideoKeyframeRequest, VideoStreamConfig,
+};
 use konnext_proto::message::{Envelope, KvmDatagram};
 use konnext_proto::screen::{
     AnnotationAction, FrameFormat, LaserAnnotationEvent, MoveWindowCommand, ScreenSource,
@@ -40,10 +46,10 @@ use crate::drive::{DriveFolderSummary, DriveManager};
 use crate::drive_sync::{
     MountRegistry, SharedDrive, authorize as authorize_drive, serve_single_request, sync_with_peer,
 };
-use crate::engine::{EngineEvent, InternalEvent, now_millis};
+use crate::engine::{EngineEvent, InternalEvent, PeerSession, now_millis};
 use crate::screen_apps::{
     CaptureBackend, HostOutcome, ScreenHost, ViewerSessions, read_frame_payload,
-    read_stream_header, run_capture_stream,
+    read_stream_header, read_video_frame_payload, run_capture_stream, run_video_capture_stream,
 };
 
 enum HostedMount {
@@ -62,6 +68,14 @@ enum HostedMount {
     },
 }
 
+type VideoHostEntry = (
+    CertFingerprint,
+    VideoCodec,
+    watch::Sender<bool>,
+    watch::Sender<StreamPlaybackMode>,
+    mpsc::UnboundedSender<VideoKeyframeRequest>,
+);
+
 pub(crate) struct EnginePhase2 {
     pub(crate) drive: SharedDrive,
     drive_sync_inboxes: HashMap<CertFingerprint, mpsc::Sender<Envelope>>,
@@ -72,6 +86,7 @@ pub(crate) struct EnginePhase2 {
     pub(crate) terminal_client: TerminalClient,
     screen_hosts: HashMap<CertFingerprint, ScreenHost>,
     stream_stops: HashMap<Uuid, watch::Sender<bool>>,
+    video_hosts: HashMap<Uuid, VideoHostEntry>,
     shared_monitor_stops: HashMap<CertFingerprint, (Uuid, watch::Sender<bool>)>,
     viewer_sessions: HashMap<CertFingerprint, Arc<Mutex<ViewerSessions>>>,
     viewer_readers: HashMap<Uuid, watch::Sender<bool>>,
@@ -83,7 +98,7 @@ pub(crate) struct EnginePhase2 {
     camera_stops: HashMap<(CertFingerprint, Uuid), watch::Sender<bool>>,
     camera_inbound: Arc<Mutex<CameraInbound>>,
     gamepad_host: GamepadHost,
-    uinput_pad: Option<UinputGamepad>,
+    gamepad_session: VirtualGamepadSession,
 }
 
 impl EnginePhase2 {
@@ -100,6 +115,7 @@ impl EnginePhase2 {
             terminal_client: TerminalClient::new(),
             screen_hosts: HashMap::new(),
             stream_stops: HashMap::new(),
+            video_hosts: HashMap::new(),
             shared_monitor_stops: HashMap::new(),
             viewer_sessions: HashMap::new(),
             viewer_readers: HashMap::new(),
@@ -111,7 +127,7 @@ impl EnginePhase2 {
             camera_stops: HashMap::new(),
             camera_inbound: Arc::new(Mutex::new(CameraInbound::new())),
             gamepad_host: GamepadHost::new(),
-            uinput_pad: None,
+            gamepad_session: VirtualGamepadSession::new(GAMEPAD_IDLE_RELEASE_TIMEOUT),
         }
     }
 
@@ -145,6 +161,7 @@ impl EnginePhase2 {
         }
         if !caps.contains(Capability::Screen) {
             self.share_stop_monitor(peer_fp);
+            self.stop_video_hosts_for_peer(&peer_fp);
             if let Some(mut sh) = self.screen_hosts.remove(&peer_fp) {
                 for id in sh.revoke_or_disconnect().await {
                     if let Some(tx) = self.stream_stops.remove(&id) {
@@ -169,9 +186,7 @@ impl EnginePhase2 {
         }
         if !caps.contains(Capability::Kvm) {
             self.gamepad_host.close_peer(&peer_fp);
-            if self.gamepad_host.is_empty() {
-                self.uinput_pad = None;
-            }
+            self.gamepad_session.revoke_or_disconnect_peer(&peer_fp);
         }
         if !caps.contains(Capability::Files) {
             self.drive_sync_inboxes.remove(&peer_fp);
@@ -182,6 +197,7 @@ impl EnginePhase2 {
         self.drive_sync_inboxes.remove(&peer_fp);
         self.peer_granted_to_us.remove(&peer_fp);
         self.share_stop_monitor(peer_fp);
+        self.stop_video_hosts_for_peer(&peer_fp);
         self.viewer_sessions.remove(&peer_fp);
         self.terminal_host.close_peer(&peer_fp);
         self.audio_inbound.close_peer(&peer_fp);
@@ -199,9 +215,7 @@ impl EnginePhase2 {
             .unwrap_or_else(PoisonError::into_inner)
             .close_peer(&peer_fp);
         self.gamepad_host.close_peer(&peer_fp);
-        if self.gamepad_host.is_empty() {
-            self.uinput_pad = None;
-        }
+        self.gamepad_session.revoke_or_disconnect_peer(&peer_fp);
         if let Some(mut sh) = self.screen_hosts.remove(&peer_fp) {
             for id in sh.revoke_or_disconnect().await {
                 if let Some(tx) = self.stream_stops.remove(&id) {
@@ -211,6 +225,20 @@ impl EnginePhase2 {
         }
     }
 
+    fn stop_video_hosts_for_peer(&mut self, peer_fp: &CertFingerprint) {
+        self.video_hosts.retain(|_, (owner, _, stop_tx, _, _)| {
+            let keep = owner != peer_fp;
+            if !keep {
+                let _ = stop_tx.send(true);
+            }
+            keep
+        });
+    }
+
+    pub(crate) fn sweep_idle_gamepads(&mut self) -> usize {
+        self.gamepad_session.sweep_idle().len()
+    }
+
     pub(crate) fn handle_gamepad_datagram(
         &mut self,
         peer_fp: CertFingerprint,
@@ -218,12 +246,7 @@ impl EnginePhase2 {
         dgram: &KvmDatagram,
     ) {
         if let Ok(Some(valid)) = self.gamepad_host.accept(peer_fp, granted, dgram) {
-            if self.uinput_pad.is_none() {
-                self.uinput_pad = UinputGamepad::create("Konnext Virtual Pad").ok();
-            }
-            if let Some(pad) = &mut self.uinput_pad {
-                let _ = pad.inject(&valid);
-            }
+            let _ = self.gamepad_session.inject(peer_fp, &valid);
         }
     }
 
@@ -232,7 +255,7 @@ impl EnginePhase2 {
         peer_fp: CertFingerprint,
         cols: u16,
         rows: u16,
-        sess: Option<&Arc<QuicPeerSession>>,
+        sess: Option<&PeerSession>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
         let Some(sess) = sess else {
@@ -252,7 +275,7 @@ impl EnginePhase2 {
         &self,
         session_id: Uuid,
         bytes: &[u8],
-        sessions: &HashMap<CertFingerprint, Arc<QuicPeerSession>>,
+        sessions: &HashMap<CertFingerprint, PeerSession>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
         let Some(peer_fp) = self.terminal_client.session(session_id).map(|s| s.peer) else {
@@ -279,7 +302,7 @@ impl EnginePhase2 {
         session_id: Uuid,
         cols: u16,
         rows: u16,
-        sessions: &HashMap<CertFingerprint, Arc<QuicPeerSession>>,
+        sessions: &HashMap<CertFingerprint, PeerSession>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
         let Some(peer_fp) = self.terminal_client.session(session_id).map(|s| s.peer) else {
@@ -301,7 +324,7 @@ impl EnginePhase2 {
     pub(crate) async fn terminal_close(
         &mut self,
         session_id: Uuid,
-        sessions: &HashMap<CertFingerprint, Arc<QuicPeerSession>>,
+        sessions: &HashMap<CertFingerprint, PeerSession>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
         let peer_fp = self.terminal_client.session(session_id).map(|s| s.peer);
@@ -354,7 +377,7 @@ impl EnginePhase2 {
         peer_fp: CertFingerprint,
         paired_peers: &HashSet<CertFingerprint>,
         granted: CapabilitySet,
-        sess: Option<Arc<QuicPeerSession>>,
+        sess: Option<PeerSession>,
         int_tx: &mpsc::UnboundedSender<InternalEvent>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
@@ -362,8 +385,10 @@ impl EnginePhase2 {
             let _ = ev_tx.send(EngineEvent::Error("Peer is not paired.".into()));
             return;
         }
-        let Some(sess) = sess else {
-            let _ = ev_tx.send(EngineEvent::Error("Peer is not connected.".into()));
+        let Some(sess) = sess.and_then(|s| s.quic().cloned()) else {
+            let _ = ev_tx.send(EngineEvent::Error(
+                "Drive sync requires an active QUIC stream connection.".into(),
+            ));
             return;
         };
         let peer_allows_files = self
@@ -442,7 +467,7 @@ impl EnginePhase2 {
         protocol: MountProtocol,
         read_only: bool,
         loopback_only: bool,
-        sessions: &HashMap<CertFingerprint, Arc<QuicPeerSession>>,
+        sessions: &HashMap<CertFingerprint, PeerSession>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
         self.mount_stop_host(sessions, ev_tx).await;
@@ -575,7 +600,7 @@ impl EnginePhase2 {
 
     pub(crate) async fn mount_stop_host(
         &mut self,
-        sessions: &HashMap<CertFingerprint, Arc<QuicPeerSession>>,
+        sessions: &HashMap<CertFingerprint, PeerSession>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
         let Some(hosted) = self.hosted_mount.take() else {
@@ -610,12 +635,18 @@ impl EnginePhase2 {
         &mut self,
         peer_fp: CertFingerprint,
         start: ScreenStreamStart,
-        sess: Option<&Arc<QuicPeerSession>>,
+        sess: Option<&PeerSession>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
         let Some(sess) = sess else {
             let _ = ev_tx.send(EngineEvent::Error(
                 "Connect a paired computer before starting screen mirroring.".into(),
+            ));
+            return;
+        };
+        let Some(quic) = sess.quic() else {
+            let _ = ev_tx.send(EngineEvent::Error(
+                "Screen mirroring requires a QUIC stream connection.".into(),
             ));
             return;
         };
@@ -628,8 +659,45 @@ impl EnginePhase2 {
             let _ = ev_tx.send(EngineEvent::Error(err.to_string()));
             return;
         }
-        self.spawn_viewer_uni_reader(start.stream_id, sess, vs, ev_tx);
+        self.spawn_viewer_uni_reader(start.stream_id, quic, vs, ev_tx);
         if let Err(err) = sess.send_control(&Envelope::ScreenStreamStart(start)).await {
+            let _ = ev_tx.send(EngineEvent::Error(err.to_string()));
+        }
+    }
+
+    pub(crate) async fn screen_set_video_quality(
+        &mut self,
+        peer_fp: CertFingerprint,
+        config: VideoStreamConfig,
+        sess: Option<&PeerSession>,
+        ev_tx: &mpsc::UnboundedSender<EngineEvent>,
+    ) {
+        if let Err(err) = config.validate() {
+            let _ = ev_tx.send(EngineEvent::Error(err.to_string()));
+            return;
+        }
+        let Some(sess) = sess else {
+            return;
+        };
+        let vs = Arc::clone(self.viewer_sessions.entry(peer_fp).or_default());
+        if let Err(err) = vs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .request_video_stream(&config)
+        {
+            let _ = ev_tx.send(EngineEvent::Error(err.to_string()));
+            return;
+        }
+        if !self.viewer_readers.contains_key(&config.stream_id) {
+            let Some(quic) = sess.quic() else {
+                let _ = ev_tx.send(EngineEvent::Error(
+                    "Video screen mirroring requires a QUIC stream connection.".into(),
+                ));
+                return;
+            };
+            self.spawn_viewer_uni_reader(config.stream_id, quic, vs, ev_tx);
+        }
+        if let Err(err) = sess.send_control(&Envelope::VideoStreamStart(config)).await {
             let _ = ev_tx.send(EngineEvent::Error(err.to_string()));
         }
     }
@@ -644,26 +712,79 @@ impl EnginePhase2 {
         let (stop_tx, mut stop_rx) = watch::channel(false);
         self.viewer_readers.insert(stream_id, stop_tx);
         let conn = sess.connection().clone();
+        let ctrl_sess = Arc::clone(sess);
         let tx = ev_tx.clone();
         tokio::spawn(async move {
+            let mut decoders: HashMap<(Uuid, VideoCodec), VideoDecoder> = HashMap::new();
             loop {
                 tokio::select! {
                     _ = stop_rx.changed() => break,
                     accepted = conn.accept_uni() => {
                         let Ok(mut uni) = accepted else { break };
-                        let Ok(Envelope::ScreenFrame(meta)) = read_stream_header(&mut uni).await else {
+                        let Ok(header) = read_stream_header(&mut uni).await else {
                             continue;
                         };
-                        let allowed = vs
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .accept_frame_meta(&meta)
-                            .is_ok();
-                        if !allowed {
-                            continue;
-                        }
-                        if let Ok(frame) = read_frame_payload(&mut uni, &meta).await {
-                            let _ = tx.send(EngineEvent::ScreenFrameReceived(frame));
+                        match header {
+                            Envelope::ScreenFrame(meta) => {
+                                let allowed = vs
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .accept_frame_meta(&meta)
+                                    .is_ok();
+                                if !allowed {
+                                    continue;
+                                }
+                                if let Ok(frame) = read_frame_payload(&mut uni, &meta).await {
+                                    let _ = tx.send(EngineEvent::ScreenFrameReceived(frame));
+                                }
+                            }
+                            Envelope::VideoFrame(meta) => {
+                                let accepted = vs
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .accept_video_frame_meta(&meta);
+                                let Ok(source) = accepted else {
+                                    continue;
+                                };
+                                let key = (meta.stream_id, meta.codec);
+                                let decoder = match decoders.entry(key) {
+                                    Entry::Occupied(e) => e.into_mut(),
+                                    Entry::Vacant(e) => {
+                                        if let Ok(d) = VideoDecoder::new(meta.codec) {
+                                            e.insert(d)
+                                        } else {
+                                            let _ = ctrl_sess
+                                                .send_control(&Envelope::VideoKeyframeRequest(
+                                                    VideoKeyframeRequest {
+                                                        stream_id: meta.stream_id,
+                                                        reason_seq: meta.seq,
+                                                    },
+                                                ))
+                                                .await;
+                                            continue;
+                                        }
+                                    }
+                                };
+                                match read_video_frame_payload(&mut uni, decoder, source, &meta)
+                                    .await
+                                {
+                                    Ok(Some(frame)) => {
+                                        let _ = tx.send(EngineEvent::ScreenFrameReceived(frame));
+                                    }
+                                    Ok(None) => {}
+                                    Err(_) => {
+                                        let _ = ctrl_sess
+                                            .send_control(&Envelope::VideoKeyframeRequest(
+                                                VideoKeyframeRequest {
+                                                    stream_id: meta.stream_id,
+                                                    reason_seq: meta.seq,
+                                                },
+                                            ))
+                                            .await;
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -675,7 +796,7 @@ impl EnginePhase2 {
         &mut self,
         peer_fp: CertFingerprint,
         stream_id: Uuid,
-        sess: Option<&Arc<QuicPeerSession>>,
+        sess: Option<&PeerSession>,
     ) {
         if let Some(tx) = self.viewer_readers.remove(&stream_id) {
             let _ = tx.send(true);
@@ -696,7 +817,7 @@ impl EnginePhase2 {
         peer_fp: CertFingerprint,
         stream_id: Uuid,
         action: AnnotationAction,
-        sessions: &HashMap<CertFingerprint, Arc<QuicPeerSession>>,
+        sessions: &HashMap<CertFingerprint, PeerSession>,
     ) {
         if let Some(sess) = sessions.get(&peer_fp) {
             let _ = sess
@@ -740,13 +861,13 @@ impl EnginePhase2 {
         peer_fp: CertFingerprint,
         monitor_id: u32,
         granted: CapabilitySet,
-        sess: Option<Arc<QuicPeerSession>>,
+        sess: Option<PeerSession>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
         self.share_stop_monitor(peer_fp);
-        let Some(sess) = sess else {
+        let Some(sess) = sess.and_then(|s| s.quic().cloned()) else {
             let _ = ev_tx.send(EngineEvent::Error(
-                "Connect a paired computer before sharing a monitor.".into(),
+                "Connect a paired computer over QUIC before sharing a monitor.".into(),
             ));
             return;
         };
@@ -789,7 +910,7 @@ impl EnginePhase2 {
         &mut self,
         peer_fp: CertFingerprint,
         control: CameraStreamControl,
-        sess: Option<&Arc<QuicPeerSession>>,
+        sess: Option<&PeerSession>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
         let Some(sess) = sess else {
@@ -819,7 +940,7 @@ impl EnginePhase2 {
     pub(crate) async fn apps_request(
         &mut self,
         peer_fp: CertFingerprint,
-        sess: Option<&Arc<QuicPeerSession>>,
+        sess: Option<&PeerSession>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
         let Some(sess) = sess else {
@@ -843,7 +964,7 @@ impl EnginePhase2 {
         &mut self,
         peer_fp: CertFingerprint,
         cmd: MoveWindowCommand,
-        sess: Option<&Arc<QuicPeerSession>>,
+        sess: Option<&PeerSession>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
         let Some(sess) = sess else {
@@ -859,8 +980,10 @@ impl EnginePhase2 {
                 return;
             }
         }
-        if cmd.stream_to_peer {
-            self.spawn_viewer_uni_reader(Uuid::new_v4(), sess, vs, ev_tx);
+        if cmd.stream_to_peer
+            && let Some(quic) = sess.quic()
+        {
+            self.spawn_viewer_uni_reader(Uuid::new_v4(), quic, vs, ev_tx);
         }
         let _ = sess.send_control(&Envelope::MoveWindow(cmd)).await;
     }
@@ -870,7 +993,7 @@ impl EnginePhase2 {
         is_output: bool,
         enabled: bool,
         device_id: Option<String>,
-        sess: Option<&Arc<QuicPeerSession>>,
+        sess: Option<&PeerSession>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
         if let Some((stream_id, _cap, stop_tx)) = self.audio_captures.remove(&is_output) {
@@ -932,7 +1055,7 @@ impl EnginePhase2 {
         granted: CapabilitySet,
         paired_peers: &HashSet<CertFingerprint>,
         env: Envelope,
-        sess: Option<Arc<QuicPeerSession>>,
+        sess: Option<PeerSession>,
         int_tx: &mpsc::UnboundedSender<InternalEvent>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
@@ -961,7 +1084,9 @@ impl EnginePhase2 {
             | Envelope::ScreenAnnotation(_)
             | Envelope::VirtualDisplay(_)
             | Envelope::AppWindowListRequest
-            | Envelope::MoveWindow(_) => {
+            | Envelope::MoveWindow(_)
+            | Envelope::VideoStreamStart(_)
+            | Envelope::VideoKeyframeRequest(_) => {
                 self.dispatch_screen_host(peer_fp, granted, env, sess, ev_tx)
                     .await;
             }
@@ -1024,7 +1149,7 @@ impl EnginePhase2 {
         granted: CapabilitySet,
         paired_peers: &HashSet<CertFingerprint>,
         env: Envelope,
-        sess: Option<Arc<QuicPeerSession>>,
+        sess: Option<PeerSession>,
         int_tx: &mpsc::UnboundedSender<InternalEvent>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
@@ -1050,12 +1175,12 @@ impl EnginePhase2 {
                     }
                     return;
                 }
-                if let Some(sess) = sess {
+                if let Some(quic) = sess.and_then(|s| s.quic().cloned()) {
                     self.spawn_drive_sync_task(
                         peer_fp,
                         paired_peers.clone(),
                         granted,
-                        sess,
+                        quic,
                         Some(Envelope::DriveFolders(theirs)),
                         int_tx,
                     );
@@ -1064,11 +1189,11 @@ impl EnginePhase2 {
             Envelope::DriveRequest(req) => {
                 let auth_env = Envelope::DriveRequest(req.clone());
                 if authorize_drive(&auth_env, paired_peers, &peer_fp, granted).is_ok()
-                    && let Some(sess) = sess
+                    && let Some(quic) = sess.and_then(|s| s.quic().cloned())
                 {
                     let drive = Arc::clone(&self.drive);
                     tokio::spawn(async move {
-                        let _ = serve_single_request(&drive, &sess, &req).await;
+                        let _ = serve_single_request(&drive, &quic, &req).await;
                     });
                 }
             }
@@ -1092,14 +1217,14 @@ impl EnginePhase2 {
         peer_fp: CertFingerprint,
         granted: CapabilitySet,
         env: Envelope,
-        sess: Option<Arc<QuicPeerSession>>,
+        sess: Option<PeerSession>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
         let Some(sess) = sess else {
             return;
         };
         let (tx, mut rx) = mpsc::channel::<Envelope>(32);
-        let out_sess = Arc::clone(&sess);
+        let out_sess = sess;
         tokio::spawn(async move {
             while let Some(reply) = rx.recv().await {
                 if out_sess.send_control(&reply).await.is_err() {
@@ -1116,7 +1241,7 @@ impl EnginePhase2 {
         peer_fp: CertFingerprint,
         granted: CapabilitySet,
         env: Envelope,
-        sess: Option<Arc<QuicPeerSession>>,
+        sess: Option<PeerSession>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
         if let std::collections::hash_map::Entry::Vacant(e) = self.screen_hosts.entry(peer_fp) {
@@ -1139,7 +1264,7 @@ impl EnginePhase2 {
                 }
             }
             Ok(HostOutcome::StartStream(start)) => {
-                if let Some(s) = sess {
+                if let Some(s) = sess.and_then(|s| s.quic().cloned()) {
                     let (stop_tx, stop_rx) = watch::channel(false);
                     self.stream_stops.insert(start.stream_id, stop_tx);
                     let conn = s.connection().clone();
@@ -1149,8 +1274,54 @@ impl EnginePhase2 {
                     });
                 }
             }
+            Ok(HostOutcome::StartVideoStream(mut cfg)) => {
+                let negotiated = negotiate_stream_codec(&cfg).unwrap_or(VideoCodec::RawRgba8);
+                if let Some((owner, codec, _, mode_tx, kf_tx)) =
+                    self.video_hosts.get_mut(&cfg.stream_id)
+                    && *owner == peer_fp
+                    && *codec == negotiated
+                {
+                    let _ = mode_tx.send(cfg.playback_mode);
+                    let _ = kf_tx.send(VideoKeyframeRequest {
+                        stream_id: cfg.stream_id,
+                        reason_seq: 0,
+                    });
+                } else if let Some(s) = sess.and_then(|s| s.quic().cloned()) {
+                    if let Some((_, _, old_stop, _, _)) = self.video_hosts.remove(&cfg.stream_id) {
+                        let _ = old_stop.send(true);
+                    }
+                    cfg.preferred_codecs = vec![negotiated];
+                    let (stop_tx, stop_rx) = watch::channel(false);
+                    let (mode_tx, mode_rx) = watch::channel(cfg.playback_mode);
+                    let (kf_tx, kf_rx) = mpsc::unbounded_channel();
+                    self.video_hosts.insert(
+                        cfg.stream_id,
+                        (peer_fp, negotiated, stop_tx, mode_tx, kf_tx),
+                    );
+                    let conn = s.connection().clone();
+                    tokio::spawn(async move {
+                        let _ = run_video_capture_stream(
+                            &conn,
+                            cfg,
+                            stop_rx,
+                            mode_rx,
+                            kf_rx,
+                            CaptureBackend::Session,
+                        )
+                        .await;
+                    });
+                }
+            }
+            Ok(HostOutcome::RequestKeyframe(req)) => {
+                if let Some((_, _, _, _, kf_tx)) = self.video_hosts.get(&req.stream_id) {
+                    let _ = kf_tx.send(req);
+                }
+            }
             Ok(HostOutcome::StopStream(id)) => {
                 if let Some(tx) = self.stream_stops.remove(&id) {
+                    let _ = tx.send(true);
+                }
+                if let Some((_, _, tx, _, _)) = self.video_hosts.remove(&id) {
                     let _ = tx.send(true);
                 }
             }
@@ -1168,7 +1339,7 @@ impl EnginePhase2 {
         peer_fp: CertFingerprint,
         granted: CapabilitySet,
         env: Envelope,
-        sess: Option<Arc<QuicPeerSession>>,
+        sess: Option<PeerSession>,
         ev_tx: &mpsc::UnboundedSender<EngineEvent>,
     ) {
         if authorize_request(granted, &env).is_err() {
@@ -1208,7 +1379,7 @@ impl EnginePhase2 {
                 self.handle_inbound_camera_ctrl(peer_fp, granted, ctrl, sess);
             }
             Envelope::CameraFrame(meta) => {
-                if let Some(s) = sess {
+                if let Some(quic) = sess.and_then(|s| s.quic().cloned()) {
                     let requested = self
                         .camera_inbound
                         .lock()
@@ -1220,7 +1391,7 @@ impl EnginePhase2 {
                     let inbound = Arc::clone(&self.camera_inbound);
                     let tx = ev_tx.clone();
                     tokio::spawn(async move {
-                        let Ok(payload) = read_camera_uni_payload(&s, &meta).await else {
+                        let Ok(payload) = read_camera_uni_payload(&quic, &meta).await else {
                             return;
                         };
                         let accepted = inbound
@@ -1266,7 +1437,7 @@ impl EnginePhase2 {
         peer_fp: CertFingerprint,
         granted: CapabilitySet,
         ctrl: CameraStreamControl,
-        sess: Option<Arc<QuicPeerSession>>,
+        sess: Option<PeerSession>,
     ) {
         let stream_id = ctrl.stream_id;
         let Ok(should_run) = self.camera_host.on_control(peer_fp, granted, ctrl.clone()) else {
@@ -1278,12 +1449,12 @@ impl EnginePhase2 {
         if !should_run {
             return;
         }
-        let Some(sess) = sess else {
+        let Some(quic) = sess.and_then(|s| s.quic().cloned()) else {
             return;
         };
         let (stop_tx, stop_rx) = watch::channel(false);
         self.camera_stops.insert((peer_fp, stream_id), stop_tx);
-        spawn_camera_sender(sess, ctrl, stop_rx);
+        spawn_camera_sender(quic, ctrl, stop_rx);
     }
 }
 

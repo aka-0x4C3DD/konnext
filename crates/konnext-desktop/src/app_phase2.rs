@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use iced::Task;
 use konnext_core::debug_diag::{build_redacted_report, read_redacted_log_tail};
 use konnext_core::engine::{EngineCommand, EngineEvent, now_millis};
-use konnext_core::kvm_deep::SshConfigDriver as _;
 use konnext_core::store::AllowIncomingTerminal;
 use konnext_platform::audio_media::{
     AudioError, apply_mixer_update, control_now_playing, list_mixer_apps, list_now_playing,
@@ -16,7 +15,7 @@ use konnext_proto::Capability;
 use konnext_proto::drive::MountProtocol;
 use konnext_proto::identity::CertFingerprint;
 use konnext_proto::media::{
-    CameraStreamControl, MixerUpdateCommand, MprisControlCommand, VideoStreamConfig,
+    CameraStreamControl, MixerUpdateCommand, MprisControlCommand, VideoCodec, VideoStreamConfig,
 };
 use konnext_proto::screen::{FrameFormat, ScreenSource, ScreenStreamStart};
 use uuid::Uuid;
@@ -481,17 +480,33 @@ fn handle_mirroring_msg(app: &mut KonnextApp, msg: MirroringMsg) -> Task<Message
             };
             let stream_id = Uuid::new_v4();
             app.phase2.mirroring.stream_id = Some(stream_id);
-            let start = ScreenStreamStart {
-                stream_id,
-                source: ScreenSource::Monitor { monitor_id: 0 },
-                format: FrameFormat::Png,
-                max_fps: playback_mode_fps(app.phase2.mirroring.playback_mode),
-                max_width: 1920,
-                max_height: 1080,
-            };
-            let _ = app
-                .engine
-                .send(EngineCommand::ScreenStartMirror { peer_fp, start });
+            let max_fps = playback_mode_fps(app.phase2.mirroring.playback_mode);
+            if app.phase2.mirroring.codec == VideoCodec::RawRgba8 {
+                let start = ScreenStreamStart {
+                    stream_id,
+                    source: ScreenSource::Monitor { monitor_id: 0 },
+                    format: FrameFormat::Png,
+                    max_fps,
+                    max_width: 1920,
+                    max_height: 1080,
+                };
+                let _ = app
+                    .engine
+                    .send(EngineCommand::ScreenStartMirror { peer_fp, start });
+            } else {
+                let config = VideoStreamConfig {
+                    stream_id,
+                    source: ScreenSource::Monitor { monitor_id: 0 },
+                    preferred_codecs: vec![app.phase2.mirroring.codec],
+                    playback_mode: app.phase2.mirroring.playback_mode,
+                    max_width: 1920,
+                    max_height: 1080,
+                    max_fps,
+                };
+                let _ = app
+                    .engine
+                    .send(EngineCommand::SetScreenStreamQuality { peer_fp, config });
+            }
         }
         MirroringAction::StopStream => {
             if let (Some(peer_fp), Some(stream_id)) = (active_connected_fp(app), prev_id) {
@@ -656,6 +671,7 @@ fn handle_debug_msg(app: &mut KonnextApp, msg: DebugMsg) {
         DebugMsg::RefreshDiagnostics => {
             app.phase2.debug.redacted_logs =
                 read_redacted_log_tail(&app.config_dir.join("logs"), 80);
+            let _ = app.engine.send(EngineCommand::RefreshEnginesStatus);
             if let Some(peer_fp) = active_connected_fp(app) {
                 let _ = app
                     .engine

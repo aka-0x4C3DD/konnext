@@ -139,6 +139,8 @@ pub enum MirroringMsg {
     SelectPlaybackMode(StreamPlaybackMode),
     PopOutWindow,
     DockBackInWindow,
+    ToggleStylusEraser(bool),
+    ToggleStylusBarrel(bool),
     StylusInput(StylusSample),
 }
 
@@ -306,6 +308,14 @@ impl MirroringState {
             MirroringMsg::DockBackInWindow => {
                 self.popped_out = false;
                 Some(MirroringAction::ClosePopOutWindow)
+            }
+            MirroringMsg::ToggleStylusEraser(on) => {
+                self.stylus_eraser = on;
+                None
+            }
+            MirroringMsg::ToggleStylusBarrel(on) => {
+                self.stylus_barrel = on;
+                None
             }
             MirroringMsg::StylusInput(sample) => {
                 self.last_stylus = Some(sample);
@@ -976,6 +986,18 @@ fn view_stylus_row(state: &MirroringState, tokens: ThemeTokens) -> Element<'stat
                 )
             ),
             tokens.accent,
+        ),
+        toggle_btn(
+            tokens,
+            "Eraser",
+            state.stylus_eraser,
+            Some(MirroringMsg::ToggleStylusEraser(!state.stylus_eraser)),
+        ),
+        toggle_btn(
+            tokens,
+            "Barrel",
+            state.stylus_barrel,
+            Some(MirroringMsg::ToggleStylusBarrel(!state.stylus_barrel)),
         ),
         secondary_btn(
             tokens,

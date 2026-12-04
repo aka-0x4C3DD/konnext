@@ -354,12 +354,32 @@ fn load_or_create_file_key(
     Ok(key)
 }
 
+/// Load or create the 32-byte clipboard AEAD key from the OS keyring, falling back to a `0600`
+/// key file in `fallback_dir` only when no OS keyring is available.
+pub fn load_or_create_clipboard_key(
+    profile: &str,
+    fallback_dir: &Path,
+) -> Result<Zeroizing<[u8; KEY_BYTES]>, PlatformError> {
+    load_or_create_keyring_or_fallback(profile, fallback_dir)
+}
+
+/// Load or create the 32-byte clipboard AEAD key in a `0600` key file inside `dir` (for
+/// isolated test sandboxes).
+pub fn load_or_create_clipboard_key_file_only(
+    profile: &str,
+    dir: &Path,
+) -> Result<Zeroizing<[u8; KEY_BYTES]>, PlatformError> {
+    load_or_create_file_key(profile, dir)
+}
+
 fn load_or_create_keyring_or_fallback(
     profile: &str,
     fallback_dir: &Path,
 ) -> Result<Zeroizing<[u8; KEY_BYTES]>, PlatformError> {
     let user = format!("clipboard-history-{profile}");
-    if let Ok(entry) = keyring::Entry::new(APP_ID, &user) {
+    if crate::keystore::is_os_keyring_available()
+        && let Ok(entry) = keyring::Entry::new(APP_ID, &user)
+    {
         match entry.get_password() {
             Ok(raw) => match decode_hex_key(&raw) {
                 Ok(key) => return Ok(key),

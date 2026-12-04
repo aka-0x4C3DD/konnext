@@ -4,23 +4,28 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use konnext_net::ble_transport::BlePipeTransport;
 use konnext_net::discovery::{
     DiscoveryAnnouncement, DiscoverySocket, MdnsAdvertiser, local_lan_ips,
 };
 use konnext_net::files::{ReceiveSandbox, receive_file_from_connection, send_file_over_connection};
+use konnext_net::offnet_session::OffNetSession;
 use konnext_net::quic::{KonnextEndpoint, LocalDeviceMeta, QuicPeerSession};
+use konnext_net::wifi_direct::WifiDirectTransport;
 use konnext_platform::display_kvm::{MonitorInfo, enumerate_monitors};
 use konnext_platform::keystore::IdentityKeystore;
+use konnext_platform::video_codec::negotiate_stream_codec;
 use konnext_proto::desktop_deep::{
     DebugTelemetrySnapshot, EdgeDragTransfer, MediaKeyAction, NotificationActionInvoke,
     NotificationInlineReply, NotificationProgressUpdate, OverviewQuickAction, PeerBatteryStatus,
     PortalReturnMode, TrackpadGesture,
 };
 use konnext_proto::drive::{DriveConflictNotice, MountEndpointInfo, MountProtocol};
+use konnext_proto::error::ProtoError;
 use konnext_proto::identity::{CertFingerprint, DeviceIdentity};
 use konnext_proto::media::{
     CameraDeviceInfo, CameraFrameMeta, CameraStreamControl, MixerAppEntry, MixerUpdateCommand,
-    MprisControlCommand, MprisNowPlaying, VideoCodec, VideoStreamConfig,
+    MprisControlCommand, MprisNowPlaying, VideoCodec, VideoKeyframeRequest, VideoStreamConfig,
 };
 use konnext_proto::message::{
     Envelope, FileEntryMeta, KvmDatagram, KvmReliableEvent, PeerOs, ScreenEdge, StylusSample,
@@ -30,7 +35,7 @@ use konnext_proto::pairing::{PairQrPayload, generate_sas_code};
 use konnext_proto::screen::{
     AnnotationAction, AppWindowInfo, MoveWindowCommand, ScreenStreamStart, VirtualDisplayConfig,
 };
-use konnext_proto::transport::PeerTransport as _;
+use konnext_proto::transport::{PeerSessionInfo, PeerTransport as _};
 use konnext_proto::{Capability, CapabilitySet, PROTOCOL_VERSION};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -38,9 +43,11 @@ use uuid::Uuid;
 use crate::av_pty::TerminalClient;
 use crate::clipboard::{
     ClipboardEntry, ClipboardKeyProvider, ClipboardPrivacyHint, ClipboardTracker,
-    LocalKeyFileProvider, PersistentClipboardStore, now_secs,
+    KeyringClipboardKeyProvider, LocalKeyFileProvider, PersistentClipboardStore, now_secs,
 };
-use crate::debug_diag::{DefaultTransportProbe, EnginesStatus, TransportProbe, redact_diagnostics};
+use crate::debug_diag::{
+    DefaultTransportProbe, EngineAvailability, EnginesStatus, TransportProbe, redact_diagnostics,
+};
 use crate::drive::{DriveFolderSummary, DriveManager};
 use crate::drop_room::{DropItem, DropRoom};
 use crate::engine_phase2::{DriveOp, EnginePhase2, LocalDisplayOp};
@@ -62,6 +69,90 @@ use crate::shelf::{
 };
 use crate::store::{AllowIncomingTerminal, AppConfig, CoreStore, PairedPeer};
 
+/// Connected peer session over QUIC LAN, BLE GATT, Wi-Fi Direct, or Tailscale/WireGuard.
+#[derive(Clone)]
+pub enum PeerSession {
+    Quic(Arc<QuicPeerSession>),
+    Ble(Arc<BlePipeTransport>),
+    WifiDirect(Arc<WifiDirectTransport>),
+    OffNet(Arc<OffNetSession>),
+}
+
+macro_rules! delegate_transport {
+    ($self:expr, $inner:ident => $body:expr) => {
+        match $self {
+            Self::Quic($inner) => $body,
+            Self::Ble($inner) => $body,
+            Self::WifiDirect($inner) => $body,
+            Self::OffNet($inner) => $body,
+        }
+    };
+}
+
+impl PeerSession {
+    #[must_use]
+    pub const fn quic(&self) -> Option<&Arc<QuicPeerSession>> {
+        match self {
+            Self::Quic(sess) => Some(sess),
+            Self::Ble(_) | Self::WifiDirect(_) | Self::OffNet(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn info(&self) -> &PeerSessionInfo {
+        delegate_transport!(self, s => s.info())
+    }
+
+    #[must_use]
+    pub fn transport_kind(&self) -> TransportKind {
+        delegate_transport!(self, s => s.transport_kind())
+    }
+
+    #[must_use]
+    pub fn rejected_frames_count(&self) -> u64 {
+        match self {
+            Self::Quic(_) => 0,
+            Self::Ble(s) => s.rejected_frames_count(),
+            Self::WifiDirect(s) => s.rejected_frames_count(),
+            Self::OffNet(s) => s.rejected_frames_count(),
+        }
+    }
+
+    #[must_use]
+    pub fn rtt_ms(&self) -> u32 {
+        match self {
+            Self::Quic(s) => u32::try_from(s.connection().rtt().as_millis()).unwrap_or(u32::MAX),
+            Self::Ble(_) | Self::WifiDirect(_) | Self::OffNet(_) => 0,
+        }
+    }
+
+    pub async fn send_control(&self, envelope: &Envelope) -> Result<(), ProtoError> {
+        delegate_transport!(self, s => s.send_control(envelope).await)
+    }
+
+    pub async fn recv_control(&self) -> Result<Envelope, ProtoError> {
+        delegate_transport!(self, s => s.recv_control().await)
+    }
+
+    pub fn send_datagram(&self, datagram: &KvmDatagram) -> Result<(), ProtoError> {
+        delegate_transport!(self, s => s.send_datagram(datagram))
+    }
+
+    pub async fn recv_datagram(&self) -> Result<KvmDatagram, ProtoError> {
+        delegate_transport!(self, s => s.recv_datagram().await)
+    }
+}
+
+impl std::fmt::Debug for PeerSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PeerSession")
+            .field("transport", &self.transport_kind())
+            .field("peer", &self.info().peer_fingerprint.device_id())
+            .field("remote_addr", &self.info().remote_addr)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DiscoveredPeer {
     pub device_id: String,
@@ -71,7 +162,7 @@ pub struct DiscoveredPeer {
     pub fingerprint: CertFingerprint,
 }
 
-/// Injectable platform/transport driver seams for `KonnextEngine` (wired by Wave 3).
+/// Injectable platform/transport driver seams for `KonnextEngine`.
 #[derive(Clone)]
 pub struct EngineDrivers {
     pub host_control: Arc<dyn HostControlDriver>,
@@ -84,7 +175,7 @@ impl Default for EngineDrivers {
     fn default() -> Self {
         Self {
             host_control: Arc::new(DefaultHostControlDriver),
-            deep_actions: Arc::new(DefaultDeepActionDriver),
+            deep_actions: Arc::new(DefaultDeepActionDriver::default()),
             transport_probe: Arc::new(DefaultTransportProbe),
             clipboard_key_provider: None,
         }
@@ -327,12 +418,18 @@ pub enum EngineCommand {
         sample: StylusSample,
         use_datagram: bool,
     },
+    AttachOffNetTransport(PeerSession),
+    RefreshEnginesStatus,
     RequestDebugTelemetry {
         peer_fp: CertFingerprint,
     },
     SetScreenStreamQuality {
         peer_fp: CertFingerprint,
         config: VideoStreamConfig,
+    },
+    RequestVideoKeyframe {
+        peer_fp: CertFingerprint,
+        stream_id: Uuid,
     },
     BroadcastDiscovery,
     Shutdown,
@@ -502,13 +599,15 @@ struct EngineRuntime {
     persistent_clipboard: PersistentClipboardStore,
     drivers: EngineDrivers,
     engines_status: EnginesStatus,
+    host_dnd: bool,
+    local_battery: PeerBatteryStatus,
     stylus_seq: u64,
     identity: Arc<DeviceIdentity>,
     pinned_peers: Arc<RwLock<HashSet<CertFingerprint>>>,
     endpoint: KonnextEndpoint,
     discovery: Option<DiscoverySocket>,
     _mdns: Option<MdnsAdvertiser>,
-    sessions: HashMap<CertFingerprint, Arc<QuicPeerSession>>,
+    sessions: HashMap<CertFingerprint, PeerSession>,
     clipboard: ClipboardTracker,
     layout: LayoutMap,
     datagram_filter: HashMap<CertFingerprint, DatagramSequenceFilter>,
@@ -554,7 +653,14 @@ impl KonnextEngine {
             init_network(&config_dir, quic_port_override).await?;
         let drop_room = DropRoom::load_or_init(&config_dir)?;
         let key_provider = drivers.clipboard_key_provider.clone().unwrap_or_else(|| {
-            Arc::new(LocalKeyFileProvider::new(config_dir.join("clipboard.key")))
+            if quic_port_override.is_some() {
+                Arc::new(LocalKeyFileProvider::new(config_dir.join("clipboard.key")))
+            } else {
+                Arc::new(KeyringClipboardKeyProvider::new(
+                    "primary",
+                    config_dir.clone(),
+                ))
+            }
         });
         let persistent_clipboard = PersistentClipboardStore::open_or_init(
             &config_dir,
@@ -574,7 +680,7 @@ impl KonnextEngine {
         let phase2 = EnginePhase2::new(drive_mgr, allow_term);
         let (drive_folders, drive_conflicts) = phase2.drive_snapshot();
         let quic_addr = endpoint.local_addr()?;
-        let (ble_gatt, wifi_direct) = drivers.transport_probe.probe_offnet();
+        let (ble_gatt, wifi_direct) = drivers.transport_probe.probe_offnet_async().await;
         let (video_codec, video_backend) = drivers.transport_probe.active_video_backend();
         let engines_status = EnginesStatus {
             quic_active: true,
@@ -586,7 +692,8 @@ impl KonnextEngine {
             video_backend,
             ..EnginesStatus::default()
         };
-        let local_battery = Some(drivers.host_control.read_battery());
+        let local_battery_val = drivers.host_control.read_battery();
+        let local_battery = Some(local_battery_val);
         let local_monitors = enumerate_monitors();
         let primary_rect = primary_monitor_rect(&local_monitors);
 
@@ -617,6 +724,8 @@ impl KonnextEngine {
             persistent_clipboard,
             drivers,
             engines_status,
+            host_dnd: false,
+            local_battery: local_battery_val,
             stylus_seq: 0,
             identity,
             pinned_peers,
@@ -751,28 +860,42 @@ impl EngineRuntime {
         mut int_rx: mpsc::UnboundedReceiver<InternalEvent>,
     ) {
         let mut active_pairing: Option<ActivePairing> = None;
+        let idle_period = std::time::Duration::from_secs(1);
+        let mut gamepad_idle_tick =
+            tokio::time::interval_at(tokio::time::Instant::now() + idle_period, idle_period);
+        gamepad_idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         loop {
             if let Some(pair) = active_pairing.take() {
                 let ep = self.endpoint.clone();
                 let sas = pair.sas_code.clone();
                 let caps = pair.granted_caps;
-                tokio::select! {
-                    res = ep.accept_pairing_once(sas, caps) => match res {
-                        Ok(fp) => self.record_paired_peer(fp, None, caps),
-                        Err(err) => {
-                            let _ = self.ev_tx.send(EngineEvent::Error(format!("Pairing failed: {err}")));
-                        }
-                    },
-                    Some(cmd) = cmd_rx.recv() => {
-                        if matches!(cmd, EngineCommand::Shutdown) {
+                let mut pair_fut = Box::pin(ep.accept_pairing_once(sas, caps));
+                loop {
+                    tokio::select! {
+                        res = &mut pair_fut => {
+                            match res {
+                                Ok(fp) => self.record_paired_peer(fp, None, caps),
+                                Err(err) => {
+                                    let _ = self.ev_tx.send(EngineEvent::Error(format!("Pairing failed: {err}")));
+                                }
+                            }
                             break;
                         }
-                        if !matches!(cmd, EngineCommand::CancelPairingHost) {
+                        Some(cmd) = cmd_rx.recv() => {
+                            if matches!(cmd, EngineCommand::Shutdown) {
+                                return;
+                            }
+                            if matches!(cmd, EngineCommand::CancelPairingHost) {
+                                break;
+                            }
                             self.handle_command(cmd, &mut active_pairing).await;
                         }
+                        Some(int) = int_rx.recv() => self.handle_internal(int).await,
+                        _ = gamepad_idle_tick.tick() => {
+                            self.phase2.sweep_idle_gamepads();
+                        }
                     }
-                    Some(int) = int_rx.recv() => self.handle_internal(int).await,
                 }
                 continue;
             }
@@ -789,6 +912,9 @@ impl EngineRuntime {
                     self.handle_command(cmd, &mut active_pairing).await;
                 }
                 Some(int) = int_rx.recv() => self.handle_internal(int).await,
+                _ = gamepad_idle_tick.tick() => {
+                    self.phase2.sweep_idle_gamepads();
+                }
                 Ok((ann, from)) = recv_discovery(self.discovery.as_ref()) => {
                     if ann.fingerprint != self.identity.fingerprint() {
                         let _ = self.ev_tx.send(EngineEvent::PeerDiscovered(DiscoveredPeer {
@@ -833,8 +959,7 @@ impl EngineRuntime {
                 self.run_connect_peer(peer_fp, addr).await;
             }
             EngineCommand::DisconnectPeer { peer_fp } => {
-                self.sessions.remove(&peer_fp);
-                self.phase2.on_peer_disconnected(peer_fp).await;
+                self.teardown_disconnected_peer(peer_fp).await;
                 let _ = self.ev_tx.send(EngineEvent::SessionDisconnected(peer_fp));
             }
             EngineCommand::UpdatePeerCaps { peer_fp, caps } => {
@@ -1323,45 +1448,101 @@ impl EngineRuntime {
                     }
                 }
             }
+            EngineCommand::AttachOffNetTransport(session) => {
+                let fp = session.info().peer_fingerprint;
+                if !self.store.pinned_fingerprint_set().contains(&fp) {
+                    let _ = self.ev_tx.send(EngineEvent::Error(
+                        "Rejected unpinned off-net transport session.".into(),
+                    ));
+                    return;
+                }
+                self.attach_peer_session(session, Some(fp));
+            }
+            EngineCommand::RefreshEnginesStatus => {
+                self.refresh_engines_status(true).await;
+            }
             EngineCommand::RequestDebugTelemetry { peer_fp } => {
-                let (ble_gatt, wifi_direct) = self.drivers.transport_probe.probe_offnet();
-                let (video_codec, video_backend) =
-                    self.drivers.transport_probe.active_video_backend();
-                self.engines_status.ble_gatt = ble_gatt;
-                self.engines_status.wifi_direct = wifi_direct;
-                self.engines_status.video_codec = video_codec;
-                self.engines_status.video_backend = video_backend;
-                let _ = self.ev_tx.send(EngineEvent::EnginesStatusUpdated(
-                    self.engines_status.clone(),
-                ));
+                self.refresh_engines_status(false).await;
                 if let Some(sess) = self.sessions.get(&peer_fp) {
-                    let snap =
-                        self.engines_status
-                            .to_snapshot(TransportKind::QuicLan, 0, 0, Vec::new());
+                    let snap = self.engines_status.to_snapshot(
+                        sess.transport_kind(),
+                        sess.rtt_ms(),
+                        sess.rejected_frames_count(),
+                        Vec::new(),
+                    );
                     let _ = sess.send_control(&Envelope::DebugTelemetry(snap)).await;
                 }
             }
             EngineCommand::SetScreenStreamQuality { peer_fp, config } => {
-                if config.validate().is_err() {
+                if let Err(err) = config.validate() {
+                    let _ = self.ev_tx.send(EngineEvent::Error(err.to_string()));
                     return;
                 }
-                if let Some(&codec) = config.preferred_codecs.first() {
-                    self.engines_status.video_codec = codec;
-                    let _ = self.ev_tx.send(EngineEvent::EnginesStatusUpdated(
-                        self.engines_status.clone(),
-                    ));
-                }
+                let negotiated = negotiate_stream_codec(&config).unwrap_or(VideoCodec::RawRgba8);
+                self.engines_status.video_codec = negotiated;
+                let _ = self.ev_tx.send(EngineEvent::EnginesStatusUpdated(
+                    self.engines_status.clone(),
+                ));
+                let sess = self.sessions.get(&peer_fp).cloned();
+                self.phase2
+                    .screen_set_video_quality(peer_fp, config, sess.as_ref(), &self.ev_tx)
+                    .await;
+            }
+            EngineCommand::RequestVideoKeyframe { peer_fp, stream_id } => {
                 if let Some(sess) = self.sessions.get(&peer_fp) {
-                    let _ = sess.send_control(&Envelope::VideoStreamStart(config)).await;
+                    let _ = sess
+                        .send_control(&Envelope::VideoKeyframeRequest(VideoKeyframeRequest {
+                            stream_id,
+                            reason_seq: 0,
+                        }))
+                        .await;
                 }
             }
             _ => {}
         }
     }
 
-    async fn forget_peer(&mut self, peer_fp: CertFingerprint) {
+    async fn refresh_engines_status(&mut self, refresh_video: bool) {
+        let (ble_gatt, wifi_direct) = self.drivers.transport_probe.probe_offnet_async().await;
+        self.engines_status.ble_gatt = ble_gatt;
+        self.engines_status.wifi_direct = wifi_direct;
+        self.apply_active_offnet_flags();
+        if refresh_video {
+            let (video_codec, video_backend) = self.drivers.transport_probe.active_video_backend();
+            self.engines_status.video_codec = video_codec;
+            self.engines_status.video_backend = video_backend;
+        }
+        let _ = self.ev_tx.send(EngineEvent::EnginesStatusUpdated(
+            self.engines_status.clone(),
+        ));
+    }
+
+    fn apply_active_offnet_flags(&mut self) {
+        if self
+            .sessions
+            .values()
+            .any(|s| s.transport_kind() == TransportKind::BleGatt)
+        {
+            self.engines_status.ble_gatt = EngineAvailability::Active;
+        }
+        if self
+            .sessions
+            .values()
+            .any(|s| s.transport_kind() == TransportKind::WifiDirect)
+        {
+            self.engines_status.wifi_direct = EngineAvailability::Active;
+        }
+    }
+
+    async fn teardown_disconnected_peer(&mut self, peer_fp: CertFingerprint) {
         self.sessions.remove(&peer_fp);
         self.phase2.on_peer_disconnected(peer_fp).await;
+        self.drivers.deep_actions.revoke_or_disconnect_stylus();
+        self.refresh_engines_status(false).await;
+    }
+
+    async fn forget_peer(&mut self, peer_fp: CertFingerprint) {
+        self.teardown_disconnected_peer(peer_fp).await;
         self.store.remove_peer(&peer_fp);
         if let Ok(mut pins) = self.pinned_peers.write() {
             pins.remove(&peer_fp);
@@ -1410,6 +1591,9 @@ impl EngineRuntime {
             let _ = self
                 .ev_tx
                 .send(EngineEvent::PeersUpdated(self.store.peers()));
+        }
+        if !caps.contains(Capability::Kvm) {
+            self.drivers.deep_actions.revoke_or_disconnect_stylus();
         }
         self.phase2
             .on_peer_caps_updated(peer_fp, caps, &self.ev_tx)
@@ -1613,8 +1797,7 @@ impl EngineRuntime {
                 tracing::debug!("pinned accept error: {err}");
             }
             InternalEvent::SessionClosed { peer_fp } => {
-                self.sessions.remove(&peer_fp);
-                self.phase2.on_peer_disconnected(peer_fp).await;
+                self.teardown_disconnected_peer(peer_fp).await;
                 self.mod_mapper.clear();
                 if let Some(release) = self.modifier_guard.release_all_event() {
                     let _ = self.ev_tx.send(EngineEvent::KvmReceived {
@@ -1947,14 +2130,13 @@ impl EngineRuntime {
             }
             Envelope::VideoStreamStart(config) => {
                 if has_cap(Capability::Screen) {
-                    self.engines_status.video_codec = config
-                        .preferred_codecs
-                        .first()
-                        .copied()
-                        .unwrap_or(VideoCodec::RawRgba8);
+                    let negotiated =
+                        negotiate_stream_codec(&config).unwrap_or(VideoCodec::RawRgba8);
+                    self.engines_status.video_codec = negotiated;
                     let _ = self.ev_tx.send(EngineEvent::EnginesStatusUpdated(
                         self.engines_status.clone(),
                     ));
+                    return Some(Envelope::VideoStreamStart(config));
                 }
                 None
             }
@@ -1998,7 +2180,7 @@ impl EngineRuntime {
                 body,
                 otp,
                 timestamp_ms,
-                quiet: delivery == NotifDelivery::QuietFeedOnly,
+                quiet: self.host_dnd || delivery == NotifDelivery::QuietFeedOnly,
                 actions: Vec::new(),
                 supports_inline_reply: false,
                 progress: None,
@@ -2007,7 +2189,7 @@ impl EngineRuntime {
     }
 
     fn handle_inbound_overview_action(
-        &self,
+        &mut self,
         peer_fp: CertFingerprint,
         action: OverviewQuickAction,
     ) {
@@ -2025,7 +2207,14 @@ impl EngineRuntime {
             let _ = self.ev_tx.send(EngineEvent::Error(msg));
             return;
         }
-        if let Err(err) = self.drivers.host_control.execute_overview_action(action) {
+        if let OverviewQuickAction::SetDoNotDisturb(enabled) = action {
+            self.host_dnd = enabled;
+            if let Err(err) = self.drivers.host_control.execute_overview_action(action) {
+                tracing::debug!(
+                    "OS DND setting unavailable ({err}); tracking Do Not Disturb in engine"
+                );
+            }
+        } else if let Err(err) = self.drivers.host_control.execute_overview_action(action) {
             let _ = self.ev_tx.send(EngineEvent::Error(err.to_string()));
             return;
         }
@@ -2150,6 +2339,12 @@ impl EngineRuntime {
         let Some(sess) = self.sessions.get(&peer_fp).cloned() else {
             return;
         };
+        let Some(quic) = sess.quic().cloned() else {
+            let _ = self.ev_tx.send(EngineEvent::Error(
+                "File transfer requires a QUIC stream connection.".into(),
+            ));
+            return;
+        };
         let Ok(sandbox) = ReceiveSandbox::new(&self.store.config.receive_dir) else {
             let _ = self
                 .ev_tx
@@ -2157,7 +2352,7 @@ impl EngineRuntime {
             return;
         };
 
-        let conn = sess.connection().clone();
+        let conn = quic.connection().clone();
         let int_tx = self.int_tx.clone();
         tokio::spawn(async move {
             for meta in files {
@@ -2196,6 +2391,12 @@ impl EngineRuntime {
                 .send(EngineEvent::Error("Peer is not connected".into()));
             return;
         };
+        if sess.quic().is_none() {
+            let _ = self.ev_tx.send(EngineEvent::Error(
+                "File transfer requires a QUIC stream connection.".into(),
+            ));
+            return;
+        }
         let mut files = Vec::new();
         let mut valid_paths = Vec::new();
         for path in paths {
@@ -2282,7 +2483,10 @@ impl EngineRuntime {
         let Some(sess) = self.sessions.get(&pending.peer_fp).cloned() else {
             return;
         };
-        let conn = sess.connection().clone();
+        let Some(quic) = sess.quic().cloned() else {
+            return;
+        };
+        let conn = quic.connection().clone();
         let ev_tx = self.ev_tx.clone();
         tokio::spawn(async move {
             for path in pending.paths {
@@ -2336,12 +2540,20 @@ impl EngineRuntime {
     }
 
     fn attach_session(&mut self, session: QuicPeerSession, expected_fp: Option<CertFingerprint>) {
-        let fp = expected_fp.unwrap_or(session.info().peer_fingerprint);
-        let sess = Arc::new(session);
-        self.sessions.insert(fp, Arc::clone(&sess));
-        let _ = self.ev_tx.send(EngineEvent::SessionConnected(fp));
+        self.attach_peer_session(PeerSession::Quic(Arc::new(session)), expected_fp);
+    }
 
-        let ctrl_sess = Arc::clone(&sess);
+    fn attach_peer_session(&mut self, sess: PeerSession, expected_fp: Option<CertFingerprint>) {
+        let fp = expected_fp.unwrap_or(sess.info().peer_fingerprint);
+        self.sessions.insert(fp, sess.clone());
+        let _ = self.ev_tx.send(EngineEvent::SessionConnected(fp));
+        self.apply_active_offnet_flags();
+        let _ = self.ev_tx.send(EngineEvent::EnginesStatusUpdated(
+            self.engines_status.clone(),
+        ));
+        self.local_battery = self.drivers.host_control.read_battery();
+
+        let ctrl_sess = sess.clone();
         let ctrl_tx = self.int_tx.clone();
         tokio::spawn(async move {
             loop {
@@ -2357,7 +2569,7 @@ impl EngineRuntime {
             }
         });
 
-        let dg_sess = Arc::clone(&sess);
+        let dg_sess = sess;
         let dg_tx = self.int_tx.clone();
         tokio::spawn(async move {
             while let Ok(dgram) = dg_sess.recv_datagram().await {

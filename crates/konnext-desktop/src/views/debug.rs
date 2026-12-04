@@ -3,7 +3,7 @@
 
 use iced::widget::{Space, column, container, row, scrollable, text};
 use iced::{Alignment, Background, Border, Element, Fill, Theme};
-use konnext_core::debug_diag::{EnginesStatus, redact_diagnostics};
+use konnext_core::debug_diag::{EngineAvailability, EnginesStatus, redact_diagnostics};
 use konnext_core::i18n::{Locale, TextKey, t};
 use konnext_proto::desktop_deep::DebugTelemetrySnapshot;
 
@@ -70,10 +70,15 @@ fn view_engines_card<'a>(
     ]
     .spacing(8);
 
-    for item in state.engines.to_engines_in_use() {
+    for (avail, item) in state.engines.to_engine_entries() {
+        let (status_label, tint) = match avail {
+            EngineAvailability::Active => (t(locale, TextKey::Active), tokens.accent),
+            EngineAvailability::Standby => ("Standby", tokens.text_muted),
+            EngineAvailability::Unavailable(_) => ("Unavailable", tokens.warning),
+        };
         engines_col = engines_col.push(
             row![
-                badge(tokens, t(locale, TextKey::Active), tokens.accent),
+                badge(tokens, status_label, tint),
                 text(item).size(13).color(tokens.text_primary).width(Fill),
             ]
             .spacing(8)

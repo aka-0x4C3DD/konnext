@@ -1,5 +1,8 @@
 use std::fs;
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
+use std::time::Duration;
 
 use konnext_proto::desktop_deep::{
     DebugTelemetrySnapshot, MAX_DIAGNOSTIC_ENGINES, MAX_DIAGNOSTIC_LINES,
@@ -58,37 +61,72 @@ impl Default for EnginesStatus {
 
 impl EnginesStatus {
     #[must_use]
-    pub fn to_engines_in_use(&self) -> Vec<String> {
-        let mut list = vec![
-            format!(
-                "QUIC mTLS ({})",
+    pub fn to_engine_entries(&self) -> Vec<(EngineAvailability, String)> {
+        let mut entries = vec![
+            (
                 if self.quic_active {
-                    format!(":{}", self.quic_port)
+                    EngineAvailability::Active
                 } else {
-                    "offline".to_string()
-                }
+                    EngineAvailability::Unavailable("offline".to_string())
+                },
+                format!(
+                    "QUIC mTLS ({})",
+                    if self.quic_active {
+                        format!(":{}", self.quic_port)
+                    } else {
+                        "offline".to_string()
+                    }
+                ),
             ),
-            format!(
-                "mDNS-SD ({})",
+            (
                 if self.mdns_active {
-                    "advertising"
+                    EngineAvailability::Active
                 } else {
-                    "standby"
-                }
+                    EngineAvailability::Standby
+                },
+                format!(
+                    "mDNS-SD ({})",
+                    if self.mdns_active {
+                        "advertising"
+                    } else {
+                        "standby"
+                    }
+                ),
             ),
-            format!("BLE GATT ({})", self.ble_gatt.label()),
-            format!("Wi-Fi Direct ({})", self.wifi_direct.label()),
-            format!("VideoCodec {:?} ({})", self.video_codec, self.video_backend),
-            format!("KVM ({})", self.kvm_backend),
-            format!("Clipboard Guard ({})", self.clipboard_guard),
+            (
+                self.ble_gatt.clone(),
+                format!("BLE GATT ({})", self.ble_gatt.label()),
+            ),
+            (
+                self.wifi_direct.clone(),
+                format!("Wi-Fi Direct ({})", self.wifi_direct.label()),
+            ),
+            (
+                EngineAvailability::Active,
+                format!("VideoCodec {:?} ({})", self.video_codec, self.video_backend),
+            ),
+            (
+                EngineAvailability::Active,
+                format!("KVM ({})", self.kvm_backend),
+            ),
+            (
+                EngineAvailability::Active,
+                format!("Clipboard Guard ({})", self.clipboard_guard),
+            ),
         ];
-        list.truncate(MAX_DIAGNOSTIC_ENGINES);
-        for item in &mut list {
-            if item.len() > MAX_NAME_BYTES {
-                item.truncate(MAX_NAME_BYTES);
-            }
+        entries.truncate(MAX_DIAGNOSTIC_ENGINES);
+        for (_, item) in &mut entries {
+            *item = truncate_utf8(item, MAX_NAME_BYTES);
         }
-        list
+        entries
+    }
+
+    #[must_use]
+    pub fn to_engines_in_use(&self) -> Vec<String> {
+        self.to_engine_entries()
+            .into_iter()
+            .map(|(_, item)| item)
+            .collect()
     }
 
     #[must_use]
@@ -134,15 +172,95 @@ pub trait TransportProbe: Send + Sync {
         (EngineAvailability::Standby, EngineAvailability::Standby)
     }
 
+    fn probe_offnet_async(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = (EngineAvailability, EngineAvailability)> + Send + '_>> {
+        Box::pin(std::future::ready(self.probe_offnet()))
+    }
+
     fn active_video_backend(&self) -> (VideoCodec, String) {
-        (VideoCodec::RawRgba8, "RawRgba8/Png".to_string())
+        let caps = konnext_platform::video_codec::probe_codec_capabilities();
+        let codec = caps
+            .supported_codecs
+            .first()
+            .copied()
+            .unwrap_or(VideoCodec::H264);
+        (codec, caps.backend_name)
     }
 }
 
 #[derive(Debug, Default)]
 pub struct DefaultTransportProbe;
 
-impl TransportProbe for DefaultTransportProbe {}
+impl TransportProbe for DefaultTransportProbe {
+    fn probe_offnet(&self) -> (EngineAvailability, EngineAvailability) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current()
+            && handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+        {
+            return tokio::task::block_in_place(|| handle.block_on(probe_real_offnet_adapters()));
+        }
+        (EngineAvailability::Standby, EngineAvailability::Standby)
+    }
+
+    fn probe_offnet_async(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = (EngineAvailability, EngineAvailability)> + Send + '_>> {
+        Box::pin(probe_real_offnet_adapters())
+    }
+}
+
+async fn probe_real_offnet_adapters() -> (EngineAvailability, EngineAvailability) {
+    let ble_fut = tokio::time::timeout(Duration::from_millis(1200), probe_ble_availability());
+    let wfd_fut = tokio::time::timeout(
+        Duration::from_millis(1200),
+        probe_wifi_direct_availability(),
+    );
+    let (ble_res, wfd_res) = tokio::join!(ble_fut, wfd_fut);
+    let ble = ble_res.unwrap_or_else(|_| EngineAvailability::Unavailable("probe timeout".into()));
+    let wfd = wfd_res.unwrap_or_else(|_| EngineAvailability::Unavailable("probe timeout".into()));
+    (ble, wfd)
+}
+
+async fn probe_ble_availability() -> EngineAvailability {
+    match konnext_net::ble_transport::probe_ble_adapters().await {
+        Ok(adapters) if adapters.iter().any(|a| a.powered) => EngineAvailability::Active,
+        Ok(adapters) if !adapters.is_empty() => EngineAvailability::Standby,
+        Ok(_) => {
+            if let Some(st) = probe_ble_bluez_fallback().await {
+                return st;
+            }
+            EngineAvailability::Unavailable("no BLE adapter".to_string())
+        }
+        Err(err) => {
+            if let Some(st) = probe_ble_bluez_fallback().await {
+                return st;
+            }
+            EngineAvailability::Unavailable(truncate_utf8(&err.to_string(), 48))
+        }
+    }
+}
+
+async fn probe_ble_bluez_fallback() -> Option<EngineAvailability> {
+    #[cfg(target_os = "linux")]
+    if let Ok(bz) = konnext_net::ble_transport::probe_bluez_dbus_adapters().await {
+        if bz.iter().any(|a| a.powered) {
+            return Some(EngineAvailability::Active);
+        }
+        if !bz.is_empty() {
+            return Some(EngineAvailability::Standby);
+        }
+    }
+    None
+}
+
+async fn probe_wifi_direct_availability() -> EngineAvailability {
+    match konnext_net::wifi_direct::probe_wifi_direct().await {
+        Ok(caps) if caps.p2p_supported || caps.softap_supported => EngineAvailability::Active,
+        Ok(caps) if !caps.interface_names.is_empty() => EngineAvailability::Standby,
+        Ok(_) => EngineAvailability::Unavailable("no P2P/AP interface".to_string()),
+        Err(err) => EngineAvailability::Unavailable(truncate_utf8(&err.to_string(), 48)),
+    }
+}
 
 #[must_use]
 pub const fn default_kvm_backend_label() -> &'static str {

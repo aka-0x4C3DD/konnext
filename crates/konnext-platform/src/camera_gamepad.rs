@@ -812,6 +812,11 @@ impl VirtualGamepadSession {
         }
     }
 
+    #[must_use]
+    pub fn active_count(&self) -> usize {
+        self.tracker.active_count()
+    }
+
     /// Release and tear down any virtual controllers idle longer than `tracker.timeout()`.
     pub fn sweep_idle(&mut self) -> Vec<GamepadReleaseDirective> {
         let released = self.tracker.poll_expired();

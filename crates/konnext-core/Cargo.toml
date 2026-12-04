@@ -12,6 +12,7 @@ konnext-proto = { version = "0.1.0", path = "../konnext-proto" }
 konnext-net = { version = "0.1.0", path = "../konnext-net" }
 konnext-platform = { version = "0.1.0", path = "../konnext-platform" }
 tokio.workspace = true
+bytes.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 blake3.workspace = true

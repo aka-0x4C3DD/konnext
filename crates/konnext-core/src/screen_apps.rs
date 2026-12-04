@@ -15,8 +15,12 @@ use konnext_net::error::NetError;
 use konnext_platform::app_windows;
 use konnext_platform::error::PlatformError;
 use konnext_platform::screen_capture::{self, CapturedFrame};
+use konnext_platform::video_codec::{VideoDecoder, VideoEncoder};
 use konnext_platform::virtual_display::VirtualDisplayManager;
 use konnext_proto::error::ProtoError;
+use konnext_proto::media::{
+    StreamPlaybackMode, VideoFrameMeta, VideoKeyframeRequest, VideoStreamConfig,
+};
 use konnext_proto::message::{Envelope, MAX_CONTROL_FRAME_BYTES, decode_envelope, encode_envelope};
 use konnext_proto::screen::{
     AnnotationAction, AppWindowList, FrameFormat, MAX_FRAME_PAYLOAD_BYTES, MoveWindowCommand,
@@ -188,6 +192,7 @@ impl AnnotationBoard {
 #[derive(Debug, Default)]
 pub struct ViewerSessions {
     mirroring: HashMap<Uuid, ScreenSource>,
+    video_streams: HashMap<Uuid, VideoStreamConfig>,
     requested_windows: HashSet<u64>,
     apps_open: bool,
 }
@@ -207,6 +212,19 @@ impl ViewerSessions {
             return Err(ScreenAppsError::Unsolicited("too many concurrent streams"));
         }
         self.mirroring.insert(start.stream_id, start.source);
+        Ok(())
+    }
+
+    /// Record a codec-negotiated video mirroring stream before `VideoStreamStart` is sent.
+    pub fn request_video_stream(&mut self, cfg: &VideoStreamConfig) -> Result<(), ScreenAppsError> {
+        cfg.validate()?;
+        if !self.mirroring.contains_key(&cfg.stream_id)
+            && self.mirroring.len() >= MAX_STREAMS_PER_PEER
+        {
+            return Err(ScreenAppsError::Unsolicited("too many concurrent streams"));
+        }
+        self.mirroring.insert(cfg.stream_id, cfg.source);
+        self.video_streams.insert(cfg.stream_id, cfg.clone());
         Ok(())
     }
 
@@ -231,6 +249,7 @@ impl ViewerSessions {
 
     pub fn end_mirroring(&mut self, stream_id: Uuid) {
         self.mirroring.remove(&stream_id);
+        self.video_streams.remove(&stream_id);
     }
 
     pub fn end_apps(&mut self) {
@@ -238,6 +257,22 @@ impl ViewerSessions {
         self.requested_windows.clear();
         self.mirroring
             .retain(|_, s| matches!(s, ScreenSource::Monitor { .. }));
+        self.video_streams
+            .retain(|_, c| matches!(c.source, ScreenSource::Monitor { .. }));
+    }
+
+    /// Accept a codec-encoded video frame header only for a requested `VideoStreamStart`.
+    pub fn accept_video_frame_meta(
+        &self,
+        meta: &VideoFrameMeta,
+    ) -> Result<ScreenSource, ScreenAppsError> {
+        meta.validate()?;
+        self.video_streams
+            .get(&meta.stream_id)
+            .map(|cfg| cfg.source)
+            .ok_or(ScreenAppsError::Unsolicited(
+                "video frame for a stream we never requested",
+            ))
     }
 
     /// Accept a frame header only for a requested stream (or a requested window stream inside an
@@ -295,8 +330,12 @@ impl ViewerSessions {
 pub enum HostOutcome {
     /// Send this envelope back on the control stream.
     Reply(Envelope),
-    /// Begin streaming frames with [`run_capture_stream`].
+    /// Begin streaming raw/PNG frames with [`run_capture_stream`].
     StartStream(ScreenStreamStart),
+    /// Begin or reconfigure an H.264/H.265/Raw video stream with [`run_video_capture_stream`].
+    StartVideoStream(VideoStreamConfig),
+    /// Force an immediate IDR keyframe on an active video stream.
+    RequestKeyframe(VideoKeyframeRequest),
     /// Stop the stream with this id.
     StopStream(Uuid),
     /// Request fully handled, nothing to send.
@@ -367,6 +406,8 @@ impl ScreenHost {
                 | Envelope::VirtualDisplay(_)
                 | Envelope::AppWindowListRequest
                 | Envelope::MoveWindow(_)
+                | Envelope::VideoStreamStart(_)
+                | Envelope::VideoKeyframeRequest(_)
         );
         if !is_screen_req || !env.is_host_request() {
             return Err(ScreenAppsError::Unsolicited("not a screen host request"));
@@ -400,6 +441,31 @@ impl ScreenHost {
                     "screen stream started"
                 );
                 Ok(HostOutcome::StartStream(start.clone()))
+            }
+            Envelope::VideoStreamStart(cfg) => {
+                cfg.validate()?;
+                if !self.streams.contains(&cfg.stream_id)
+                    && self.streams.len() >= MAX_STREAMS_PER_PEER
+                {
+                    return Err(ScreenAppsError::Unsolicited("too many concurrent streams"));
+                }
+                self.streams.insert(cfg.stream_id);
+                tracing::info!(
+                    stream_id = %cfg.stream_id,
+                    source = ?cfg.source,
+                    mode = ?cfg.playback_mode,
+                    fps = cfg.max_fps,
+                    "video stream configured"
+                );
+                Ok(HostOutcome::StartVideoStream(cfg.clone()))
+            }
+            Envelope::VideoKeyframeRequest(req) => {
+                if !self.streams.contains(&req.stream_id) {
+                    return Err(ScreenAppsError::Unsolicited(
+                        "keyframe request for unknown stream",
+                    ));
+                }
+                Ok(HostOutcome::RequestKeyframe(*req))
             }
             Envelope::ScreenStreamStop(stop) => {
                 self.streams.remove(&stop.stream_id);
@@ -746,6 +812,113 @@ pub async fn run_capture_stream(
             .await
             .map_err(|e| NetError::Connection(e.to_string()))?;
         write_frame(&mut uni, &start, seq, &frame).await?;
+        uni.finish()
+            .map_err(|e| NetError::Connection(e.to_string()))?;
+        seq += 1;
+        tokio::select! {
+            () = tokio::time::sleep(period) => {}
+            _ = stop.changed() => {}
+        }
+    }
+}
+
+fn crop_even_rgba(frame: &CapturedFrame, max_w: u32, max_h: u32) -> (u32, u32, Vec<u8>) {
+    let fitted = frame.downscale_to_fit(max_w.max(2), max_h.max(2));
+    if fitted.width >= 2
+        && fitted.height >= 2
+        && fitted.width.is_multiple_of(2)
+        && fitted.height.is_multiple_of(2)
+    {
+        return (fitted.width, fitted.height, fitted.rgba);
+    }
+    if fitted.width < 2 || fitted.height < 2 {
+        return (2, 2, vec![0u8; 2 * 2 * 4]);
+    }
+    let w = (fitted.width & !1).max(2);
+    let h = (fitted.height & !1).max(2);
+    let src_stride = (fitted.width as usize) * 4;
+    let dst_stride = (w as usize) * 4;
+    let mut out = Vec::with_capacity(dst_stride * (h as usize));
+    for row in 0..(h as usize) {
+        let start = row * src_stride;
+        out.extend_from_slice(&fitted.rgba[start..start + dst_stride]);
+    }
+    (w, h, out)
+}
+
+/// Encode `frame` via `encoder` (H.264/H.265/Raw) and write `Envelope::VideoFrame` + payload on
+/// a fresh uni stream.
+pub async fn write_video_frame<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    encoder: &mut VideoEncoder,
+    cfg: &VideoStreamConfig,
+    seq: u64,
+    frame: &CapturedFrame,
+    timestamp_ms: u64,
+) -> Result<(), ScreenAppsError> {
+    let (even_w, even_h, rgba) = crop_even_rgba(frame, cfg.max_width, cfg.max_height);
+    let (meta, payload) =
+        encoder.encode_frame_meta(cfg.stream_id, seq, even_w, even_h, &rgba, timestamp_ms)?;
+    write_header(w, &Envelope::VideoFrame(meta)).await?;
+    w.write_all(&payload).await?;
+    Ok(())
+}
+
+/// Read, BLAKE3-verify, and decode one `Envelope::VideoFrame` payload into a [`ReceivedFrame`].
+pub async fn read_video_frame_payload<R: AsyncRead + Unpin>(
+    r: &mut R,
+    decoder: &mut VideoDecoder,
+    source: ScreenSource,
+    meta: &VideoFrameMeta,
+) -> Result<Option<ReceivedFrame>, ScreenAppsError> {
+    meta.validate()?;
+    checked_rgba_len(meta.width, meta.height)?;
+    let len = usize::try_from(meta.payload_len)
+        .map_err(|_| ScreenAppsError::Frame("video payload length overflows".into()))?;
+    let mut payload = vec![0u8; len];
+    r.read_exact(&mut payload).await?;
+    let out = decoder.decode_meta(meta, &payload)?;
+    Ok(out.map(|d| ReceivedFrame {
+        stream_id: meta.stream_id,
+        seq: meta.seq,
+        source,
+        width: d.width,
+        height: d.height,
+        rgba: d.rgba,
+    }))
+}
+
+/// Capture `config.source`, encode frames with hardware/OpenH264 codec negotiation, honor dynamic
+/// `StreamPlaybackMode` changes and [`VideoKeyframeRequest`] IDR requests, and send uni streams.
+pub async fn run_video_capture_stream(
+    conn: &quinn::Connection,
+    config: VideoStreamConfig,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+    mut mode_rx: tokio::sync::watch::Receiver<StreamPlaybackMode>,
+    mut keyframe_rx: tokio::sync::mpsc::UnboundedReceiver<VideoKeyframeRequest>,
+    backend: CaptureBackend,
+) -> Result<(), ScreenAppsError> {
+    let mut encoder = VideoEncoder::from_config(&config)?;
+    let period = Duration::from_millis(1000 / u64::from(config.max_fps.max(1)));
+    let start_instant = std::time::Instant::now();
+    let mut seq = 0u64;
+    loop {
+        if *stop.borrow() {
+            return Ok(());
+        }
+        if mode_rx.has_changed().unwrap_or(false) {
+            encoder.set_playback_mode(*mode_rx.borrow_and_update());
+        }
+        while let Ok(req) = keyframe_rx.try_recv() {
+            let _ = encoder.request_keyframe(&req);
+        }
+        let frame = backend.grab(config.source).await?;
+        let ts_ms = u64::try_from(start_instant.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let mut uni = conn
+            .open_uni()
+            .await
+            .map_err(|e| NetError::Connection(e.to_string()))?;
+        write_video_frame(&mut uni, &mut encoder, &config, seq, &frame, ts_ms).await?;
         uni.finish()
             .map_err(|e| NetError::Connection(e.to_string()))?;
         seq += 1;

@@ -1,6 +1,6 @@
 # Konnext — Master Architecture & Phased Plan
 
-**Current Status:** Phases 0–2 (`feat/phase-1-desktop-core`, `feat/phase-2-media-virtual` @ `4d932fe`) **complete & verified** across 19 desktop pages and 4-tier real CI; **`TwinDesk v3.3.2` full parity audit locked** (`30` in-scope modules; **Konnext Web & legacy Electron wire compat excluded**); ready for **Phase 2.5 (`feat/phase-2.5-desktop-deep-parity`: Desktop Deep Parity & Cross-OS Drivers)**.
+**Current Status:** Phases 0–2.5 (`feat/phase-1-desktop-core`, `feat/phase-2-media-virtual`, `feat/phase-2.5-desktop-deep-parity`) **complete & verified** across 20 desktop modules, 7-language `i18n`, H.264/hardware video codecs, BLE GATT + Wi-Fi Direct off-network transports, Windows/macOS virtual drivers, encrypted persistent clipboard, shell/SSH hooks, and 4-tier real CI; ready for **Phase 3 (`feat/phase-3-mobile-slint`: Mobile & TV Slint apps)**.
 
 ---
 
@@ -124,7 +124,7 @@ flowchart TD
   - `Mirroring` (receive screen + laser pointer/pen overlay), `Share screen` (extended displays + up to 10 virtual displays on Linux X11/Mutter), `Apps` (remote app windows + Move Windows).
   - `File Sharing › Konnext Drive & Shared Folders` (up to 10 folders, `{ device_id: counter }` version vectors + BLAKE3 hash, conflict copies `name (conflict from Device YYYY-MM-DD HHMM).ext`, deletions never beat edits, OS Trash instead of `unlink`).
   - `Mount` (WebDAV/SFTP/FUSE), `Audio` (bidirectional `cpal` sound/mic + per-app mixer + MPRIS Now Playing), `Camera & Controller` (`New` badge: Linux V4L2/v4l2loopback camera + `gilrs`/uinput gamepad), and remote `Terminal` (OS PTY over QUIC, opt-in ACL + host toggle).
-- **Phase 2.5 (`feat/phase-2.5-desktop-deep-parity` — Next):** Complete desktop-to-desktop `TwinDesk v3.3.2` sub-feature parity & Windows/macOS virtual drivers before mobile:
+- **Phase 2.5 (`feat/phase-2.5-desktop-deep-parity` — Complete):** Complete desktop-to-desktop `TwinDesk v3.3.2` sub-feature parity & Windows/macOS virtual drivers before mobile:
   1. **Hardware Media Codecs & Multi-Window UI (`iced::daemon`):** Per-OS hardware H.264/H.265 codecs (`VideoToolbox` macOS, `MediaFoundation` MFT Windows, `VA-API`/FFmpeg Linux) + BSD `openh264` fallback up to 4K (`Fastest/Smooth/Steady` quality modes); stylus/pen pressure/tilt/eraser in viewers; standalone `Mirroring` viewer window; native per-app OS windows (`Apps`, Dock/taskbar-friendly); floating `Shake-to-open File Shelf`.
   2. **Off-Network Desktop Transports:** Bluetooth LE (`blepipe` GATT discovery, SPAKE2+AEAD session, low-jitter BLE KVM fallback) and on-demand Wi-Fi Direct / SoftAP (`netlink`) over `PeerTransport`.
   3. **Windows & macOS Virtual Drivers + Media/Camera Polish:** Windows `ViGEmBus` Xbox 360/DS4 virtual pad + Windows IDD virtual display + MediaFoundation/DirectShow virtual camera + SMTC Now Playing; macOS `CGVirtualDisplay` + `CMIOExtension` virtual camera + MediaRemote/CoreAudio Now Playing (send-only gamepad per Apple HID entitlement limits); 2-tab `Camera | Controller` page with 30s idle auto-release.
@@ -133,7 +133,7 @@ flowchart TD
      - `Mouse` & `Keyboard`: `v3.3.2` portal return-modifier (`Going there / Coming back / Both`), Shake-mouse-to-find-pointer, trackpad gestures (Swipes/Pinch/Show Desktop) + brightness/media key forwarding, Emergency Return global shortcut (`Ctrl+Alt+Cmd+Esc`), 2–4 key per-device Jump recorder.
      - `Files`, `Clipboard` & `Notifications`: drag files/windows across screen edge (`Right Ctrl`/`Right Cmd`), `Ctrl+Alt+C/V` selected-file copy/paste, Finder/Explorer/Nautilus/Dolphin `"Send with Konnext"` menu hooks, end-to-end PNG clipboard image sync + encrypted Keyring-sealed persistent clipboard history (`1d–1y` TTL), inline notification Reply/Action/Progress popups.
      - `Terminal`, `Debug` & `i18n`: optional `ssh konnext` `~/.ssh/config` setup helper, `Debug` global page (`Engines in use` + redacted peer diagnostics), and all 7 TwinDesk languages (`en`, `de`, `es`, `pt-BR`, `ru`, `tr`, `zh-CN`) with OS locale auto-detect + `General › Language`.
-- **Phase 3 (`feat/phase-3-mobile-slint`):**
+- **Phase 3 (`feat/phase-3-mobile-slint` — Next):**
   - `konnext-mobile` (`slint 1.19` Android 10+ Material 3 bottom tabs / tablet split & iOS/iPadOS 16+ Cupertino) & `konnext-tv` (Android TV D-pad viewer/files/cursor).
   - Desktop Phone-scoped pages (`Messages` SMS/MMS/RCS + WhatsApp/Instagram/Telegram reply, `Calls` + incoming call popup & Bluetooth HFP headset & media auto-pause, `Photos` gallery + v3.3 album Photo Backup, `Phone Files` + quiet auto-mount, `Phone Screen` mirror/extend + v3.3.2 pinch-zoom touchpad, `Phone Apps` standalone windows + APK push + Wireless Debugging wizard + Standard vs Full APK split).
   - Kotlin/JNI Android bridge & Swift/UniFFI iOS bridge: **PhoneNet** (phone internet sharing without hotspot/root), **Phone-to-Phone** mode, BLE GATT iOS background wake + Android BT HID gamepad, USB keyboard layout passthrough, Android/iOS Share Sheets & Shortcuts/Back Tap, Android Quick Settings tiles, Slint 7-language `i18n`, and F-Droid reproducible build.

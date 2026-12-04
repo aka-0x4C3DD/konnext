@@ -206,12 +206,15 @@ impl GamepadCardItem {
     }
 }
 
-/// Availability of local virtual gamepad injection (`/dev/uinput` on Linux).
+/// Availability of local virtual gamepad injection (`/dev/uinput` on Linux, `ViGEmBus` on Windows).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum GamepadInjectorState {
     #[default]
     Ready,
     Unavailable {
+        reason: String,
+    },
+    SendOnlyMacOs {
         reason: String,
     },
     UnsupportedOs {
@@ -689,7 +692,7 @@ fn injector_status_row(
         GamepadInjectorState::Ready => settings_row(
             tokens,
             "Incoming peer controller target",
-            "Virtual gamepad (/dev/uinput) ready to replay remote controller input.",
+            "Virtual gamepad driver ready to replay remote controller input.",
             badge(tokens, "Ready", tokens.success),
         ),
         GamepadInjectorState::Unavailable { reason } => settings_row(
@@ -697,6 +700,12 @@ fn injector_status_row(
             "Incoming peer controller target unavailable",
             reason.as_str(),
             badge(tokens, "Permission needed", tokens.warning),
+        ),
+        GamepadInjectorState::SendOnlyMacOs { reason } => settings_row(
+            tokens,
+            "Controller forwarding is send-only on macOS",
+            reason.as_str(),
+            badge(tokens, "Send-only (macOS)", tokens.text_muted),
         ),
         GamepadInjectorState::UnsupportedOs { reason } => settings_row(
             tokens,

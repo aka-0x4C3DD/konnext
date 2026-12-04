@@ -26,6 +26,12 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
         vec![
             settings_row(
                 tokens,
+                "This Device Battery",
+                "Host battery telemetry shared with paired peers",
+                battery_badge(tokens, locale, app.local_battery.as_ref()),
+            ),
+            settings_row(
+                tokens,
                 t(locale, TextKey::NavDrop),
                 format!(
                     "{} persistent notes & snippets synced across desks",
@@ -270,8 +276,15 @@ fn peer_battery_badge(
     tokens: ThemeTokens,
     peer_fp: konnext_proto::identity::CertFingerprint,
 ) -> Element<'_, Message> {
-    let locale = app.locale();
-    let Some(bat) = app.peer_batteries.get(&peer_fp) else {
+    battery_badge(tokens, app.locale(), app.peer_batteries.get(&peer_fp))
+}
+
+fn battery_badge<'a>(
+    tokens: ThemeTokens,
+    locale: konnext_core::i18n::Locale,
+    bat: Option<&konnext_proto::desktop_deep::PeerBatteryStatus>,
+) -> Element<'a, Message> {
+    let Some(bat) = bat else {
         return badge(
             tokens,
             t(locale, TextKey::BatteryAcPower),

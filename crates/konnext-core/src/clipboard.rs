@@ -416,6 +416,35 @@ pub trait ClipboardKeyProvider: Send + Sync {
     fn load_or_create_key(&self) -> Result<Zeroizing<[u8; 32]>, CoreError>;
 }
 
+/// Loads or creates the 32-byte clipboard AEAD key from the OS keyring (`keyring`), falling
+/// back to a `0600` key file in `fallback_dir` only when no keyring service is available.
+#[derive(Debug, Clone)]
+pub struct KeyringClipboardKeyProvider {
+    profile: String,
+    fallback_dir: PathBuf,
+}
+
+impl KeyringClipboardKeyProvider {
+    #[must_use]
+    pub fn new(profile: impl Into<String>, fallback_dir: PathBuf) -> Self {
+        Self {
+            profile: profile.into(),
+            fallback_dir,
+        }
+    }
+}
+
+impl ClipboardKeyProvider for KeyringClipboardKeyProvider {
+    fn load_or_create_key(&self) -> Result<Zeroizing<[u8; 32]>, CoreError> {
+        Ok(
+            konnext_platform::persistent_clipboard::load_or_create_clipboard_key(
+                &self.profile,
+                &self.fallback_dir,
+            )?,
+        )
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LocalKeyFileProvider {
     key_path: PathBuf,

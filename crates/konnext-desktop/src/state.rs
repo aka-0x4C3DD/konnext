@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use iced::widget::qr_code;
 use iced::window;
@@ -11,15 +12,18 @@ use konnext_core::engine::{DiscoveredPeer, EngineHandle, EngineSnapshot};
 use konnext_core::i18n::{LanguagePreference, Locale, TextKey, t};
 use konnext_core::kvm::PeerDockPlacement;
 use konnext_core::kvm_deep::{
-    GamepadIdleWatchdog, JumpChordRecorder, ShakeDetector, ShakeToOpenShelfDetector,
-    ShellHookDriver as _, ShellHookStatus, UserSpaceShellHookDriver, UserSshConfigDriver,
+    GamepadIdleWatchdog, JumpChordRecorder, PlatformShellHookDriver, PlatformSshConfigDriver,
+    ShakeDetector, ShakeToOpenShelfDetector, ShellHookDriver, ShellHookStatus, SshConfigDriver,
 };
 use konnext_core::modmap::{EdgeDragKey, EdgeGateModifier, LogicalMod};
 use konnext_core::modules::ToggleableModule;
 use konnext_core::notifications::{AppRuleMode, MirroredNotification};
 use konnext_core::shelf::{FileShelfState, TransferRecord};
 use konnext_core::store::{AppConfig, ColorModePreference, PairedPeer, ThemePreference};
-use konnext_platform::camera_gamepad::{GamepadReader, VirtualCameraWriter};
+use konnext_platform::camera_gamepad::{
+    GamepadInjectorState as PlatformGamepadInjectorState, GamepadReader, VirtualCameraWriter,
+    probe_gamepad_injector_state,
+};
 use konnext_platform::display_kvm::MonitorInfo;
 use konnext_platform::mount_fs::MountCommand;
 use konnext_platform::theme::DetectedTheme;
@@ -643,7 +647,7 @@ pub(crate) fn probe_initial_camera_state() -> (CameraControllerViewState, Option
         status: PageLoadState::Ready,
         ..CameraControllerViewState::default()
     };
-    match konnext_platform::camera_gamepad::enumerate_cameras() {
+    match konnext_platform::win_mac_drivers::enumerate_system_cameras() {
         Ok(devs) => {
             state.cameras = devs
                 .into_iter()
@@ -659,26 +663,7 @@ pub(crate) fn probe_initial_camera_state() -> (CameraControllerViewState, Option
             state.status = PageLoadState::Error(err.to_string());
         }
     }
-    state.virtual_camera = match konnext_platform::camera_gamepad::find_virtual_cameras() {
-        Ok(list) => list.into_iter().next().map_or_else(
-            || VirtualCameraState::DriverMissing {
-                install_hint: V4L2LOOPBACK_INSTALL_HINT.to_owned(),
-            },
-            |dev| VirtualCameraState::Ready {
-                device_path: dev.path.display().to_string(),
-                card_name: dev.card,
-                format_label: "YUYV 4:2:2".to_owned(),
-            },
-        ),
-        Err(konnext_platform::camera_gamepad::CameraError::Unsupported { what }) => {
-            VirtualCameraState::UnsupportedOs {
-                reason: what.to_owned(),
-            }
-        }
-        Err(err) => VirtualCameraState::Error {
-            message: err.to_string(),
-        },
-    };
+    state.virtual_camera = probe_initial_virtual_camera();
 
     let reader = GamepadReader::new().ok();
     if let Some(r) = &reader {
@@ -688,17 +673,87 @@ pub(crate) fn probe_initial_camera_state() -> (CameraControllerViewState, Option
             .map(|p| GamepadCardItem::from_info(p, false))
             .collect();
     }
+    state.injector = match probe_gamepad_injector_state() {
+        PlatformGamepadInjectorState::Ready => {
+            crate::views::camera_controller::GamepadInjectorState::Ready
+        }
+        PlatformGamepadInjectorState::Unavailable { reason } => {
+            crate::views::camera_controller::GamepadInjectorState::Unavailable { reason }
+        }
+        PlatformGamepadInjectorState::SendOnlyMacOs { reason } => {
+            crate::views::camera_controller::GamepadInjectorState::SendOnlyMacOs { reason }
+        }
+        PlatformGamepadInjectorState::UnsupportedOs { reason } => {
+            crate::views::camera_controller::GamepadInjectorState::UnsupportedOs { reason }
+        }
+    };
+    (state, reader)
+}
+
+fn probe_initial_virtual_camera() -> VirtualCameraState {
     #[cfg(target_os = "linux")]
     {
-        state.injector = probe_linux_uinput_path(std::path::Path::new("/dev/uinput"));
+        match konnext_platform::camera_gamepad::find_virtual_cameras() {
+            Ok(list) => list.into_iter().next().map_or_else(
+                || VirtualCameraState::DriverMissing {
+                    install_hint: V4L2LOOPBACK_INSTALL_HINT.to_owned(),
+                },
+                |dev| VirtualCameraState::Ready {
+                    device_path: dev.path.display().to_string(),
+                    card_name: dev.card,
+                    format_label: "YUYV 4:2:2".to_owned(),
+                },
+            ),
+            Err(konnext_platform::camera_gamepad::CameraError::Unsupported { what }) => {
+                VirtualCameraState::UnsupportedOs {
+                    reason: what.to_owned(),
+                }
+            }
+            Err(err) => VirtualCameraState::Error {
+                message: err.to_string(),
+            },
+        }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
     {
-        state.injector = crate::views::camera_controller::GamepadInjectorState::UnsupportedOs {
-            reason: "Kernel virtual gamepad injection (/dev/uinput) is Linux-only.".to_owned(),
-        };
+        let status = konnext_platform::win_mac_drivers::probe_windows_virtual_camera();
+        if status.installed {
+            VirtualCameraState::Ready {
+                device_path: status.driver_name.to_owned(),
+                card_name: status.detail,
+                format_label: "MediaFoundation".to_owned(),
+            }
+        } else {
+            VirtualCameraState::DriverMissing {
+                install_hint: status
+                    .setup_hint
+                    .map_or(status.detail, |hint| format!("{} {hint}", status.detail)),
+            }
+        }
     }
-    (state, reader)
+    #[cfg(target_os = "macos")]
+    {
+        let status = konnext_platform::win_mac_drivers::probe_macos_cmio_camera();
+        if status.installed {
+            VirtualCameraState::Ready {
+                device_path: status.driver_name.to_owned(),
+                card_name: status.detail,
+                format_label: "CMIOExtension".to_owned(),
+            }
+        } else {
+            VirtualCameraState::DriverMissing {
+                install_hint: status
+                    .setup_hint
+                    .map_or(status.detail, |hint| format!("{} {hint}", status.detail)),
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        VirtualCameraState::UnsupportedOs {
+            reason: "Virtual camera output is unavailable on this OS.".to_owned(),
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -744,6 +799,7 @@ pub struct KonnextApp {
     pub placements: Vec<PeerDockPlacement>,
     pub peer_batteries: HashMap<CertFingerprint, PeerBatteryStatus>,
     pub local_battery: Option<PeerBatteryStatus>,
+    pub battery_poll_ticks: u8,
     pub peer_portal_modes: HashMap<CertFingerprint, PortalReturnMode>,
 
     // Pairing form & Troubleshooter
@@ -793,8 +849,9 @@ pub struct KonnextApp {
     // Files & Shelf & Drop
     pub shelf: FileShelfState,
     pub selected_file_candidates: Vec<PathBuf>,
+    pub shell_hook_driver: Arc<dyn ShellHookDriver>,
     pub shell_hook_status: ShellHookStatus,
-    pub ssh_config_driver: UserSshConfigDriver,
+    pub ssh_config_driver: Arc<dyn SshConfigDriver>,
     pub transfers: Vec<TransferRecord>,
     pub offer_always_auto_accept: bool,
     pub drop_items: Vec<DropItem>,
@@ -818,6 +875,7 @@ fn init_phase2_for_bootstrap(snap: &EngineSnapshot) -> Phase2DesktopState {
     let mut phase2 = Phase2DesktopState::from_snapshot(snap);
     let resolved_locale = snap.config.language.resolve();
     phase2.mirroring.locale = resolved_locale;
+    phase2.mirroring.codec = snap.engines_status.video_codec;
     phase2.share_screen.locale = resolved_locale;
     phase2.apps.locale = resolved_locale;
     phase2.mount.locale = resolved_locale;
@@ -844,12 +902,21 @@ impl KonnextApp {
         detected_theme: DetectedTheme,
         snap: EngineSnapshot,
     ) -> Self {
-        let phase2 = init_phase2_for_bootstrap(&snap);
+        let mut phase2 = init_phase2_for_bootstrap(&snap);
         let main_id = window::Id::unique();
         let jump_device_target = snap
             .peers
             .first()
             .map_or_else(|| "default".to_string(), |p| p.device_id.clone());
+        let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("konnext"));
+        let shell_hook_driver: Arc<dyn ShellHookDriver> = Arc::new(
+            PlatformShellHookDriver::sandboxed(snap.config_dir.join("shell-hooks"), exe_path),
+        );
+        let shell_hook_status = shell_hook_driver.status();
+        let ssh_config_driver: Arc<dyn SshConfigDriver> = Arc::new(PlatformSshConfigDriver::new(
+            snap.config_dir.join("ssh_config"),
+        ));
+        phase2.terminal.ssh_installed = ssh_config_driver.status().installed;
 
         Self {
             main_window: Some(main_id),
@@ -873,9 +940,9 @@ impl KonnextApp {
             jump_hotkey: snap.config.keyboard.jump_hotkey.clone(),
             emergency_return_draft: snap.config.keyboard.emergency_return_hotkey.clone(),
             device_name_draft: snap.config.device_name.clone(),
-            shell_hook_status: UserSpaceShellHookDriver::new(snap.config_dir.join("shell-hooks"))
-                .status(),
-            ssh_config_driver: UserSshConfigDriver::new(snap.config_dir.join("ssh_config")),
+            shell_hook_driver,
+            shell_hook_status,
+            ssh_config_driver,
             clip_history: snap.clipboard_history.into_iter().collect(),
             config_dir: snap.config_dir,
             config: snap.config,
@@ -890,6 +957,7 @@ impl KonnextApp {
             placements: Vec::new(),
             peer_batteries: HashMap::new(),
             local_battery: snap.local_battery,
+            battery_poll_ticks: 0,
             peer_portal_modes: HashMap::new(),
             host_sas: None,
             host_qr: None,
@@ -935,6 +1003,18 @@ impl KonnextApp {
             search_query: String::new(),
             banner: None,
         }
+    }
+
+    pub fn use_platform_user_drivers(&mut self) {
+        let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("konnext"));
+        let hook_driver: Arc<dyn ShellHookDriver> =
+            Arc::new(PlatformShellHookDriver::current_user(exe_path));
+        self.shell_hook_status = hook_driver.status();
+        self.shell_hook_driver = hook_driver;
+        let ssh_driver: Arc<dyn SshConfigDriver> =
+            Arc::new(PlatformSshConfigDriver::default_user_config());
+        self.phase2.terminal.ssh_installed = ssh_driver.status().installed;
+        self.ssh_config_driver = ssh_driver;
     }
 
     #[must_use]

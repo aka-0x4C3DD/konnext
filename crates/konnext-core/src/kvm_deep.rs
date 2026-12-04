@@ -3,12 +3,28 @@ use std::fs;
 use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, Ordering};
 
+use konnext_platform::audio_media::{control_now_playing, list_now_playing};
+use konnext_platform::battery_power::{execute_overview_action, probe_battery_status};
+use konnext_platform::display_kvm::{KvmInjector, connect_default_injector, enumerate_monitors};
+use konnext_platform::shell_hooks::{
+    ShellHookPaths, are_user_hooks_installed_at, install_current_os_hook, install_user_hooks_at,
+    is_current_os_hook_installed, remove_current_os_hook, remove_user_hooks_at,
+};
+use konnext_platform::ssh_config::{
+    SshHostConfig, default_ssh_config_path, remove_ssh_config, upsert_ssh_config,
+};
+use konnext_platform::stylus::{StylusInjector, TabletBounds, connect_default_stylus_injector};
 use konnext_proto::desktop_deep::{
     EdgeDragModifier, EdgeDragPayload, EdgeDragTransfer, MediaKeyAction, OverviewQuickAction,
     PeerBatteryStatus, TrackpadGesture,
 };
-use konnext_proto::message::{FileEntryMeta, KvmDatagram, ScreenEdge, StylusSample};
+use konnext_proto::media::{MprisAction, MprisControlCommand};
+use konnext_proto::message::{
+    FileEntryMeta, KvmDatagram, KvmReliableEvent, ScreenEdge, StylusSample,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -458,7 +474,7 @@ impl GamepadIdleWatchdog {
     }
 }
 
-// --- Clean Trait/Adapter Seams for Wave 3 Platform Integration ---
+// --- Real OS Driver Adapters ---
 
 pub trait DeepActionDriver: Send + Sync {
     fn on_trackpad_gesture(&self, _gesture: TrackpadGesture) -> Result<(), CoreError> {
@@ -472,12 +488,199 @@ pub trait DeepActionDriver: Send + Sync {
     fn on_stylus(&self, _sample: &StylusSample) -> Result<(), CoreError> {
         Ok(())
     }
+
+    fn revoke_or_disconnect_stylus(&self) {}
 }
 
-#[derive(Debug, Default)]
-pub struct DefaultDeepActionDriver;
+pub struct DefaultDeepActionDriver {
+    stylus_injector: Mutex<Option<Box<dyn StylusInjector>>>,
+    kvm_injector: Mutex<Option<Box<dyn KvmInjector>>>,
+    volume_pct: AtomicU8,
+}
 
-impl DeepActionDriver for DefaultDeepActionDriver {}
+impl Default for DefaultDeepActionDriver {
+    fn default() -> Self {
+        Self {
+            stylus_injector: Mutex::new(None),
+            kvm_injector: Mutex::new(None),
+            volume_pct: AtomicU8::new(50),
+        }
+    }
+}
+
+impl std::fmt::Debug for DefaultDeepActionDriver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DefaultDeepActionDriver")
+            .field("volume_pct", &self.volume_pct.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
+}
+
+impl DefaultDeepActionDriver {
+    fn with_kvm_injector(&self, f: impl FnOnce(&dyn KvmInjector) -> Result<(), CoreError>) {
+        let mut guard = self
+            .kvm_injector
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_none() {
+            match connect_default_injector() {
+                Ok(inj) => *guard = Some(inj),
+                Err(err) => {
+                    tracing::debug!("KVM injector unavailable for deep action: {err}");
+                    return;
+                }
+            }
+        }
+        if let Some(inj) = guard.as_deref()
+            && let Err(err) = f(inj)
+        {
+            tracing::debug!("KVM deep action injection error: {err}");
+            *guard = None;
+        }
+    }
+}
+
+fn send_combo(inj: &dyn KvmInjector, mods: &[u32], key: u32) -> Result<(), CoreError> {
+    for &m in mods {
+        inj.inject_reliable(&KvmReliableEvent::Key {
+            scancode: m,
+            pressed: true,
+            modifiers: 0,
+        })?;
+    }
+    inj.inject_reliable(&KvmReliableEvent::Key {
+        scancode: key,
+        pressed: true,
+        modifiers: 0,
+    })?;
+    inj.inject_reliable(&KvmReliableEvent::Key {
+        scancode: key,
+        pressed: false,
+        modifiers: 0,
+    })?;
+    for &m in mods.iter().rev() {
+        inj.inject_reliable(&KvmReliableEvent::Key {
+            scancode: m,
+            pressed: false,
+            modifiers: 0,
+        })?;
+    }
+    Ok(())
+}
+
+impl DeepActionDriver for DefaultDeepActionDriver {
+    fn on_trackpad_gesture(&self, gesture: TrackpadGesture) -> Result<(), CoreError> {
+        gesture.validate()?;
+        self.with_kvm_injector(|inj| match gesture {
+            TrackpadGesture::ShowDesktop => send_combo(inj, &[125], 32), // Super+D
+            TrackpadGesture::SwipeLeft => send_combo(inj, &[29, 56], 105), // Ctrl+Alt+Left
+            TrackpadGesture::SwipeRight => send_combo(inj, &[29, 56], 106), // Ctrl+Alt+Right
+            TrackpadGesture::SwipeUp => send_combo(inj, &[29, 56], 103), // Ctrl+Alt+Up
+            TrackpadGesture::SwipeDown => send_combo(inj, &[29, 56], 108), // Ctrl+Alt+Down
+            TrackpadGesture::PinchZoom { scale_delta_milli } => {
+                let dy = f32::from(scale_delta_milli) / 250.0;
+                inj.inject_reliable(&KvmReliableEvent::Key {
+                    scancode: 29,
+                    pressed: true,
+                    modifiers: 0,
+                })?;
+                let res = inj.inject_reliable(&KvmReliableEvent::Wheel { dx: 0.0, dy });
+                let _ = inj.inject_reliable(&KvmReliableEvent::Key {
+                    scancode: 29,
+                    pressed: false,
+                    modifiers: 0,
+                });
+                res.map_err(CoreError::from)
+            }
+        });
+        Ok(())
+    }
+
+    fn on_media_key(&self, action: MediaKeyAction) -> Result<(), CoreError> {
+        match action {
+            MediaKeyAction::PlayPause => {
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async {
+                        if let Ok(players) = list_now_playing().await
+                            && let Some(first) = players.first()
+                        {
+                            let _ = control_now_playing(&MprisControlCommand {
+                                player_id: first.player_id.clone(),
+                                action: MprisAction::PlayPause,
+                            })
+                            .await;
+                        }
+                    });
+                }
+                self.with_kvm_injector(|inj| send_combo(inj, &[], 164)); // KEY_PLAYPAUSE
+            }
+            MediaKeyAction::Mute => {
+                let _ = execute_overview_action(OverviewQuickAction::SetMasterVolume(0));
+            }
+            MediaKeyAction::VolumeUp => {
+                let next = self
+                    .volume_pct
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                        Some(v.saturating_add(5).min(100))
+                    })
+                    .unwrap_or(50)
+                    .saturating_add(5)
+                    .min(100);
+                let _ = execute_overview_action(OverviewQuickAction::SetMasterVolume(next));
+            }
+            MediaKeyAction::VolumeDown => {
+                let next = self
+                    .volume_pct
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                        Some(v.saturating_sub(5))
+                    })
+                    .unwrap_or(50)
+                    .saturating_sub(5);
+                let _ = execute_overview_action(OverviewQuickAction::SetMasterVolume(next));
+            }
+            MediaKeyAction::BrightnessUp => {
+                self.with_kvm_injector(|inj| send_combo(inj, &[], 225)); // KEY_BRIGHTNESSUP
+            }
+            MediaKeyAction::BrightnessDown => {
+                self.with_kvm_injector(|inj| send_combo(inj, &[], 224)); // KEY_BRIGHTNESSDOWN
+            }
+        }
+        Ok(())
+    }
+
+    fn on_stylus(&self, sample: &StylusSample) -> Result<(), CoreError> {
+        sample.validate()?;
+        let mut guard = self
+            .stylus_injector
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_none() {
+            let bounds = TabletBounds::from_monitors(&enumerate_monitors(), None);
+            match connect_default_stylus_injector(bounds) {
+                Ok(inj) => *guard = Some(inj),
+                Err(err) => {
+                    tracing::debug!("stylus OS injector unavailable: {err}");
+                    return Ok(());
+                }
+            }
+        }
+        if let Some(inj) = guard.as_mut()
+            && let Err(err) = inj.inject_sample(sample)
+        {
+            tracing::debug!("stylus sample injection failed: {err}");
+            *guard = None;
+        }
+        Ok(())
+    }
+
+    fn revoke_or_disconnect_stylus(&self) {
+        let mut guard = self
+            .stylus_injector
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = None;
+    }
+}
 
 pub trait HostControlDriver: Send + Sync {
     fn read_battery(&self) -> PeerBatteryStatus;
@@ -489,45 +692,12 @@ pub struct DefaultHostControlDriver;
 
 impl HostControlDriver for DefaultHostControlDriver {
     fn read_battery(&self) -> PeerBatteryStatus {
-        read_sysfs_battery().unwrap_or(PeerBatteryStatus {
-            present: false,
-            percent: 0,
-            charging: false,
-        })
+        probe_battery_status()
     }
 
     fn execute_overview_action(&self, action: OverviewQuickAction) -> Result<(), CoreError> {
-        action.validate()?;
-        tracing::info!(?action, "dispatched overview quick action on host seam");
-        Ok(())
+        execute_overview_action(action).map_err(CoreError::from)
     }
-}
-
-fn read_sysfs_battery() -> Option<PeerBatteryStatus> {
-    #[cfg(target_os = "linux")]
-    {
-        let dir = Path::new("/sys/class/power_supply");
-        let entries = fs::read_dir(dir).ok()?;
-        for entry in entries.flatten() {
-            let p = entry.path();
-            let kind = fs::read_to_string(p.join("type")).ok()?;
-            if kind.trim() != "Battery" {
-                continue;
-            }
-            let cap = fs::read_to_string(p.join("capacity"))
-                .ok()
-                .and_then(|s| s.trim().parse::<u8>().ok())?
-                .min(100);
-            let status = fs::read_to_string(p.join("status")).unwrap_or_default();
-            let charging = matches!(status.trim(), "Charging" | "Full");
-            return Some(PeerBatteryStatus {
-                present: true,
-                percent: cap,
-                charging,
-            });
-        }
-    }
-    None
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -812,6 +982,204 @@ impl SshConfigDriver for UserSshConfigDriver {
             let updated = strip_managed_ssh_block(&existing);
             fs::write(&self.config_path, updated.as_bytes())?;
         }
+        Ok(self.status())
+    }
+}
+
+#[derive(Debug, Clone)]
+enum HookMode {
+    CurrentUser,
+    Sandboxed(PathBuf),
+}
+
+/// Real cross-OS `"Send with Konnext"` user-space shell hook driver backed by
+/// [`konnext_platform::shell_hooks`] (Dolphin `.desktop`, Nautilus `0700`, macOS Finder
+/// `.workflow`, and Windows Explorer `HKCU\Software\Classes\*\shell\KonnextSend`).
+#[derive(Debug, Clone)]
+pub struct PlatformShellHookDriver {
+    exe_path: PathBuf,
+    mode: HookMode,
+}
+
+impl PlatformShellHookDriver {
+    #[must_use]
+    pub fn current_user(exe_path: PathBuf) -> Self {
+        Self {
+            exe_path,
+            mode: HookMode::CurrentUser,
+        }
+    }
+
+    #[must_use]
+    pub fn sandboxed(root: PathBuf, exe_path: PathBuf) -> Self {
+        Self {
+            exe_path,
+            mode: HookMode::Sandboxed(root),
+        }
+    }
+
+    fn backend_label() -> String {
+        if cfg!(target_os = "macos") {
+            "Finder Quick Action"
+        } else if cfg!(target_os = "windows") {
+            "Explorer Context Menu"
+        } else {
+            "Dolphin + Nautilus Context Hook"
+        }
+        .to_string()
+    }
+
+    fn artifact_path(&self) -> PathBuf {
+        match &self.mode {
+            HookMode::Sandboxed(root) => {
+                let paths = ShellHookPaths::in_root(root);
+                #[cfg(target_os = "macos")]
+                {
+                    paths.macos_workflow_dir
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    paths.kde_service_menu_file
+                }
+            }
+            HookMode::CurrentUser => {
+                if let Ok(paths) = ShellHookPaths::for_current_user() {
+                    #[cfg(target_os = "macos")]
+                    {
+                        paths.macos_workflow_dir
+                    }
+                    #[cfg(target_os = "windows")]
+                    {
+                        let _ = paths;
+                        PathBuf::from(r"HKCU\Software\Classes\*\shell\KonnextSend\command")
+                    }
+                    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                    {
+                        paths.kde_service_menu_file
+                    }
+                } else {
+                    PathBuf::from("Send with Konnext")
+                }
+            }
+        }
+    }
+}
+
+impl ShellHookDriver for PlatformShellHookDriver {
+    fn status(&self) -> ShellHookStatus {
+        let enabled = match &self.mode {
+            HookMode::CurrentUser => is_current_os_hook_installed(),
+            HookMode::Sandboxed(root) => {
+                are_user_hooks_installed_at(&ShellHookPaths::in_root(root))
+            }
+        };
+        ShellHookStatus {
+            enabled,
+            artifact_path: self.artifact_path(),
+            backend_label: Self::backend_label(),
+        }
+    }
+
+    fn set_enabled(&self, enabled: bool) -> Result<ShellHookStatus, CoreError> {
+        match &self.mode {
+            HookMode::CurrentUser => {
+                if enabled {
+                    install_current_os_hook(&self.exe_path)?;
+                } else {
+                    remove_current_os_hook()?;
+                }
+            }
+            HookMode::Sandboxed(root) => {
+                let paths = ShellHookPaths::in_root(root);
+                if enabled {
+                    install_user_hooks_at(&self.exe_path, &paths)?;
+                } else {
+                    remove_user_hooks_at(&paths)?;
+                }
+            }
+        }
+        Ok(self.status())
+    }
+}
+
+/// Managed `~/.ssh/config` `Host konnext` block driver backed by [`konnext_platform::ssh_config`].
+#[derive(Debug, Clone)]
+pub struct PlatformSshConfigDriver {
+    config_path: PathBuf,
+}
+
+impl PlatformSshConfigDriver {
+    #[must_use]
+    pub fn new(config_path: PathBuf) -> Self {
+        Self { config_path }
+    }
+
+    #[must_use]
+    pub fn default_user_config() -> Self {
+        let path = default_ssh_config_path()
+            .unwrap_or_else(|_| UserSshConfigDriver::default_user_config().config_path);
+        Self::new(path)
+    }
+}
+
+impl SshConfigDriver for PlatformSshConfigDriver {
+    fn status(&self) -> SshConfigStatus {
+        let Ok(raw) = fs::read_to_string(&self.config_path) else {
+            return SshConfigStatus {
+                installed: false,
+                config_path: self.config_path.clone(),
+                host: None,
+                port: None,
+            };
+        };
+        let mut inside = false;
+        let mut host = None;
+        let mut port = None;
+        for line in raw.lines() {
+            let t = line.trim();
+            if t == "# >>> konnext managed ssh block" {
+                inside = true;
+            } else if t == "# <<< konnext managed ssh block" {
+                break;
+            } else if inside {
+                if let Some(h) = t.strip_prefix("HostName ") {
+                    host = Some(h.trim().to_string());
+                } else if let Some(p) = t.strip_prefix("Port ") {
+                    port = p.trim().parse::<u16>().ok();
+                }
+            }
+        }
+        SshConfigStatus {
+            installed: inside && host.is_some() && port.is_some(),
+            config_path: self.config_path.clone(),
+            host,
+            port,
+        }
+    }
+
+    fn install(
+        &self,
+        host: &str,
+        port: u16,
+        identity_file: Option<&Path>,
+    ) -> Result<SshConfigStatus, CoreError> {
+        let host_ip = validate_private_ssh_host(host)?;
+        upsert_ssh_config(
+            &self.config_path,
+            &SshHostConfig {
+                host_alias: "konnext".to_string(),
+                host_ip,
+                port,
+                user: "konnext".to_string(),
+                identity_file: identity_file.map(Path::to_path_buf),
+                allow_tailscale_cgnat: true,
+            },
+        )?;
+        Ok(self.status())
+    }
+
+    fn remove(&self) -> Result<SshConfigStatus, CoreError> {
+        let _ = remove_ssh_config(&self.config_path)?;
         Ok(self.status())
     }
 }

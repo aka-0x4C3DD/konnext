@@ -25,4 +25,12 @@ pub enum NetError {
     IntegrityMismatch,
     #[error("discovery error: {0}")]
     Discovery(String),
+    #[error("bluetooth error: {0}")]
+    Bluetooth(String),
+    #[error("wi-fi direct error: {0}")]
+    WifiDirect(String),
+    #[error("off-net authentication failed: {0}")]
+    Authentication(String),
+    #[error("off-net transport unavailable: {0}")]
+    Unavailable(String),
 }

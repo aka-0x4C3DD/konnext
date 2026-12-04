@@ -1,5 +1,6 @@
 use iced::widget::{column, row, text, text_input};
 use iced::{Alignment, Element, Fill};
+use konnext_core::i18n::{TextKey, t};
 
 use crate::state::{KonnextApp, Message, Page};
 use crate::theme::ThemeTokens;
@@ -13,40 +14,48 @@ pub struct SearchEntry {
 
 const fn page_keywords(page: Page) -> &'static str {
     match page {
-        Page::Overview => "overview home status desk",
+        Page::Overview => "overview home status desk battery ring lock sleep dnd volume",
         Page::Connection => "connection pair sas qr troubleshooter doctor capabilities",
-        Page::Mouse => "mouse pointer edge portal monitor layout kvm",
-        Page::Keyboard => "keyboard modifiers hotkeys ctrl super swap",
+        Page::Mouse => "mouse pointer edge portal monitor layout kvm shake trackpad gesture",
+        Page::Keyboard => "keyboard modifiers hotkeys ctrl super swap jump emergency return media",
         Page::Remote => "remote trackpad dpad presentation",
-        Page::Mirroring => "mirroring screen stream laser pointer pen annotate",
+        Page::Mirroring => "mirroring screen stream laser pointer pen annotate stylus codec popout",
         Page::ShareScreen => "share screen virtual display extended monitor",
-        Page::Apps => "apps remote application windows move window stream",
+        Page::Apps => "apps remote application windows move window stream popout",
         Page::Activity => "activity timeline history events",
-        Page::Clipboard => "clipboard copy paste sync",
-        Page::Notifications => "notifications alerts quiet hours otp 2fa",
-        Page::Files => "file sharing shelf transfer blake3",
+        Page::Clipboard => "clipboard copy paste sync png image history",
+        Page::Notifications => "notifications alerts quiet hours otp 2fa reply action",
+        Page::Files => "file sharing shelf transfer blake3 edge drag context menu",
         Page::Mount => "mount webdav sftp fuse network drive",
         Page::Drop => "drop notes scratchpad links",
         Page::Audio => "audio sound microphone mixer volume mpris now playing media",
-        Page::CameraController => "camera & controller webcam virtual camera v4l2 gamepad",
+        Page::CameraController => "camera controller webcam virtual camera v4l2 gamepad idle",
         Page::Terminal => "terminal shell pty ssh console",
-        Page::General => "general settings theme appearance modules tray",
+        Page::Debug => "debug telemetry engines diagnostics logs redact",
+        Page::General => "general settings theme appearance language modules tray",
         Page::About => "about version updates logs editions",
     }
 }
 
 #[must_use]
 pub fn matching_entries(app: &KonnextApp, query: &str) -> Vec<SearchEntry> {
+    let locale = app.locale();
     let q = query.trim().to_ascii_lowercase();
     let mut out = Vec::new();
     for page in Page::ALL {
         if !app.is_page_enabled(page) {
             continue;
         }
-        let label_lc = page.label().to_ascii_lowercase();
-        if q.is_empty() || label_lc.contains(&q) || page_keywords(page).contains(&q) {
+        let localized = page.localized_label(locale);
+        let label_lc = localized.to_ascii_lowercase();
+        let en_lc = page.label().to_ascii_lowercase();
+        if q.is_empty()
+            || label_lc.contains(&q)
+            || en_lc.contains(&q)
+            || page_keywords(page).contains(&q)
+        {
             out.push(SearchEntry {
-                label: format!("Go to {}", page.label()),
+                label: format!("{} {localized}", t(locale, TextKey::GoToPrefix)),
                 page,
             });
         }
@@ -54,7 +63,10 @@ pub fn matching_entries(app: &KonnextApp, query: &str) -> Vec<SearchEntry> {
             && (q.is_empty() || "konnext drive & shared folders sync conflict trash".contains(&q))
         {
             out.push(SearchEntry {
-                label: "Go to Konnext Drive & Shared Folders".to_string(),
+                label: format!(
+                    "{} Konnext Drive & Shared Folders",
+                    t(locale, TextKey::GoToPrefix)
+                ),
                 page: Page::Files,
             });
         }
@@ -63,6 +75,7 @@ pub fn matching_entries(app: &KonnextApp, query: &str) -> Vec<SearchEntry> {
 }
 
 pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    let locale = app.locale();
     let q = app.search_query.trim().to_ascii_lowercase();
     let mut results: Vec<Element<'_, Message>> = matching_entries(app, &app.search_query)
         .into_iter()
@@ -70,7 +83,11 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
         .map(|entry| {
             row![
                 text(entry.label).size(14).width(Fill),
-                primary_btn(tokens, "Open", Some(Message::Navigate(entry.page))),
+                primary_btn(
+                    tokens,
+                    t(locale, TextKey::Open),
+                    Some(Message::Navigate(entry.page)),
+                ),
             ]
             .align_y(Alignment::Center)
             .into()
@@ -82,9 +99,13 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
             let fp = peer.fingerprint;
             results.push(
                 row![
-                    text(format!("Select peer {}", peer.device_name))
-                        .size(14)
-                        .width(Fill),
+                    text(format!(
+                        "{} {}",
+                        t(locale, TextKey::SelectPeerPrefix),
+                        peer.device_name
+                    ))
+                    .size(14)
+                    .width(Fill),
                     secondary_btn(tokens, "Focus", Some(Message::SelectPeer(fp))),
                 ]
                 .align_y(Alignment::Center)
@@ -97,13 +118,13 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
         tokens,
         column![
             row![
-                text("Quick Search").size(18),
+                text(t(locale, TextKey::QuickSearchTitle)).size(18),
                 iced::widget::Space::new().width(Fill),
                 secondary_btn(tokens, "Esc", Some(Message::CloseSearch)),
             ]
             .align_y(Alignment::Center),
             text_input(
-                "Type a module page or paired device name…",
+                t(locale, TextKey::QuickSearchPlaceholder),
                 &app.search_query
             )
             .on_input(Message::SearchQueryChanged)

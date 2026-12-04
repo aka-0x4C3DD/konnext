@@ -1,10 +1,12 @@
 //! `Apps` view: browse open peer application windows, move them across monitors, or
 //! stream an individual window (`stream_to_peer = true`, `iced 0.14`).
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use iced::widget::{Space, button, column, container, pick_list, row, scrollable, text};
 use iced::{Alignment, Background, Color, Element, Fill, Theme};
+use konnext_core::i18n::{Locale, TextKey, t};
 use konnext_platform::display_kvm::MonitorInfo;
 use konnext_proto::screen::{AppWindowInfo, MAX_APP_WINDOWS, MoveWindowCommand};
 
@@ -31,6 +33,8 @@ pub enum AppsMsg {
         target_monitor_id: u32,
     },
     StreamWindow(u64),
+    PopOutWindow(u64),
+    ClosePopOutWindow(u64),
     DismissError,
 }
 
@@ -38,6 +42,8 @@ pub enum AppsMsg {
 pub enum AppsAction {
     RequestWindows,
     MoveWindow(MoveWindowCommand),
+    OpenPopOutWindow(AppWindowInfo),
+    ClosePopOutWindow(u64),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -49,6 +55,8 @@ pub struct AppsState {
     pub error: Option<String>,
     pub selected: Option<u64>,
     pub streaming_window: Option<u64>,
+    pub popped_windows: BTreeSet<u64>,
+    pub locale: Locale,
 }
 
 impl AppsState {
@@ -135,6 +143,20 @@ impl AppsState {
                     stream_to_peer: true,
                 }))
             }
+            AppsMsg::PopOutWindow(window_id) => {
+                let win = self
+                    .windows
+                    .iter()
+                    .find(|w| w.window_id == window_id)?
+                    .clone();
+                self.selected = Some(window_id);
+                self.popped_windows.insert(window_id);
+                Some(AppsAction::OpenPopOutWindow(win))
+            }
+            AppsMsg::ClosePopOutWindow(window_id) => {
+                self.popped_windows.remove(&window_id);
+                Some(AppsAction::ClosePopOutWindow(window_id))
+            }
             AppsMsg::DismissError => {
                 self.error = None;
                 None
@@ -181,8 +203,8 @@ fn view_header(state: &AppsState, tokens: ThemeTokens) -> Element<'static, AppsM
 
     row![
         column![
-            text("Apps").size(24),
-            text("Browse open peer application windows, move them across monitors, or stream one window.")
+            text(t(state.locale, TextKey::NavApps)).size(24),
+            text(t(state.locale, TextKey::SubApps))
                 .size(13)
                 .color(tokens.text_muted),
         ]
@@ -344,6 +366,20 @@ fn view_window_row(
         "Select"
     };
 
+    let popout_btn = if state.popped_windows.contains(&wid) {
+        secondary_btn(
+            tokens,
+            t(state.locale, TextKey::DockBackWindow),
+            Some(AppsMsg::ClosePopOutWindow(wid)),
+        )
+    } else {
+        secondary_btn(
+            tokens,
+            t(state.locale, TextKey::PopOutWindow),
+            Some(AppsMsg::PopOutWindow(wid)),
+        )
+    };
+
     row![
         column![
             badges_line,
@@ -353,6 +389,7 @@ fn view_window_row(
         .width(Fill),
         secondary_btn(tokens, select_label, Some(AppsMsg::SelectWindow(wid))),
         move_picker,
+        popout_btn,
         primary_btn(tokens, "Stream Window", Some(AppsMsg::StreamWindow(wid))),
     ]
     .spacing(8)

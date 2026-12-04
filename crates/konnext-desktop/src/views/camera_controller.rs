@@ -6,6 +6,7 @@
 
 use iced::widget::{column, row, scrollable, text, toggler};
 use iced::{Alignment, Element, Fill};
+use konnext_core::i18n::{Locale, TextKey, t};
 use konnext_platform::camera_gamepad::GamepadInfo;
 use konnext_proto::media::CameraDeviceInfo;
 
@@ -19,9 +20,46 @@ use crate::views::{
 pub const V4L2LOOPBACK_INSTALL_HINT: &str =
     "sudo modprobe v4l2loopback exclusive_caps=1 card_label=\"Konnext Camera\"";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CameraTab {
+    #[default]
+    Camera,
+    Controller,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControllerPlatformPolicy {
+    Bidirectional,
+    SendOnlyMacOs { note: &'static str },
+}
+
+impl ControllerPlatformPolicy {
+    #[must_use]
+    pub const fn macos_send_only() -> Self {
+        Self::SendOnlyMacOs {
+            note: "macOS hosts can capture and send local controller input, while OS-side virtual gamepad injection is disabled.",
+        }
+    }
+}
+
+#[allow(clippy::derivable_impls)]
+impl Default for ControllerPlatformPolicy {
+    fn default() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self::macos_send_only()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Self::Bidirectional
+        }
+    }
+}
+
 /// Local UI messages emitted by the Camera & Controller view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CameraViewMsg {
+    SelectTab(CameraTab),
     RefreshDevices,
     Retry,
     ToggleCameraShare { device_id: String, enabled: bool },
@@ -29,6 +67,8 @@ pub enum CameraViewMsg {
     StopVirtualCamera,
     CopyInstallHint,
     ToggleGamepadShare { controller_id: u8, enabled: bool },
+    ToggleIdleAutoRelease(bool),
+    ReleaseAllGamepadsNow,
 }
 
 /// Top-level discovery/platform state of the Camera & Controller page.
@@ -180,8 +220,9 @@ pub enum GamepadInjectorState {
 }
 
 /// Complete view model for the Camera & Controller page.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CameraControllerViewState {
+    pub active_tab: CameraTab,
     pub status: PageLoadState,
     pub camera_peer: PeerCapabilityState,
     pub controller_peer: PeerCapabilityState,
@@ -189,6 +230,29 @@ pub struct CameraControllerViewState {
     pub virtual_camera: VirtualCameraState,
     pub gamepads: Vec<GamepadCardItem>,
     pub injector: GamepadInjectorState,
+    pub controller_policy: ControllerPlatformPolicy,
+    pub idle_auto_release_enabled: bool,
+    pub idle_countdown_secs: Option<u64>,
+    pub locale: Locale,
+}
+
+impl Default for CameraControllerViewState {
+    fn default() -> Self {
+        Self {
+            active_tab: CameraTab::Camera,
+            status: PageLoadState::default(),
+            camera_peer: PeerCapabilityState::default(),
+            controller_peer: PeerCapabilityState::default(),
+            cameras: Vec::new(),
+            virtual_camera: VirtualCameraState::default(),
+            gamepads: Vec::new(),
+            injector: GamepadInjectorState::default(),
+            controller_policy: ControllerPlatformPolicy::default(),
+            idle_auto_release_enabled: true,
+            idle_countdown_secs: None,
+            locale: Locale::En,
+        }
+    }
 }
 
 /// Render the Camera & Controller desktop page.
@@ -197,13 +261,48 @@ pub fn view<'a>(
     tokens: ThemeTokens,
     map: impl Fn(CameraViewMsg) -> Message + Copy + 'a,
 ) -> Element<'a, Message> {
+    let locale = state.locale;
     let header = page_header(
         tokens,
-        "Camera & Controller",
-        "Which camera and controller are shared, and where peer feeds land on this desk.",
+        t(locale, TextKey::NavCameraController),
+        t(locale, TextKey::SubCameraController),
     );
 
-    let mut content = column![header].spacing(14);
+    let tab_bar = card(
+        tokens,
+        row![
+            if state.active_tab == CameraTab::Camera {
+                primary_btn(
+                    tokens,
+                    t(locale, TextKey::TabCamera),
+                    Some(map(CameraViewMsg::SelectTab(CameraTab::Camera))),
+                )
+            } else {
+                secondary_btn(
+                    tokens,
+                    t(locale, TextKey::TabCamera),
+                    Some(map(CameraViewMsg::SelectTab(CameraTab::Camera))),
+                )
+            },
+            if state.active_tab == CameraTab::Controller {
+                primary_btn(
+                    tokens,
+                    t(locale, TextKey::TabController),
+                    Some(map(CameraViewMsg::SelectTab(CameraTab::Controller))),
+                )
+            } else {
+                secondary_btn(
+                    tokens,
+                    t(locale, TextKey::TabController),
+                    Some(map(CameraViewMsg::SelectTab(CameraTab::Controller))),
+                )
+            },
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    );
+
+    let mut content = column![header, tab_bar].spacing(14);
     match &state.status {
         PageLoadState::Loading => {
             content = content.push(loading_card(tokens));
@@ -218,12 +317,70 @@ pub fn view<'a>(
         PageLoadState::Ready => {}
     }
 
-    content = content
-        .push(cameras_section(state, tokens, map))
-        .push(virtual_camera_section(state, tokens, map))
-        .push(controllers_section(state, tokens, map));
+    match state.active_tab {
+        CameraTab::Camera => {
+            content = content
+                .push(cameras_section(state, tokens, map))
+                .push(virtual_camera_section(state, tokens, map));
+        }
+        CameraTab::Controller => {
+            if let ControllerPlatformPolicy::SendOnlyMacOs { note } = state.controller_policy {
+                content = content.push(card(
+                    tokens,
+                    row![
+                        badge(tokens, "macOS Send-Only", tokens.warning),
+                        text(format!(
+                            "{} — {note}",
+                            t(locale, TextKey::ControllerMacOsSendOnlyNote)
+                        ))
+                        .size(13)
+                        .color(tokens.text_muted)
+                        .width(Fill),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                ));
+            }
+            content = content
+                .push(controller_watchdog_section(state, tokens, map))
+                .push(controllers_section(state, tokens, map));
+        }
+    }
 
     scrollable(content).height(Fill).into()
+}
+
+fn controller_watchdog_section<'a>(
+    state: &'a CameraControllerViewState,
+    tokens: ThemeTokens,
+    map: impl Fn(CameraViewMsg) -> Message + Copy + 'a,
+) -> Element<'a, Message> {
+    let locale = state.locale;
+    let countdown = state.idle_countdown_secs.map_or_else(
+        || badge(tokens, "30s watchdog armed", tokens.text_muted),
+        |secs| badge(tokens, format!("Auto-release in {secs}s"), tokens.accent),
+    );
+    section_card(
+        tokens,
+        Some(t(locale, TextKey::TabController)),
+        vec![settings_row(
+            tokens,
+            t(locale, TextKey::ControllerIdleAutoRelease),
+            "Automatically unshares idle controllers after 30 seconds without input.",
+            row![
+                countdown,
+                toggler(state.idle_auto_release_enabled)
+                    .on_toggle(move |v| map(CameraViewMsg::ToggleIdleAutoRelease(v))),
+                secondary_btn(
+                    tokens,
+                    t(locale, TextKey::ControllerReleaseNow),
+                    Some(map(CameraViewMsg::ReleaseAllGamepadsNow)),
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )],
+    )
 }
 
 fn loading_card(tokens: ThemeTokens) -> Element<'static, Message> {
@@ -757,6 +914,7 @@ mod tests {
                 },
             ],
             injector: GamepadInjectorState::Ready,
+            ..Default::default()
         }
     }
 
@@ -786,6 +944,7 @@ mod tests {
             },
             gamepads: vec![],
             injector: GamepadInjectorState::Ready,
+            ..Default::default()
         }
     }
 

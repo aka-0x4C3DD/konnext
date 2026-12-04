@@ -5,6 +5,7 @@ use std::fmt;
 
 use iced::widget::{Space, button, column, container, pick_list, row, scrollable, text, toggler};
 use iced::{Alignment, Background, Color, Element, Fill, Theme};
+use konnext_core::i18n::{Locale, TextKey, t};
 use konnext_platform::display_kvm::MonitorInfo;
 use konnext_proto::screen::{MAX_VIRTUAL_DISPLAYS, VirtualDisplayConfig};
 
@@ -103,6 +104,7 @@ pub struct SharePageState {
     pub selected_preset: DisplayPreset,
     pub error: Option<String>,
     pub platform_note: Option<String>,
+    pub locale: Locale,
 }
 
 impl Default for SharePageState {
@@ -116,6 +118,7 @@ impl Default for SharePageState {
             selected_preset: DisplayPreset::PRESETS[0],
             error: None,
             platform_note: None,
+            locale: Locale::En,
         }
     }
 }
@@ -266,8 +269,8 @@ fn view_header(state: &SharePageState, tokens: ThemeTokens) -> Element<'static, 
     };
     row![
         column![
-            text("Share screen").size(24),
-            text("Share physical monitors or create up to 10 extended virtual displays.")
+            text(t(state.locale, TextKey::NavShareScreen)).size(24),
+            text(t(state.locale, TextKey::SubShareScreen))
                 .size(13)
                 .color(tokens.text_muted),
         ]

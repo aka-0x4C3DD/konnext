@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
 use iced::Task;
-use konnext_core::engine::{EngineCommand, EngineEvent};
+use konnext_core::debug_diag::{build_redacted_report, read_redacted_log_tail};
+use konnext_core::engine::{EngineCommand, EngineEvent, now_millis};
+use konnext_core::kvm_deep::SshConfigDriver as _;
 use konnext_core::store::AllowIncomingTerminal;
 use konnext_platform::audio_media::{
     AudioError, apply_mixer_update, control_now_playing, list_mixer_apps, list_now_playing,
@@ -13,21 +15,27 @@ use konnext_platform::os_open::open_dir_in_os;
 use konnext_proto::Capability;
 use konnext_proto::drive::MountProtocol;
 use konnext_proto::identity::CertFingerprint;
-use konnext_proto::media::{CameraStreamControl, MixerUpdateCommand, MprisControlCommand};
+use konnext_proto::media::{
+    CameraStreamControl, MixerUpdateCommand, MprisControlCommand, VideoStreamConfig,
+};
 use konnext_proto::screen::{FrameFormat, ScreenSource, ScreenStreamStart};
 use uuid::Uuid;
 
-use crate::app::copy_without_rebroadcast;
+use crate::app::{
+    close_matching_windows, copy_without_rebroadcast, open_mirror_popout_window,
+    open_remote_app_window,
+};
 use crate::state::{
-    KonnextApp, Message, Page, probe_initial_audio_state, probe_initial_camera_state,
+    KonnextApp, Message, Page, WindowKind, probe_initial_audio_state, probe_initial_camera_state,
 };
 use crate::views::apps::{AppsAction, AppsMsg};
 use crate::views::audio::{AudioDeviceChoice, AudioPageStatus, AudioViewMsg, StreamDirectionState};
 use crate::views::camera_controller::{
     CameraViewMsg, PeerCapabilityState, V4L2LOOPBACK_INSTALL_HINT, VirtualCameraState,
 };
+use crate::views::debug::DebugMsg;
 use crate::views::drive_panel::{ConflictRow, DriveMsg, FolderRow, FolderStatus};
-use crate::views::mirroring::{MirroringAction, MirroringMsg, MirroringStatus};
+use crate::views::mirroring::{MirroringAction, MirroringMsg, MirroringStatus, playback_mode_fps};
 use crate::views::mount::{ConnectState, HostState, MountMsg, PeerChoice, ShareChoice};
 use crate::views::share_screen::{ShareScreenAction, ShareScreenMsg};
 use crate::views::terminal::{PeerTerminalStatus, TerminalAction, TerminalMsg};
@@ -137,16 +145,14 @@ pub(crate) fn update_phase2(app: &mut KonnextApp, msg: Message) -> Option<Task<M
             }
             Some(Task::none())
         }
-        Message::Mirroring(mirror_msg) => {
-            handle_mirroring_msg(app, mirror_msg);
-            Some(Task::none())
-        }
+        Message::Mirroring(mirror_msg) => Some(handle_mirroring_msg(app, mirror_msg)),
         Message::ShareScreen(share_msg) => {
             handle_share_screen_msg(app, share_msg);
             Some(Task::none())
         }
-        Message::Apps(apps_msg) => {
-            handle_apps_msg(app, apps_msg);
+        Message::Apps(apps_msg) => Some(handle_apps_msg(app, apps_msg)),
+        Message::Debug(dbg_msg) => {
+            handle_debug_msg(app, dbg_msg);
             Some(Task::none())
         }
         other => update_phase2_av_term(app, other),
@@ -459,10 +465,10 @@ fn start_client_unmount(app: &mut KonnextApp) -> Task<Message> {
     )
 }
 
-fn handle_mirroring_msg(app: &mut KonnextApp, msg: MirroringMsg) {
+fn handle_mirroring_msg(app: &mut KonnextApp, msg: MirroringMsg) -> Task<Message> {
     let prev_id = app.phase2.mirroring.stream_id;
     let Some(action) = app.phase2.mirroring.update(msg) else {
-        return;
+        return Task::none();
     };
     match action {
         MirroringAction::StartStream => {
@@ -471,7 +477,7 @@ fn handle_mirroring_msg(app: &mut KonnextApp, msg: MirroringMsg) {
                     "Connect a paired computer in Connection before starting screen mirroring.";
                 app.phase2.mirroring.status = MirroringStatus::Error(note.to_owned());
                 app.banner = Some((true, note.to_owned()));
-                return;
+                return Task::none();
             };
             let stream_id = Uuid::new_v4();
             app.phase2.mirroring.stream_id = Some(stream_id);
@@ -479,7 +485,7 @@ fn handle_mirroring_msg(app: &mut KonnextApp, msg: MirroringMsg) {
                 stream_id,
                 source: ScreenSource::Monitor { monitor_id: 0 },
                 format: FrameFormat::Png,
-                max_fps: 15,
+                max_fps: playback_mode_fps(app.phase2.mirroring.playback_mode),
                 max_width: 1920,
                 max_height: 1080,
             };
@@ -506,7 +512,41 @@ fn handle_mirroring_msg(app: &mut KonnextApp, msg: MirroringMsg) {
                 });
             }
         }
+        MirroringAction::ChangeQuality {
+            codec,
+            playback_mode,
+        } => {
+            if let Some(peer_fp) = active_connected_fp(app) {
+                let stream_id = app.phase2.mirroring.stream_id.unwrap_or_else(Uuid::new_v4);
+                let _ = app.engine.send(EngineCommand::SetScreenStreamQuality {
+                    peer_fp,
+                    config: VideoStreamConfig {
+                        stream_id,
+                        source: ScreenSource::Monitor { monitor_id: 0 },
+                        preferred_codecs: vec![codec],
+                        playback_mode,
+                        max_width: 1920,
+                        max_height: 1080,
+                        max_fps: playback_mode_fps(playback_mode),
+                    },
+                });
+            }
+        }
+        MirroringAction::OpenPopOutWindow => return open_mirror_popout_window(app),
+        MirroringAction::ClosePopOutWindow => {
+            return close_matching_windows(app, |k| matches!(k, WindowKind::MirrorViewer));
+        }
+        MirroringAction::SendStylus(sample) => {
+            if let Some(peer_fp) = active_connected_fp(app) {
+                let _ = app.engine.send(EngineCommand::SendStylusInput {
+                    peer_fp,
+                    sample,
+                    use_datagram: true,
+                });
+            }
+        }
     }
+    Task::none()
 }
 
 fn handle_share_screen_msg(app: &mut KonnextApp, msg: ShareScreenMsg) {
@@ -565,24 +605,40 @@ fn handle_share_screen_msg(app: &mut KonnextApp, msg: ShareScreenMsg) {
     }
 }
 
-fn handle_apps_msg(app: &mut KonnextApp, msg: AppsMsg) {
+fn handle_apps_msg(app: &mut KonnextApp, msg: AppsMsg) -> Task<Message> {
     let Some(action) = app.phase2.apps.update(msg) else {
-        return;
-    };
-    let Some(peer_fp) = active_connected_fp(app) else {
-        app.phase2.apps.loading = false;
-        let note = "Connect a paired computer in Connection before browsing remote windows.";
-        app.phase2.apps.error = Some(note.to_owned());
-        app.banner = Some((true, note.to_owned()));
-        return;
+        return Task::none();
     };
     match action {
+        AppsAction::OpenPopOutWindow(win) => return open_remote_app_window(app, &win),
+        AppsAction::ClosePopOutWindow(wid) => {
+            return close_matching_windows(
+                app,
+                move |k| matches!(k, WindowKind::RemoteApp { window_id, .. } if *window_id == wid),
+            );
+        }
         AppsAction::RequestWindows => {
+            let Some(peer_fp) = active_connected_fp(app) else {
+                app.phase2.apps.loading = false;
+                let note =
+                    "Connect a paired computer in Connection before browsing remote windows.";
+                app.phase2.apps.error = Some(note.to_owned());
+                app.banner = Some((true, note.to_owned()));
+                return Task::none();
+            };
             let _ = app
                 .engine
                 .send(EngineCommand::AppsRequestWindows { peer_fp });
         }
         AppsAction::MoveWindow(cmd) => {
+            let Some(peer_fp) = active_connected_fp(app) else {
+                app.phase2.apps.loading = false;
+                let note =
+                    "Connect a paired computer in Connection before browsing remote windows.";
+                app.phase2.apps.error = Some(note.to_owned());
+                app.banner = Some((true, note.to_owned()));
+                return Task::none();
+            };
             if cmd.stream_to_peer {
                 app.page = Page::Mirroring;
                 app.phase2.mirroring.status = MirroringStatus::Connecting;
@@ -590,6 +646,48 @@ fn handle_apps_msg(app: &mut KonnextApp, msg: AppsMsg) {
             let _ = app
                 .engine
                 .send(EngineCommand::AppsMoveWindow { peer_fp, cmd });
+        }
+    }
+    Task::none()
+}
+
+fn handle_debug_msg(app: &mut KonnextApp, msg: DebugMsg) {
+    match msg {
+        DebugMsg::RefreshDiagnostics => {
+            app.phase2.debug.redacted_logs =
+                read_redacted_log_tail(&app.config_dir.join("logs"), 80);
+            if let Some(peer_fp) = active_connected_fp(app) {
+                let _ = app
+                    .engine
+                    .send(EngineCommand::RequestDebugTelemetry { peer_fp });
+            }
+            app.banner = Some((false, "Refreshed redacted diagnostics.".into()));
+        }
+        DebugMsg::RequestPeerTelemetry => {
+            if let Some(peer_fp) = active_connected_fp(app) {
+                let _ = app
+                    .engine
+                    .send(EngineCommand::RequestDebugTelemetry { peer_fp });
+            } else {
+                app.banner = Some((true, "Connect a peer first to request telemetry.".into()));
+            }
+        }
+        DebugMsg::CopyRedactedReport => {
+            let lines: Vec<_> = app
+                .phase2
+                .debug
+                .peer_telemetry
+                .iter()
+                .flat_map(|(_, snap)| snap.lines.iter().cloned())
+                .collect();
+            let report = build_redacted_report(
+                &app.phase2.debug.engines,
+                &lines,
+                &app.phase2.debug.redacted_logs,
+            );
+            copy_without_rebroadcast(app, &report);
+            app.phase2.debug.last_copied_notice = Some("Copied redacted diagnostics".into());
+            app.banner = Some((false, "Copied redacted diagnostic report.".into()));
         }
     }
 }
@@ -745,53 +843,39 @@ fn refresh_now_playing_task() -> Task<Message> {
 
 fn handle_camera_msg(app: &mut KonnextApp, msg: CameraViewMsg) {
     match msg {
+        CameraViewMsg::SelectTab(tab) => {
+            app.phase2.camera.active_tab = tab;
+        }
+        CameraViewMsg::ToggleIdleAutoRelease(enabled) => {
+            app.phase2.camera.idle_auto_release_enabled = enabled;
+            app.gamepad_watchdog.enabled = enabled;
+            if !enabled {
+                app.phase2.camera.idle_countdown_secs = None;
+            }
+        }
+        CameraViewMsg::ReleaseAllGamepadsNow => {
+            app.phase2.shared_gamepads.clear();
+            for pad in &mut app.phase2.camera.gamepads {
+                pad.sharing = false;
+            }
+            let _ = app.gamepad_watchdog.release_all();
+            app.phase2.camera.idle_countdown_secs = None;
+            app.banner = Some((false, "Released all shared gamepads.".into()));
+        }
         CameraViewMsg::RefreshDevices | CameraViewMsg::Retry => {
-            let (cam, reader) = probe_initial_camera_state();
+            let prev_tab = app.phase2.camera.active_tab;
+            let prev_locale = app.phase2.camera.locale;
+            let prev_idle = app.phase2.camera.idle_auto_release_enabled;
+            let (mut cam, reader) = probe_initial_camera_state();
+            cam.active_tab = prev_tab;
+            cam.locale = prev_locale;
+            cam.idle_auto_release_enabled = prev_idle;
             app.phase2.camera = cam;
             app.phase2.gamepad_reader = reader;
             sync_phase2_peer_context(app);
         }
         CameraViewMsg::ToggleCameraShare { device_id, enabled } => {
-            let Some(peer_fp) = active_connected_fp(app) else {
-                app.banner = Some((
-                    true,
-                    "Connect a paired peer before sharing a camera stream.".into(),
-                ));
-                return;
-            };
-            if let Some(item) = app
-                .phase2
-                .camera
-                .cameras
-                .iter_mut()
-                .find(|c| c.device_id == device_id)
-            {
-                item.sharing = enabled;
-                let stream_id = if enabled {
-                    let id = Uuid::new_v4();
-                    app.phase2
-                        .active_camera_streams
-                        .insert(device_id.clone(), id);
-                    id
-                } else {
-                    app.phase2
-                        .active_camera_streams
-                        .remove(&device_id)
-                        .unwrap_or_else(Uuid::new_v4)
-                };
-                let control = CameraStreamControl {
-                    stream_id,
-                    device_id,
-                    enabled,
-                    width: item.max_width.max(640),
-                    height: item.max_height.max(480),
-                    fps: item.max_fps.clamp(1, 30),
-                    format: FrameFormat::Rgba8,
-                };
-                let _ = app
-                    .engine
-                    .send(EngineCommand::CameraRequestRemote { peer_fp, control });
-            }
+            toggle_camera_stream(app, device_id, enabled);
         }
         CameraViewMsg::StartVirtualCamera => start_virtual_camera(app),
         CameraViewMsg::StopVirtualCamera => {
@@ -809,8 +893,11 @@ fn handle_camera_msg(app: &mut KonnextApp, msg: CameraViewMsg) {
         } => {
             if enabled {
                 app.phase2.shared_gamepads.insert(controller_id);
+                app.gamepad_watchdog
+                    .track_shared(controller_id, now_millis());
             } else {
                 app.phase2.shared_gamepads.remove(&controller_id);
+                app.gamepad_watchdog.stop_tracking(controller_id);
             }
             if let Some(pad) = app
                 .phase2
@@ -822,6 +909,49 @@ fn handle_camera_msg(app: &mut KonnextApp, msg: CameraViewMsg) {
                 pad.sharing = enabled;
             }
         }
+    }
+}
+
+fn toggle_camera_stream(app: &mut KonnextApp, device_id: String, enabled: bool) {
+    let Some(peer_fp) = active_connected_fp(app) else {
+        app.banner = Some((
+            true,
+            "Connect a paired peer before sharing a camera stream.".into(),
+        ));
+        return;
+    };
+    if let Some(item) = app
+        .phase2
+        .camera
+        .cameras
+        .iter_mut()
+        .find(|c| c.device_id == device_id)
+    {
+        item.sharing = enabled;
+        let stream_id = if enabled {
+            let id = Uuid::new_v4();
+            app.phase2
+                .active_camera_streams
+                .insert(device_id.clone(), id);
+            id
+        } else {
+            app.phase2
+                .active_camera_streams
+                .remove(&device_id)
+                .unwrap_or_else(Uuid::new_v4)
+        };
+        let control = CameraStreamControl {
+            stream_id,
+            device_id,
+            enabled,
+            width: item.max_width.max(640),
+            height: item.max_height.max(480),
+            fps: item.max_fps.clamp(1, 30),
+            format: FrameFormat::Rgba8,
+        };
+        let _ = app
+            .engine
+            .send(EngineCommand::CameraRequestRemote { peer_fp, control });
     }
 }
 
@@ -871,23 +1001,50 @@ fn start_virtual_camera(app: &mut KonnextApp) {
 
 fn poll_shared_gamepads(app: &mut KonnextApp) {
     if app.phase2.shared_gamepads.is_empty() {
+        app.phase2.camera.idle_countdown_secs = None;
         return;
     }
+    let now_ms = now_millis();
     let Some(peer_fp) = active_connected_fp(app) else {
         return;
     };
-    let Some(reader) = &mut app.phase2.gamepad_reader else {
-        return;
-    };
-    for dgram in reader.poll() {
-        if let konnext_proto::message::KvmDatagram::GamepadInput { controller_id, .. } = dgram
-            && app.phase2.shared_gamepads.contains(&controller_id)
-        {
-            let _ = app
-                .engine
-                .send(EngineCommand::GamepadSendDatagram { peer_fp, dgram });
+    if let Some(reader) = &mut app.phase2.gamepad_reader {
+        for dgram in reader.poll() {
+            if let konnext_proto::message::KvmDatagram::GamepadInput { controller_id, .. } = dgram
+                && app.phase2.shared_gamepads.contains(&controller_id)
+            {
+                app.gamepad_watchdog.observe_datagram(&dgram, now_ms);
+                let _ = app
+                    .engine
+                    .send(EngineCommand::GamepadSendDatagram { peer_fp, dgram });
+            }
         }
     }
+    let expired = app.gamepad_watchdog.poll_expired(now_ms);
+    if !expired.is_empty() {
+        for cid in expired {
+            app.phase2.shared_gamepads.remove(&cid);
+            if let Some(pad) = app
+                .phase2
+                .camera
+                .gamepads
+                .iter_mut()
+                .find(|g| g.controller_id == cid)
+            {
+                pad.sharing = false;
+            }
+        }
+        app.banner = Some((
+            false,
+            "Auto-released idle gamepad after 30 seconds of inactivity.".into(),
+        ));
+    }
+    app.phase2.camera.idle_countdown_secs = app
+        .phase2
+        .shared_gamepads
+        .iter()
+        .filter_map(|cid| app.gamepad_watchdog.remaining_secs(*cid, now_ms))
+        .min();
 }
 
 fn handle_terminal_msg(app: &mut KonnextApp, msg: TerminalMsg) {
@@ -942,6 +1099,34 @@ fn handle_terminal_msg(app: &mut KonnextApp, msg: TerminalMsg) {
                     addr,
                 });
             }
+        }
+        TerminalAction::InstallSshConfig { bind_addr, port } => {
+            match app.ssh_config_driver.install(&bind_addr, port, None) {
+                Ok(status) => {
+                    app.phase2.terminal.ssh_installed = status.installed;
+                    app.phase2.terminal.ssh_status_note = Some(format!(
+                        "Configured Host konnext ({bind_addr}:{port}) in {}",
+                        status.config_path.display()
+                    ));
+                    app.banner = Some((false, "Installed Host konnext SSH config block.".into()));
+                }
+                Err(err) => {
+                    app.phase2.terminal.ssh_status_note = Some(err.to_string());
+                    app.banner = Some((true, format!("SSH config rejected: {err}")));
+                }
+            }
+        }
+        TerminalAction::RemoveSshConfig => match app.ssh_config_driver.remove() {
+            Ok(status) => {
+                app.phase2.terminal.ssh_installed = status.installed;
+                app.phase2.terminal.ssh_status_note =
+                    Some("Removed Host konnext SSH config block.".to_string());
+            }
+            Err(err) => app.banner = Some((true, err.to_string())),
+        },
+        TerminalAction::CopySshCommand(cmd) => {
+            copy_without_rebroadcast(app, &cmd);
+            app.banner = Some((false, format!("Copied `{cmd}` locally.")));
         }
     }
 }
@@ -1030,6 +1215,78 @@ pub(crate) fn apply_phase2_engine_event(app: &mut KonnextApp, ev: EngineEvent) -
             app.phase2.terminal.allow_incoming_terminal = allow_incoming;
             app.phase2.terminal.hosted_session_count = hosted_count;
             app.phase2.terminal.sync_from_client(&client);
+        }
+        other => return apply_phase25_engine_event(app, other),
+    }
+    true
+}
+
+fn apply_phase25_engine_event(app: &mut KonnextApp, ev: EngineEvent) -> bool {
+    match ev {
+        EngineEvent::ClipboardHistoryLoaded(entries) => {
+            app.clip_history = entries.into();
+        }
+        EngineEvent::PeerBatteryUpdated { peer_fp, battery } => {
+            app.peer_batteries.insert(peer_fp, battery);
+        }
+        EngineEvent::OverviewActionApplied { action, .. } => {
+            app.banner = Some((false, format!("Applied quick action: {action:?}")));
+        }
+        EngineEvent::PortalReturnPolicyUpdated { peer_fp, mode } => {
+            app.peer_portal_modes.insert(peer_fp, mode);
+        }
+        EngineEvent::TrackpadGestureReceived { gesture, .. } => {
+            app.banner = Some((false, format!("Remote trackpad gesture: {gesture:?}")));
+        }
+        EngineEvent::MediaKeyReceived { action, .. } => {
+            app.banner = Some((false, format!("Remote media key: {action:?}")));
+        }
+        EngineEvent::NotificationActionReceived { invoke, .. } => {
+            app.banner = Some((
+                false,
+                format!(
+                    "Notification action '{}' triggered by peer.",
+                    invoke.action_id
+                ),
+            ));
+        }
+        EngineEvent::NotificationReplyReceived { reply, .. } => {
+            if let Some(n) = app
+                .notifications
+                .iter_mut()
+                .find(|n| n.id == reply.notification_id)
+            {
+                n.last_reply = Some(reply.reply_text.clone());
+            }
+            app.banner = Some((false, format!("Peer replied: {}", reply.reply_text)));
+        }
+        EngineEvent::NotificationProgressUpdated { update, .. } => {
+            if let Some(n) = app
+                .notifications
+                .iter_mut()
+                .find(|n| n.id == update.notification_id)
+            {
+                n.progress = Some(konnext_core::notifications::NotificationProgress {
+                    title: update.title.clone(),
+                    percent: update.progress_percent,
+                    completed: update.completed,
+                });
+            }
+        }
+        EngineEvent::StylusReceived { sample, .. } => {
+            app.phase2.mirroring.last_stylus = Some(sample);
+        }
+        EngineEvent::EnginesStatusUpdated(status) => {
+            app.phase2.debug.engines = status;
+        }
+        EngineEvent::DebugTelemetryReceived { peer_fp, snapshot } => {
+            let label = app
+                .peers
+                .iter()
+                .find(|p| p.fingerprint == peer_fp)
+                .map_or_else(|| peer_fp.device_id(), |p| p.device_name.clone());
+            app.phase2.debug.peer_telemetry.retain(|(n, _)| n != &label);
+            app.phase2.debug.peer_telemetry.insert(0, (label, snapshot));
         }
         _ => return false,
     }

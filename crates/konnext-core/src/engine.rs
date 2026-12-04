@@ -11,15 +11,21 @@ use konnext_net::files::{ReceiveSandbox, receive_file_from_connection, send_file
 use konnext_net::quic::{KonnextEndpoint, LocalDeviceMeta, QuicPeerSession};
 use konnext_platform::display_kvm::{MonitorInfo, enumerate_monitors};
 use konnext_platform::keystore::IdentityKeystore;
+use konnext_proto::desktop_deep::{
+    DebugTelemetrySnapshot, EdgeDragTransfer, MediaKeyAction, NotificationActionInvoke,
+    NotificationInlineReply, NotificationProgressUpdate, OverviewQuickAction, PeerBatteryStatus,
+    PortalReturnMode, TrackpadGesture,
+};
 use konnext_proto::drive::{DriveConflictNotice, MountEndpointInfo, MountProtocol};
 use konnext_proto::identity::{CertFingerprint, DeviceIdentity};
 use konnext_proto::media::{
     CameraDeviceInfo, CameraFrameMeta, CameraStreamControl, MixerAppEntry, MixerUpdateCommand,
-    MprisControlCommand, MprisNowPlaying,
+    MprisControlCommand, MprisNowPlaying, VideoCodec, VideoStreamConfig,
 };
 use konnext_proto::message::{
-    Envelope, FileEntryMeta, KvmDatagram, KvmReliableEvent, PeerOs, ScreenEdge,
+    Envelope, FileEntryMeta, KvmDatagram, KvmReliableEvent, PeerOs, ScreenEdge, StylusSample,
 };
+use konnext_proto::offnet::TransportKind;
 use konnext_proto::pairing::{PairQrPayload, generate_sas_code};
 use konnext_proto::screen::{
     AnnotationAction, AppWindowInfo, MoveWindowCommand, ScreenStreamStart, VirtualDisplayConfig,
@@ -30,13 +36,20 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::av_pty::TerminalClient;
-use crate::clipboard::{ClipboardEntry, ClipboardTracker};
+use crate::clipboard::{
+    ClipboardEntry, ClipboardKeyProvider, ClipboardPrivacyHint, ClipboardTracker,
+    LocalKeyFileProvider, PersistentClipboardStore, now_secs,
+};
+use crate::debug_diag::{DefaultTransportProbe, EnginesStatus, TransportProbe, redact_diagnostics};
 use crate::drive::{DriveFolderSummary, DriveManager};
 use crate::drop_room::{DropItem, DropRoom};
 use crate::engine_phase2::{DriveOp, EnginePhase2, LocalDisplayOp};
 use crate::error::CoreError;
 use crate::kvm::{
     DatagramSequenceFilter, LayoutMap, ModifierGuard, MonitorRect, PeerDockPlacement,
+};
+use crate::kvm_deep::{
+    DeepActionDriver, DefaultDeepActionDriver, DefaultHostControlDriver, HostControlDriver,
 };
 use crate::modmap::StatefulModifierMapper;
 use crate::notifications::{
@@ -58,6 +71,26 @@ pub struct DiscoveredPeer {
     pub fingerprint: CertFingerprint,
 }
 
+/// Injectable platform/transport driver seams for `KonnextEngine` (wired by Wave 3).
+#[derive(Clone)]
+pub struct EngineDrivers {
+    pub host_control: Arc<dyn HostControlDriver>,
+    pub deep_actions: Arc<dyn DeepActionDriver>,
+    pub transport_probe: Arc<dyn TransportProbe>,
+    pub clipboard_key_provider: Option<Arc<dyn ClipboardKeyProvider>>,
+}
+
+impl Default for EngineDrivers {
+    fn default() -> Self {
+        Self {
+            host_control: Arc::new(DefaultHostControlDriver),
+            deep_actions: Arc::new(DefaultDeepActionDriver),
+            transport_probe: Arc::new(DefaultTransportProbe),
+            clipboard_key_provider: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct EngineSnapshot {
     pub identity_fp: CertFingerprint,
@@ -71,6 +104,9 @@ pub struct EngineSnapshot {
     pub drop_items: Vec<DropItem>,
     pub drive_folders: Vec<DriveFolderSummary>,
     pub drive_conflicts: Vec<DriveConflictNotice>,
+    pub clipboard_history: Vec<ClipboardEntry>,
+    pub engines_status: EnginesStatus,
+    pub local_battery: Option<PeerBatteryStatus>,
 }
 
 #[derive(Debug, Clone)]
@@ -246,6 +282,58 @@ pub enum EngineCommand {
         peer_fp: CertFingerprint,
         dgram: KvmDatagram,
     },
+    SendClipboardPng {
+        png_bytes: Vec<u8>,
+    },
+    ClearPersistentClipboardHistory,
+    SendOverviewAction {
+        peer_fp: CertFingerprint,
+        action: OverviewQuickAction,
+    },
+    BroadcastBattery(PeerBatteryStatus),
+    SendPortalReturnPolicy {
+        peer_fp: CertFingerprint,
+        mode: PortalReturnMode,
+    },
+    SendTrackpadGesture {
+        peer_fp: CertFingerprint,
+        gesture: TrackpadGesture,
+    },
+    SendMediaKey {
+        peer_fp: CertFingerprint,
+        action: MediaKeyAction,
+    },
+    SendEdgeDragTransfer {
+        peer_fp: CertFingerprint,
+        transfer: EdgeDragTransfer,
+    },
+    InvokeNotificationAction {
+        peer_fp: CertFingerprint,
+        notification_id: Uuid,
+        action_id: String,
+    },
+    SendNotificationInlineReply {
+        peer_fp: CertFingerprint,
+        notification_id: Uuid,
+        action_id: String,
+        reply_text: String,
+    },
+    SendNotificationProgress {
+        peer_fp: Option<CertFingerprint>,
+        update: NotificationProgressUpdate,
+    },
+    SendStylusInput {
+        peer_fp: CertFingerprint,
+        sample: StylusSample,
+        use_datagram: bool,
+    },
+    RequestDebugTelemetry {
+        peer_fp: CertFingerprint,
+    },
+    SetScreenStreamQuality {
+        peer_fp: CertFingerprint,
+        config: VideoStreamConfig,
+    },
     BroadcastDiscovery,
     Shutdown,
 }
@@ -262,7 +350,20 @@ pub enum EngineEvent {
     SessionConnected(CertFingerprint),
     SessionDisconnected(CertFingerprint),
     ClipboardUpdated(ClipboardEntry),
+    ClipboardHistoryLoaded(Vec<ClipboardEntry>),
     NotificationReceived(MirroredNotification),
+    NotificationActionReceived {
+        peer_fp: CertFingerprint,
+        invoke: NotificationActionInvoke,
+    },
+    NotificationReplyReceived {
+        peer_fp: CertFingerprint,
+        reply: NotificationInlineReply,
+    },
+    NotificationProgressUpdated {
+        peer_fp: CertFingerprint,
+        update: NotificationProgressUpdate,
+    },
     DropUpdated(Vec<DropItem>),
     IncomingFileOffer(PendingFileOffer),
     TransferUpdated(TransferRecord),
@@ -314,6 +415,39 @@ pub enum EngineEvent {
         hosted_count: usize,
         client: TerminalClient,
     },
+    PeerBatteryUpdated {
+        peer_fp: CertFingerprint,
+        battery: PeerBatteryStatus,
+    },
+    OverviewActionApplied {
+        peer_fp: CertFingerprint,
+        action: OverviewQuickAction,
+    },
+    PortalReturnPolicyUpdated {
+        peer_fp: CertFingerprint,
+        mode: PortalReturnMode,
+    },
+    TrackpadGestureReceived {
+        peer_fp: CertFingerprint,
+        gesture: TrackpadGesture,
+    },
+    MediaKeyReceived {
+        peer_fp: CertFingerprint,
+        action: MediaKeyAction,
+    },
+    EdgeDragTransferReceived {
+        peer_fp: CertFingerprint,
+        transfer: EdgeDragTransfer,
+    },
+    StylusReceived {
+        peer_fp: CertFingerprint,
+        sample: StylusSample,
+    },
+    DebugTelemetryReceived {
+        peer_fp: CertFingerprint,
+        snapshot: DebugTelemetrySnapshot,
+    },
+    EnginesStatusUpdated(EnginesStatus),
     Notice(String),
     Error(String),
 }
@@ -365,6 +499,10 @@ struct ActivePairing {
 struct EngineRuntime {
     store: CoreStore,
     drop_room: DropRoom,
+    persistent_clipboard: PersistentClipboardStore,
+    drivers: EngineDrivers,
+    engines_status: EnginesStatus,
+    stylus_seq: u64,
     identity: Arc<DeviceIdentity>,
     pinned_peers: Arc<RwLock<HashSet<CertFingerprint>>>,
     endpoint: KonnextEndpoint,
@@ -397,9 +535,37 @@ impl KonnextEngine {
         ),
         CoreError,
     > {
+        Self::spawn_with_drivers(config_dir, quic_port_override, EngineDrivers::default()).await
+    }
+
+    pub async fn spawn_with_drivers(
+        config_dir: PathBuf,
+        quic_port_override: Option<u16>,
+        drivers: EngineDrivers,
+    ) -> Result<
+        (
+            EngineHandle,
+            mpsc::UnboundedReceiver<EngineEvent>,
+            EngineSnapshot,
+        ),
+        CoreError,
+    > {
         let (store, identity, pinned_peers, endpoint, discovery, mdns) =
             init_network(&config_dir, quic_port_override).await?;
         let drop_room = DropRoom::load_or_init(&config_dir)?;
+        let key_provider = drivers.clipboard_key_provider.clone().unwrap_or_else(|| {
+            Arc::new(LocalKeyFileProvider::new(config_dir.join("clipboard.key")))
+        });
+        let persistent_clipboard = PersistentClipboardStore::open_or_init(
+            &config_dir,
+            key_provider,
+            store.config.clipboard_ttl,
+        )?;
+        let clipboard_history = if store.config.persistent_clipboard_enabled {
+            persistent_clipboard.to_clipboard_entries()
+        } else {
+            Vec::new()
+        };
         let device_id = identity.device_id();
         let drive_mgr =
             DriveManager::load_or_init(&config_dir, &device_id, &store.config.device_name)
@@ -408,6 +574,19 @@ impl KonnextEngine {
         let phase2 = EnginePhase2::new(drive_mgr, allow_term);
         let (drive_folders, drive_conflicts) = phase2.drive_snapshot();
         let quic_addr = endpoint.local_addr()?;
+        let (ble_gatt, wifi_direct) = drivers.transport_probe.probe_offnet();
+        let (video_codec, video_backend) = drivers.transport_probe.active_video_backend();
+        let engines_status = EnginesStatus {
+            quic_active: true,
+            quic_port: quic_addr.port(),
+            mdns_active: mdns.is_some(),
+            ble_gatt,
+            wifi_direct,
+            video_codec,
+            video_backend,
+            ..EnginesStatus::default()
+        };
+        let local_battery = Some(drivers.host_control.read_battery());
         let local_monitors = enumerate_monitors();
         let primary_rect = primary_monitor_rect(&local_monitors);
 
@@ -423,6 +602,9 @@ impl KonnextEngine {
             drop_items: drop_room.items().to_vec(),
             drive_folders,
             drive_conflicts,
+            clipboard_history,
+            engines_status: engines_status.clone(),
+            local_battery,
         };
 
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
@@ -432,6 +614,10 @@ impl KonnextEngine {
         let runtime = EngineRuntime {
             store,
             drop_room,
+            persistent_clipboard,
+            drivers,
+            engines_status,
+            stylus_seq: 0,
             identity,
             pinned_peers,
             endpoint,
@@ -703,6 +889,7 @@ impl EngineRuntime {
             }
             EngineCommand::SaveConfig(new_cfg) => {
                 let allow_term = new_cfg.allow_incoming_terminal.is_enabled();
+                self.persistent_clipboard.set_ttl(new_cfg.clipboard_ttl);
                 self.store.config = new_cfg;
                 let _ = self.store.save();
                 self.phase2.terminal_host.set_allow_incoming(allow_term);
@@ -977,6 +1164,197 @@ impl EngineRuntime {
                     let _ = sess.send_datagram(&dgram);
                 }
             }
+            other => self.handle_phase25_command(other).await,
+        }
+    }
+
+    async fn handle_phase25_command(&mut self, cmd: EngineCommand) {
+        match cmd {
+            EngineCommand::SendClipboardPng { png_bytes } => {
+                self.send_clipboard_png(png_bytes).await;
+            }
+            EngineCommand::ClearPersistentClipboardHistory => {
+                if let Err(err) = self.persistent_clipboard.clear() {
+                    let _ = self.ev_tx.send(EngineEvent::Error(err.to_string()));
+                } else {
+                    let _ = self
+                        .ev_tx
+                        .send(EngineEvent::ClipboardHistoryLoaded(Vec::new()));
+                }
+            }
+            EngineCommand::SendOverviewAction { peer_fp, action } => {
+                if let Err(err) = action.validate() {
+                    let _ = self.ev_tx.send(EngineEvent::Error(err.to_string()));
+                    return;
+                }
+                if let Some(sess) = self.sessions.get(&peer_fp) {
+                    let _ = sess.send_control(&Envelope::OverviewAction(action)).await;
+                }
+            }
+            EngineCommand::BroadcastBattery(battery) => {
+                if battery.validate().is_ok() {
+                    let env = Envelope::PeerBattery(battery);
+                    for (fp, sess) in &self.sessions {
+                        if self.store.peer(fp).is_some() {
+                            let _ = sess.send_control(&env).await;
+                        }
+                    }
+                }
+            }
+            EngineCommand::SendPortalReturnPolicy { peer_fp, mode } => {
+                if let Some(sess) = self.sessions.get(&peer_fp) {
+                    let _ = sess.send_control(&Envelope::PortalReturnPolicy(mode)).await;
+                }
+            }
+            EngineCommand::SendTrackpadGesture { peer_fp, gesture } => {
+                if gesture.validate().is_ok()
+                    && let Some(sess) = self.sessions.get(&peer_fp)
+                {
+                    let _ = sess.send_control(&Envelope::TrackpadGesture(gesture)).await;
+                }
+            }
+            EngineCommand::SendMediaKey { peer_fp, action } => {
+                if let Some(sess) = self.sessions.get(&peer_fp) {
+                    let _ = sess.send_control(&Envelope::MediaKey(action)).await;
+                }
+            }
+            EngineCommand::SendEdgeDragTransfer { peer_fp, transfer } => {
+                if let Err(err) = transfer.validate() {
+                    let _ = self.ev_tx.send(EngineEvent::Error(err.to_string()));
+                    return;
+                }
+                if let Some(sess) = self.sessions.get(&peer_fp) {
+                    let _ = sess
+                        .send_control(&Envelope::EdgeDragTransfer(transfer))
+                        .await;
+                }
+            }
+            other => self.handle_phase25_notif_diag(other).await,
+        }
+    }
+
+    async fn handle_phase25_notif_diag(&mut self, cmd: EngineCommand) {
+        match cmd {
+            EngineCommand::InvokeNotificationAction {
+                peer_fp,
+                notification_id,
+                action_id,
+            } => {
+                let invoke = NotificationActionInvoke {
+                    notification_id,
+                    action_id,
+                };
+                if invoke.validate().is_ok()
+                    && let Some(sess) = self.sessions.get(&peer_fp)
+                {
+                    let _ = sess
+                        .send_control(&Envelope::NotificationActionInvoke(invoke))
+                        .await;
+                }
+            }
+            EngineCommand::SendNotificationInlineReply {
+                peer_fp,
+                notification_id,
+                action_id,
+                reply_text,
+            } => {
+                let reply = NotificationInlineReply {
+                    notification_id,
+                    action_id,
+                    reply_text,
+                };
+                if let Err(err) = reply.validate() {
+                    let _ = self.ev_tx.send(EngineEvent::Error(err.to_string()));
+                    return;
+                }
+                if let Some(sess) = self.sessions.get(&peer_fp) {
+                    let _ = sess
+                        .send_control(&Envelope::NotificationInlineReply(reply))
+                        .await;
+                }
+            }
+            EngineCommand::SendNotificationProgress { peer_fp, update } => {
+                if update.validate().is_err() {
+                    return;
+                }
+                let env = Envelope::NotificationProgressUpdate(update);
+                match peer_fp {
+                    Some(fp) => {
+                        if let Some(sess) = self.sessions.get(&fp) {
+                            let _ = sess.send_control(&env).await;
+                        }
+                    }
+                    None => {
+                        for (fp, sess) in &self.sessions {
+                            if self
+                                .store
+                                .peer(fp)
+                                .is_some_and(|p| p.granted_caps.contains(Capability::Clipboard))
+                            {
+                                let _ = sess.send_control(&env).await;
+                            }
+                        }
+                    }
+                }
+            }
+            other => self.handle_phase25_diag(other).await,
+        }
+    }
+
+    async fn handle_phase25_diag(&mut self, cmd: EngineCommand) {
+        match cmd {
+            EngineCommand::SendStylusInput {
+                peer_fp,
+                sample,
+                use_datagram,
+            } => {
+                if sample.validate().is_err() {
+                    return;
+                }
+                if let Some(sess) = self.sessions.get(&peer_fp) {
+                    if use_datagram {
+                        self.stylus_seq = self.stylus_seq.saturating_add(1);
+                        let _ = sess.send_datagram(&KvmDatagram::StylusInput {
+                            seq: self.stylus_seq,
+                            sample,
+                        });
+                    } else {
+                        let _ = sess.send_control(&Envelope::StylusInput(sample)).await;
+                    }
+                }
+            }
+            EngineCommand::RequestDebugTelemetry { peer_fp } => {
+                let (ble_gatt, wifi_direct) = self.drivers.transport_probe.probe_offnet();
+                let (video_codec, video_backend) =
+                    self.drivers.transport_probe.active_video_backend();
+                self.engines_status.ble_gatt = ble_gatt;
+                self.engines_status.wifi_direct = wifi_direct;
+                self.engines_status.video_codec = video_codec;
+                self.engines_status.video_backend = video_backend;
+                let _ = self.ev_tx.send(EngineEvent::EnginesStatusUpdated(
+                    self.engines_status.clone(),
+                ));
+                if let Some(sess) = self.sessions.get(&peer_fp) {
+                    let snap =
+                        self.engines_status
+                            .to_snapshot(TransportKind::QuicLan, 0, 0, Vec::new());
+                    let _ = sess.send_control(&Envelope::DebugTelemetry(snap)).await;
+                }
+            }
+            EngineCommand::SetScreenStreamQuality { peer_fp, config } => {
+                if config.validate().is_err() {
+                    return;
+                }
+                if let Some(&codec) = config.preferred_codecs.first() {
+                    self.engines_status.video_codec = codec;
+                    let _ = self.ev_tx.send(EngineEvent::EnginesStatusUpdated(
+                        self.engines_status.clone(),
+                    ));
+                }
+                if let Some(sess) = self.sessions.get(&peer_fp) {
+                    let _ = sess.send_control(&Envelope::VideoStreamStart(config)).await;
+                }
+            }
             _ => {}
         }
     }
@@ -1047,6 +1425,14 @@ impl EngineRuntime {
 
     async fn send_clipboard_text(&mut self, text: &str) {
         if let Some((seq, hash, payload)) = self.clipboard.prepare_outbound_text(text) {
+            if self.store.config.persistent_clipboard_enabled {
+                let _ = self.persistent_clipboard.record_text(
+                    text,
+                    false,
+                    ClipboardPrivacyHint::Normal,
+                    now_secs(),
+                );
+            }
             let env = Envelope::ClipText {
                 seq,
                 blake3_hash: hash,
@@ -1060,6 +1446,50 @@ impl EngineRuntime {
                 if allowed {
                     let _ = sess.send_control(&env).await;
                 }
+            }
+        }
+    }
+
+    async fn send_clipboard_png(&mut self, png_bytes: Vec<u8>) {
+        match self.clipboard.prepare_outbound_png(png_bytes.clone()) {
+            Ok(Some((seq, width, height, blake3_hash, chunks))) => {
+                if self.store.config.persistent_clipboard_enabled {
+                    let _ = self.persistent_clipboard.record_png(
+                        width,
+                        height,
+                        &png_bytes,
+                        false,
+                        ClipboardPrivacyHint::Normal,
+                        now_secs(),
+                    );
+                }
+                let png_len = u32::try_from(png_bytes.len()).unwrap_or(u32::MAX);
+                let meta = Envelope::ClipImageMeta {
+                    seq,
+                    width,
+                    height,
+                    png_len,
+                    blake3_hash,
+                };
+                for (fp, sess) in &self.sessions {
+                    let allowed = self
+                        .store
+                        .peer(fp)
+                        .is_some_and(|p| p.granted_caps.contains(Capability::Clipboard));
+                    if !allowed {
+                        continue;
+                    }
+                    let _ = sess.send_control(&meta).await;
+                    for chunk in &chunks {
+                        let _ = sess
+                            .send_control(&Envelope::ClipboardPngChunk(chunk.clone()))
+                            .await;
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                let _ = self.ev_tx.send(EngineEvent::Error(err.to_string()));
             }
         }
     }
@@ -1200,6 +1630,13 @@ impl EngineRuntime {
                     .peer(&peer_fp)
                     .map_or_else(CapabilitySet::empty, |p| p.granted_caps);
                 if granted.contains(Capability::Kvm) {
+                    if let KvmDatagram::StylusInput { sample, .. } = dgram {
+                        let _ = self.drivers.deep_actions.on_stylus(&sample);
+                        let _ = self
+                            .ev_tx
+                            .send(EngineEvent::StylusReceived { peer_fp, sample });
+                        return;
+                    }
                     let filter = self.datagram_filter.entry(peer_fp).or_default();
                     if let Some((dx, dy)) = filter.apply(&dgram) {
                         let _ =
@@ -1234,17 +1671,31 @@ impl EngineRuntime {
         match env {
             Envelope::ClipText {
                 blake3_hash, text, ..
+            } => self.handle_inbound_clipboard_text(peer_fp, blake3_hash, &text),
+            Envelope::ClipImageMeta {
+                seq,
+                width,
+                height,
+                png_len,
+                blake3_hash,
             } => {
                 let allowed = self
                     .store
                     .peer(&peer_fp)
                     .is_some_and(|p| p.granted_caps.contains(Capability::Clipboard));
-                if allowed
-                    && self.clipboard.accept_inbound_text(blake3_hash, &text)
-                    && let Some(entry) = self.clipboard.history().front().cloned()
-                {
-                    let _ = self.ev_tx.send(EngineEvent::ClipboardUpdated(entry));
+                if allowed {
+                    self.clipboard.accept_inbound_png_meta(
+                        peer_fp,
+                        seq,
+                        width,
+                        height,
+                        png_len,
+                        blake3_hash,
+                    );
                 }
+            }
+            Envelope::ClipboardPngChunk(chunk) => {
+                self.handle_inbound_clipboard_png_chunk(peer_fp, chunk);
             }
             Envelope::Kvm(event) => {
                 let allowed = self
@@ -1294,24 +1745,220 @@ impl EngineRuntime {
                 }
             }
             other => {
-                let granted = self
-                    .store
-                    .peer(&peer_fp)
-                    .map_or_else(CapabilitySet::empty, |p| p.granted_caps);
-                let paired_set = self.store.pinned_fingerprint_set();
-                let sess = self.sessions.get(&peer_fp).cloned();
-                self.phase2
-                    .dispatch_inbound(
-                        peer_fp,
-                        granted,
-                        &paired_set,
-                        other,
-                        sess,
-                        &self.int_tx,
-                        &self.ev_tx,
-                    )
-                    .await;
+                if let Some(remaining) = self.dispatch_inbound_phase25(peer_fp, other) {
+                    let granted = self
+                        .store
+                        .peer(&peer_fp)
+                        .map_or_else(CapabilitySet::empty, |p| p.granted_caps);
+                    let paired_set = self.store.pinned_fingerprint_set();
+                    let sess = self.sessions.get(&peer_fp).cloned();
+                    self.phase2
+                        .dispatch_inbound(
+                            peer_fp,
+                            granted,
+                            &paired_set,
+                            remaining,
+                            sess,
+                            &self.int_tx,
+                            &self.ev_tx,
+                        )
+                        .await;
+                }
             }
+        }
+    }
+
+    fn handle_inbound_clipboard_text(
+        &mut self,
+        peer_fp: CertFingerprint,
+        blake3_hash: [u8; 32],
+        text: &str,
+    ) {
+        let allowed = self
+            .store
+            .peer(&peer_fp)
+            .is_some_and(|p| p.granted_caps.contains(Capability::Clipboard));
+        if allowed
+            && self.clipboard.accept_inbound_text(blake3_hash, text)
+            && let Some(entry) = self.clipboard.history().front().cloned()
+        {
+            if self.store.config.persistent_clipboard_enabled {
+                let _ = self.persistent_clipboard.record_text(
+                    &entry.text,
+                    true,
+                    ClipboardPrivacyHint::Normal,
+                    now_secs(),
+                );
+            }
+            let _ = self.ev_tx.send(EngineEvent::ClipboardUpdated(entry));
+        }
+    }
+
+    fn handle_inbound_clipboard_png_chunk(
+        &mut self,
+        peer_fp: CertFingerprint,
+        chunk: konnext_proto::desktop_deep::ClipboardPngChunk,
+    ) {
+        let allowed = self
+            .store
+            .peer(&peer_fp)
+            .is_some_and(|p| p.granted_caps.contains(Capability::Clipboard));
+        if !allowed {
+            return;
+        }
+        match self.clipboard.accept_inbound_png_chunk(peer_fp, chunk) {
+            Ok(Some(entry)) => {
+                if self.store.config.persistent_clipboard_enabled
+                    && let Some(img) = &entry.image_png
+                {
+                    let _ = self.persistent_clipboard.record_png(
+                        img.width,
+                        img.height,
+                        &img.png_bytes,
+                        true,
+                        ClipboardPrivacyHint::Normal,
+                        now_secs(),
+                    );
+                }
+                let _ = self.ev_tx.send(EngineEvent::ClipboardUpdated(entry));
+            }
+            Ok(None) => {}
+            Err(err) => {
+                let _ = self.ev_tx.send(EngineEvent::Error(err.to_string()));
+            }
+        }
+    }
+
+    fn dispatch_inbound_phase25(
+        &mut self,
+        peer_fp: CertFingerprint,
+        env: Envelope,
+    ) -> Option<Envelope> {
+        let has_cap = |cap: Capability| {
+            self.store
+                .peer(&peer_fp)
+                .is_some_and(|p| p.granted_caps.contains(cap))
+        };
+        match env {
+            Envelope::OverviewAction(action) => {
+                self.handle_inbound_overview_action(peer_fp, action);
+                None
+            }
+            Envelope::PeerBattery(battery) => {
+                if self.store.peer(&peer_fp).is_some() && battery.validate().is_ok() {
+                    let _ = self
+                        .ev_tx
+                        .send(EngineEvent::PeerBatteryUpdated { peer_fp, battery });
+                }
+                None
+            }
+            Envelope::PortalReturnPolicy(mode) => {
+                if has_cap(Capability::Kvm) {
+                    let _ = self
+                        .ev_tx
+                        .send(EngineEvent::PortalReturnPolicyUpdated { peer_fp, mode });
+                }
+                None
+            }
+            Envelope::TrackpadGesture(gesture) => {
+                if has_cap(Capability::Kvm) {
+                    let _ = self.drivers.deep_actions.on_trackpad_gesture(gesture);
+                    let _ = self
+                        .ev_tx
+                        .send(EngineEvent::TrackpadGestureReceived { peer_fp, gesture });
+                }
+                None
+            }
+            Envelope::MediaKey(action) => {
+                if has_cap(Capability::Kvm) {
+                    let _ = self.drivers.deep_actions.on_media_key(action);
+                    let _ = self
+                        .ev_tx
+                        .send(EngineEvent::MediaKeyReceived { peer_fp, action });
+                }
+                None
+            }
+            Envelope::EdgeDragTransfer(transfer) => {
+                if has_cap(transfer.required_capability()) {
+                    let _ = self
+                        .ev_tx
+                        .send(EngineEvent::EdgeDragTransferReceived { peer_fp, transfer });
+                }
+                None
+            }
+            other => self.dispatch_inbound_notif_diag(peer_fp, other),
+        }
+    }
+
+    fn dispatch_inbound_notif_diag(
+        &mut self,
+        peer_fp: CertFingerprint,
+        env: Envelope,
+    ) -> Option<Envelope> {
+        let has_cap = |cap: Capability| {
+            self.store
+                .peer(&peer_fp)
+                .is_some_and(|p| p.granted_caps.contains(cap))
+        };
+        match env {
+            Envelope::NotificationActionInvoke(invoke) => {
+                if has_cap(Capability::Kvm) {
+                    let _ = self
+                        .ev_tx
+                        .send(EngineEvent::NotificationActionReceived { peer_fp, invoke });
+                }
+                None
+            }
+            Envelope::NotificationInlineReply(reply) => {
+                if has_cap(Capability::Kvm) {
+                    let _ = self
+                        .ev_tx
+                        .send(EngineEvent::NotificationReplyReceived { peer_fp, reply });
+                }
+                None
+            }
+            Envelope::NotificationProgressUpdate(update) => {
+                if self.store.peer(&peer_fp).is_some() {
+                    let _ = self
+                        .ev_tx
+                        .send(EngineEvent::NotificationProgressUpdated { peer_fp, update });
+                }
+                None
+            }
+            Envelope::StylusInput(sample) => {
+                if has_cap(Capability::Kvm) {
+                    let _ = self.drivers.deep_actions.on_stylus(&sample);
+                    let _ = self
+                        .ev_tx
+                        .send(EngineEvent::StylusReceived { peer_fp, sample });
+                }
+                None
+            }
+            Envelope::DebugTelemetry(mut snapshot) => {
+                if self.store.peer(&peer_fp).is_some() && snapshot.validate().is_ok() {
+                    for line in &mut snapshot.lines {
+                        line.message = redact_diagnostics(&line.message);
+                    }
+                    let _ = self
+                        .ev_tx
+                        .send(EngineEvent::DebugTelemetryReceived { peer_fp, snapshot });
+                }
+                None
+            }
+            Envelope::VideoStreamStart(config) => {
+                if has_cap(Capability::Screen) {
+                    self.engines_status.video_codec = config
+                        .preferred_codecs
+                        .first()
+                        .copied()
+                        .unwrap_or(VideoCodec::RawRgba8);
+                    let _ = self.ev_tx.send(EngineEvent::EnginesStatusUpdated(
+                        self.engines_status.clone(),
+                    ));
+                }
+                None
+            }
+            other => Some(other),
         }
     }
 
@@ -1352,7 +1999,39 @@ impl EngineRuntime {
                 otp,
                 timestamp_ms,
                 quiet: delivery == NotifDelivery::QuietFeedOnly,
+                actions: Vec::new(),
+                supports_inline_reply: false,
+                progress: None,
+                last_reply: None,
             }));
+    }
+
+    fn handle_inbound_overview_action(
+        &self,
+        peer_fp: CertFingerprint,
+        action: OverviewQuickAction,
+    ) {
+        let req = action.required_capability();
+        let allowed = self
+            .store
+            .peer(&peer_fp)
+            .is_some_and(|p| p.granted_caps.contains(req));
+        if !allowed {
+            let msg = format!(
+                "rejected overview action {action:?} from {}: missing {req:?} capability",
+                peer_fp.device_id()
+            );
+            tracing::warn!("{msg}");
+            let _ = self.ev_tx.send(EngineEvent::Error(msg));
+            return;
+        }
+        if let Err(err) = self.drivers.host_control.execute_overview_action(action) {
+            let _ = self.ev_tx.send(EngineEvent::Error(err.to_string()));
+            return;
+        }
+        let _ = self
+            .ev_tx
+            .send(EngineEvent::OverviewActionApplied { peer_fp, action });
     }
 
     fn handle_inbound_drop(

@@ -5,9 +5,11 @@ pub mod audio;
 pub mod camera_controller;
 pub mod clipboard;
 pub mod connection;
+pub mod debug;
 pub mod drive_panel;
 pub mod drop;
 pub mod files;
+pub mod floating_windows;
 pub mod general;
 pub mod keyboard;
 pub mod mirroring;
@@ -22,6 +24,7 @@ pub mod terminal;
 
 use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Background, Border, Color, Element, Fill, Length, Theme};
+use konnext_core::i18n::{Locale, TextKey, t};
 
 use crate::state::{KonnextApp, Message, Page};
 use crate::theme::ThemeTokens;
@@ -199,6 +202,7 @@ pub fn action_pair<'a>(
 
 #[must_use]
 pub fn sidebar_view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    let locale = app.locale();
     let groups: &[&[Page]] = &[
         &[Page::Overview, Page::Connection],
         &[Page::Mouse, Page::Keyboard, Page::Remote],
@@ -212,7 +216,7 @@ pub fn sidebar_view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Messag
             Page::Drop,
         ],
         &[Page::Audio, Page::CameraController, Page::Terminal],
-        &[Page::General, Page::About],
+        &[Page::Debug, Page::General, Page::About],
     ];
 
     let mut nav_col = column![].spacing(4);
@@ -231,16 +235,16 @@ pub fn sidebar_view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Messag
         }
         first_group = false;
         for page in visible {
-            nav_col = nav_col.push(nav_button(app, tokens, page));
+            nav_col = nav_col.push(nav_button(app, tokens, page, locale));
         }
     }
 
     let peer_summary = match app.active_peer() {
         Some(peer) if app.connected.contains(&peer.fingerprint) => {
-            badge(tokens, "Connected", tokens.success)
+            badge(tokens, t(locale, TextKey::Connected), tokens.success)
         }
-        Some(_) => badge(tokens, "Paired (Offline)", tokens.text_muted),
-        None => badge(tokens, "No Peers", tokens.text_muted),
+        Some(_) => badge(tokens, t(locale, TextKey::PairedOffline), tokens.text_muted),
+        None => badge(tokens, t(locale, TextKey::NoPeers), tokens.text_muted),
     };
 
     let mac_inset = if tokens.style == konnext_platform::theme::DesktopStyle::MacOsHig {
@@ -272,7 +276,12 @@ pub fn sidebar_view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Messag
     .into()
 }
 
-fn nav_button(app: &KonnextApp, tokens: ThemeTokens, page: Page) -> Element<'_, Message> {
+fn nav_button(
+    app: &KonnextApp,
+    tokens: ThemeTokens,
+    page: Page,
+    locale: Locale,
+) -> Element<'_, Message> {
     let active = app.page == page;
     let bar_color = if active {
         tokens.accent
@@ -289,12 +298,15 @@ fn nav_button(app: &KonnextApp, tokens: ThemeTokens, page: Page) -> Element<'_, 
             ..Default::default()
         });
 
-    let mut content = row![indicator, text(page.label()).size(13).width(Fill)]
-        .spacing(8)
-        .align_y(Alignment::Center);
+    let mut content = row![
+        indicator,
+        text(page.localized_label(locale)).size(13).width(Fill)
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
 
-    if matches!(page, Page::Activity | Page::CameraController) {
-        content = content.push(badge(tokens, "New", tokens.accent));
+    if matches!(page, Page::Debug | Page::CameraController) {
+        content = content.push(badge(tokens, t(locale, TextKey::NewBadge), tokens.accent));
     } else if page == Page::Connection && !app.connected.is_empty() {
         content = content.push(badge(
             tokens,

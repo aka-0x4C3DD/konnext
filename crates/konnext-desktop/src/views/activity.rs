@@ -1,6 +1,7 @@
 use iced::widget::{column, row, scrollable, text};
 use iced::{Alignment, Element, Fill};
 use konnext_core::activity::ActivityCategory;
+use konnext_core::i18n::{TextKey, t};
 
 use crate::state::{KonnextApp, Message};
 use crate::theme::ThemeTokens;
@@ -9,10 +10,11 @@ use crate::views::{
 };
 
 pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    let locale = app.locale();
     let header = page_header(
         tokens,
-        "Activity",
-        "Unified chronological feed across clipboard handoffs, notifications, files, Drop, and security events.",
+        t(locale, TextKey::NavActivity),
+        t(locale, TextKey::SubActivity),
     );
 
     let mut filter_row = row![].spacing(6).align_y(Alignment::Center);

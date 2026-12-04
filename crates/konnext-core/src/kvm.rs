@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use konnext_proto::desktop_deep::PortalReturnMode;
 use konnext_proto::identity::CertFingerprint;
 use konnext_proto::message::{KvmDatagram, KvmReliableEvent, ScreenEdge};
 use serde::{Deserialize, Serialize};
@@ -91,6 +92,24 @@ impl LayoutMap {
 
     #[must_use]
     pub fn check_edge_crossing(&self, cursor_x: i32, cursor_y: i32) -> Option<CrossingHit> {
+        self.check_edge_crossing_with_policy(
+            cursor_x,
+            cursor_y,
+            false,
+            PortalReturnMode::Both,
+            false,
+        )
+    }
+
+    #[must_use]
+    pub fn check_edge_crossing_with_policy(
+        &self,
+        cursor_x: i32,
+        cursor_y: i32,
+        is_returning: bool,
+        mode: PortalReturnMode,
+        return_through_any_portal: bool,
+    ) -> Option<CrossingHit> {
         let right_x = self.local.x + i32::try_from(self.local.width).unwrap_or(1920);
         let bottom_y = self.local.y + i32::try_from(self.local.height).unwrap_or(1080);
 
@@ -119,10 +138,23 @@ impl LayoutMap {
         };
 
         let placement = self.placements.get(&local_edge)?;
-        if let Some(portal) = placement.portal
-            && !portal.contains(norm)
-        {
-            return None;
+        let enforce_portal = if is_returning {
+            mode.applies_coming_back()
+        } else {
+            mode.applies_going_there()
+        };
+
+        if enforce_portal {
+            let passed = if is_returning && return_through_any_portal {
+                self.placements
+                    .values()
+                    .any(|p| p.portal.is_none_or(|portal| portal.contains(norm)))
+            } else {
+                placement.portal.is_none_or(|portal| portal.contains(norm))
+            };
+            if !passed {
+                return None;
+            }
         }
 
         Some(CrossingHit {
@@ -131,6 +163,35 @@ impl LayoutMap {
             remote_edge: opposite_edge(local_edge),
             offset_norm: norm,
         })
+    }
+
+    #[must_use]
+    pub fn check_return_through_any_portal(
+        &self,
+        from_peer: CertFingerprint,
+        remote_edge: ScreenEdge,
+        offset_norm: f32,
+        mode: PortalReturnMode,
+        return_through_any_portal: bool,
+    ) -> bool {
+        let Some(placement) = self.placements.values().find(|p| p.peer_fp == from_peer) else {
+            return false;
+        };
+        if opposite_edge(placement.edge) != remote_edge {
+            return false;
+        }
+        if !mode.applies_coming_back() {
+            return true;
+        }
+        if return_through_any_portal {
+            self.placements
+                .values()
+                .any(|p| p.portal.is_none_or(|portal| portal.contains(offset_norm)))
+        } else {
+            placement
+                .portal
+                .is_none_or(|portal| portal.contains(offset_norm))
+        }
     }
 }
 

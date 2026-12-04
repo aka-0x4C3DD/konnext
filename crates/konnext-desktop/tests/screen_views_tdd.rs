@@ -434,3 +434,142 @@ fn all_three_views_construct_across_all_states_and_eight_wcag_palettes() {
         let _ = apps.view(tokens);
     }
 }
+
+#[test]
+fn phase25_mirroring_and_apps_popout_state_work() {
+    use konnext_core::i18n::Locale;
+    use konnext_desktop::views::mirroring::StreamPlaybackMode;
+    use konnext_proto::media::VideoCodec;
+    use konnext_proto::message::StylusSample;
+
+    let mut mirror = MirroringState::new();
+    mirror.locale = Locale::De;
+    assert_eq!(
+        mirror.update(MirroringMsg::SelectCodec(VideoCodec::H264)),
+        Some(MirroringAction::ChangeQuality {
+            codec: VideoCodec::H264,
+            playback_mode: StreamPlaybackMode::Smooth,
+        })
+    );
+    assert_eq!(
+        mirror.update(MirroringMsg::SelectPlaybackMode(
+            StreamPlaybackMode::Fastest
+        )),
+        Some(MirroringAction::ChangeQuality {
+            codec: VideoCodec::H264,
+            playback_mode: StreamPlaybackMode::Fastest,
+        })
+    );
+    assert_eq!(
+        mirror.update(MirroringMsg::PopOutWindow),
+        Some(MirroringAction::OpenPopOutWindow)
+    );
+    assert!(mirror.popped_out);
+    let sample = StylusSample {
+        x_norm: 0.4,
+        y_norm: 0.6,
+        pressure: 0.8,
+        tilt_x: 0.2,
+        tilt_y: -0.1,
+        barrel_button: false,
+        eraser: true,
+        tip_down: true,
+    };
+    assert_eq!(
+        mirror.update(MirroringMsg::StylusInput(sample)),
+        Some(MirroringAction::SendStylus(sample))
+    );
+
+    let mut apps = AppsState::default();
+    apps.set_windows(vec![AppWindowInfo {
+        window_id: 99,
+        app_name: "Terminal".to_owned(),
+        title: "konnext".to_owned(),
+        monitor_id: 0,
+        x: 0,
+        y: 0,
+        width: 800,
+        height: 600,
+    }]);
+    assert!(matches!(
+        apps.update(AppsMsg::PopOutWindow(99)),
+        Some(AppsAction::OpenPopOutWindow(w)) if w.window_id == 99
+    ));
+    assert!(apps.popped_windows.contains(&99));
+    for tokens in all_profiles() {
+        let _ = mirror.view(tokens);
+        let _ = apps.view(tokens);
+    }
+}
+
+#[test]
+fn phase25_camera_tabs_terminal_ssh_and_debug_views_render_across_palettes() {
+    use konnext_core::debug_diag::{EngineAvailability, EnginesStatus, redact_diagnostics};
+    use konnext_core::i18n::Locale;
+    use konnext_desktop::views::camera_controller::{
+        self, CameraControllerViewState, CameraTab, CameraViewMsg, ControllerPlatformPolicy,
+    };
+    use konnext_desktop::views::debug::{DebugMsg, DebugViewState, view as debug_view};
+    use konnext_desktop::views::terminal::{TerminalAction, TerminalMsg, TerminalViewState};
+    use konnext_proto::desktop_deep::{DiagnosticSeverity, PeerDiagnosticLine};
+    use konnext_proto::media::VideoCodec;
+
+    let cam = CameraControllerViewState {
+        active_tab: CameraTab::Controller,
+        controller_policy: ControllerPlatformPolicy::macos_send_only(),
+        idle_auto_release_enabled: true,
+        idle_countdown_secs: Some(24),
+        locale: Locale::ZhCn,
+        ..Default::default()
+    };
+
+    let mut term = TerminalViewState::default();
+    let _ = term.update(TerminalMsg::SshBindAddressChanged("127.0.0.1".into()));
+    let _ = term.update(TerminalMsg::SshPortChanged("2222".into()));
+    assert_eq!(
+        term.update(TerminalMsg::InstallSshConfig),
+        Some(TerminalAction::InstallSshConfig {
+            bind_addr: "127.0.0.1".into(),
+            port: 2222,
+        })
+    );
+
+    let dbg = DebugViewState {
+        engines: EnginesStatus {
+            quic_active: true,
+            quic_port: 47900,
+            mdns_active: true,
+            ble_gatt: EngineAvailability::Active,
+            wifi_direct: EngineAvailability::Standby,
+            video_codec: VideoCodec::H264,
+            video_backend: "OpenH264".into(),
+            kvm_backend: "Wayland EIS".into(),
+            clipboard_guard: "Active",
+        },
+        redacted_logs: redact_diagnostics(
+            "SAS: 123456\ntoken=super_secret_abc\nclipboard_text=\"secret\"",
+        ),
+        ..Default::default()
+    };
+    assert!(!dbg.redacted_logs.contains("123456"));
+    assert!(!dbg.redacted_logs.contains("super_secret_abc"));
+    assert!(!dbg.redacted_logs.contains("secret"));
+    let _ = PeerDiagnosticLine {
+        timestamp_ms: 1,
+        severity: DiagnosticSeverity::Info,
+        subsystem: "quic".into(),
+        message: "ok".into(),
+    };
+
+    for tokens in all_profiles() {
+        let _ = camera_controller::view(&cam, tokens, |m| {
+            let _ = m == CameraViewMsg::SelectTab(CameraTab::Camera);
+            konnext_desktop::state::Message::RefreshDiagnostics
+        });
+        let _ = konnext_desktop::views::terminal::view(tokens, &term);
+        let _ = debug_view(tokens, &dbg, Locale::Ru, |m| {
+            let _ = m == DebugMsg::RefreshDiagnostics;
+            konnext_desktop::state::Message::RefreshDiagnostics
+        });
+    }
+}

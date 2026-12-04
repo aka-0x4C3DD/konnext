@@ -2,6 +2,7 @@ use iced::widget::{
     checkbox, column, container, qr_code, row, scrollable, text, text_input, toggler,
 };
 use iced::{Alignment, Element, Fill};
+use konnext_core::i18n::{TextKey, t};
 use konnext_proto::Capability;
 
 use crate::state::{KonnextApp, Message};
@@ -11,10 +12,11 @@ use crate::views::{
 };
 
 pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    let locale = app.locale();
     let header = page_header(
         tokens,
-        "Connection",
-        "SPAKE2 + 6-digit SAS mutual TLS pairing with revocable per-peer capabilities.",
+        t(locale, TextKey::NavConnection),
+        t(locale, TextKey::SubConnection),
     );
 
     let host_card = view_host_card(app, tokens);

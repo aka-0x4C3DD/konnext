@@ -10,7 +10,11 @@ use iced::{
     Alignment, Background, Border, Color, ContentFit, Element, Fill, Length, Point, Rectangle,
     Renderer, Size, Theme,
 };
+use konnext_core::i18n::{Locale, TextKey, t};
 use konnext_core::screen_apps::{AnnotationBoard, MAX_PEN_WIDTH_PX, ReceivedFrame};
+pub use konnext_proto::media::StreamPlaybackMode;
+use konnext_proto::media::VideoCodec;
+use konnext_proto::message::StylusSample;
 use konnext_proto::screen::AnnotationAction;
 use uuid::Uuid;
 
@@ -92,6 +96,30 @@ pub struct FrameSlot {
     pub seq: u64,
 }
 
+const PLAYBACK_MODES: [StreamPlaybackMode; 3] = [
+    StreamPlaybackMode::Fastest,
+    StreamPlaybackMode::Smooth,
+    StreamPlaybackMode::Steady,
+];
+
+#[must_use]
+pub const fn playback_mode_fps(mode: StreamPlaybackMode) -> u8 {
+    match mode {
+        StreamPlaybackMode::Fastest => 60,
+        StreamPlaybackMode::Smooth => 30,
+        StreamPlaybackMode::Steady => 15,
+    }
+}
+
+#[must_use]
+pub const fn playback_mode_label(mode: StreamPlaybackMode, locale: Locale) -> &'static str {
+    match mode {
+        StreamPlaybackMode::Fastest => t(locale, TextKey::ModeFastest),
+        StreamPlaybackMode::Smooth => t(locale, TextKey::ModeSmooth),
+        StreamPlaybackMode::Steady => t(locale, TextKey::ModeSteady),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MirroringMsg {
     StartRequested,
@@ -107,6 +135,11 @@ pub enum MirroringMsg {
     },
     CanvasRelease,
     RemoteAnnotation(AnnotationAction),
+    SelectCodec(VideoCodec),
+    SelectPlaybackMode(StreamPlaybackMode),
+    PopOutWindow,
+    DockBackInWindow,
+    StylusInput(StylusSample),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -114,8 +147,16 @@ pub enum MirroringAction {
     StartStream,
     StopStream,
     SendAnnotation(AnnotationAction),
+    ChangeQuality {
+        codec: VideoCodec,
+        playback_mode: StreamPlaybackMode,
+    },
+    OpenPopOutWindow,
+    ClosePopOutWindow,
+    SendStylus(StylusSample),
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone)]
 pub struct MirroringState {
     pub status: MirroringStatus,
@@ -126,6 +167,14 @@ pub struct MirroringState {
     pub tool: AnnotationTool,
     pub pen_color_rgba: u32,
     pub pen_width_px: u8,
+    pub codec: VideoCodec,
+    pub playback_mode: StreamPlaybackMode,
+    pub popped_out: bool,
+    pub stylus_enabled: bool,
+    pub stylus_eraser: bool,
+    pub stylus_barrel: bool,
+    pub last_stylus: Option<StylusSample>,
+    pub locale: Locale,
     next_stroke_id: u32,
     active_stroke_id: Option<u32>,
 }
@@ -141,6 +190,14 @@ impl Default for MirroringState {
             tool: AnnotationTool::Pointer,
             pen_color_rgba: PEN_COLORS[0].0,
             pen_width_px: PEN_WIDTHS[1],
+            codec: VideoCodec::RawRgba8,
+            playback_mode: StreamPlaybackMode::Smooth,
+            popped_out: false,
+            stylus_enabled: true,
+            stylus_eraser: false,
+            stylus_barrel: false,
+            last_stylus: None,
+            locale: Locale::En,
             next_stroke_id: 1,
             active_stroke_id: None,
         }
@@ -227,6 +284,34 @@ impl MirroringState {
             MirroringMsg::RemoteAnnotation(act) => {
                 let _ = self.board.apply(&act);
                 None
+            }
+            MirroringMsg::SelectCodec(codec) => {
+                self.codec = codec;
+                Some(MirroringAction::ChangeQuality {
+                    codec: self.codec,
+                    playback_mode: self.playback_mode,
+                })
+            }
+            MirroringMsg::SelectPlaybackMode(mode) => {
+                self.playback_mode = mode;
+                Some(MirroringAction::ChangeQuality {
+                    codec: self.codec,
+                    playback_mode: self.playback_mode,
+                })
+            }
+            MirroringMsg::PopOutWindow => {
+                self.popped_out = true;
+                Some(MirroringAction::OpenPopOutWindow)
+            }
+            MirroringMsg::DockBackInWindow => {
+                self.popped_out = false;
+                Some(MirroringAction::ClosePopOutWindow)
+            }
+            MirroringMsg::StylusInput(sample) => {
+                self.last_stylus = Some(sample);
+                self.stylus_eraser = sample.eraser;
+                self.stylus_barrel = sample.barrel_button;
+                Some(MirroringAction::SendStylus(sample))
             }
         }
     }
@@ -600,21 +685,34 @@ fn draw_laser_dot(frame: &mut canvas::Frame, center: Point) {
 }
 
 fn view_header(state: &MirroringState, tokens: ThemeTokens) -> Element<'static, MirroringMsg> {
+    let locale = state.locale;
     let peer = state
         .peer_name
         .as_deref()
         .map_or_else(|| "Active Peer".to_owned(), str::to_owned);
+    let popout_btn = if state.popped_out {
+        secondary_btn(
+            tokens,
+            t(locale, TextKey::DockBackWindow),
+            Some(MirroringMsg::DockBackInWindow),
+        )
+    } else {
+        secondary_btn(
+            tokens,
+            t(locale, TextKey::PopOutWindow),
+            Some(MirroringMsg::PopOutWindow),
+        )
+    };
     row![
         column![
-            text("Mirroring").size(24),
-            text(format!(
-                "View {peer}'s live screen and point or sketch with normalised laser & ink."
-            ))
-            .size(13)
-            .color(tokens.text_muted),
+            text(t(locale, TextKey::NavMirroring)).size(24),
+            text(format!("{} ({peer})", t(locale, TextKey::SubMirroring)))
+                .size(13)
+                .color(tokens.text_muted),
         ]
         .spacing(4)
         .width(Fill),
+        popout_btn,
         badge(tokens, state.status.label(), state.status.tint(tokens)),
     ]
     .spacing(12)
@@ -810,9 +908,93 @@ fn view_toolbar(state: &MirroringState, tokens: ThemeTokens) -> Element<'static,
             ]
             .spacing(10)
             .align_y(Alignment::Center),
+            view_quality_row(state, tokens),
+            view_stylus_row(state, tokens),
         ]
         .spacing(10),
     )
+}
+
+fn view_quality_row(state: &MirroringState, tokens: ThemeTokens) -> Element<'static, MirroringMsg> {
+    row![
+        text(t(state.locale, TextKey::VideoCodecLabel))
+            .size(13)
+            .color(tokens.text_muted),
+        row([
+            (VideoCodec::RawRgba8, "Raw RGBA8"),
+            (VideoCodec::H264, "H.264"),
+            (VideoCodec::Hevc, "H.265"),
+        ]
+        .into_iter()
+        .map(|(codec, lbl)| {
+            toggle_btn(
+                tokens,
+                lbl,
+                state.codec == codec,
+                Some(MirroringMsg::SelectCodec(codec)),
+            )
+        })
+        .collect::<Vec<_>>())
+        .spacing(6),
+        Space::new().width(12),
+        text(t(state.locale, TextKey::PlaybackModeLabel))
+            .size(13)
+            .color(tokens.text_muted),
+        row(PLAYBACK_MODES
+            .into_iter()
+            .map(|mode| {
+                toggle_btn(
+                    tokens,
+                    playback_mode_label(mode, state.locale),
+                    state.playback_mode == mode,
+                    Some(MirroringMsg::SelectPlaybackMode(mode)),
+                )
+            })
+            .collect::<Vec<_>>())
+        .spacing(6),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn view_stylus_row(state: &MirroringState, tokens: ThemeTokens) -> Element<'static, MirroringMsg> {
+    row![
+        text(t(state.locale, TextKey::StylusSection))
+            .size(13)
+            .color(tokens.text_muted),
+        badge(
+            tokens,
+            state.last_stylus.map_or_else(
+                || "Pressure / Tilt ready".to_string(),
+                |s| format!(
+                    "p={:.2} tilt=({:.2},{:.2}) {}",
+                    s.pressure,
+                    s.tilt_x,
+                    s.tilt_y,
+                    if s.eraser { "Eraser" } else { "Tip" }
+                )
+            ),
+            tokens.accent,
+        ),
+        secondary_btn(
+            tokens,
+            t(state.locale, TextKey::StylusTestStroke),
+            Some(MirroringMsg::StylusInput(StylusSample {
+                x_norm: 0.5,
+                y_norm: 0.5,
+                pressure: 0.75,
+                tilt_x: 0.15,
+                tilt_y: -0.1,
+                barrel_button: state.stylus_barrel,
+                eraser: state.stylus_eraser,
+                tip_down: true,
+            })),
+        ),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 fn stage_box_style(tokens: ThemeTokens) -> container::Style {

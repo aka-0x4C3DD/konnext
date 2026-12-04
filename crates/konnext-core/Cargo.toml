@@ -20,7 +20,10 @@ tracing.workspace = true
 uuid.workspace = true
 time.workspace = true
 quinn.workspace = true
-png = "0.18"
+png.workspace = true
+chacha20poly1305.workspace = true
+zeroize.workspace = true
+subtle.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

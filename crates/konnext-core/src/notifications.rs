@@ -68,6 +68,19 @@ impl QuietHours {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationAction {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationProgress {
+    pub title: String,
+    pub percent: Option<u8>,
+    pub completed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MirroredNotification {
     pub id: Uuid,
     pub from_peer: CertFingerprint,
@@ -78,6 +91,10 @@ pub struct MirroredNotification {
     pub otp: Option<String>,
     pub timestamp_ms: u64,
     pub quiet: bool,
+    pub actions: Vec<NotificationAction>,
+    pub supports_inline_reply: bool,
+    pub progress: Option<NotificationProgress>,
+    pub last_reply: Option<String>,
 }
 
 #[must_use]

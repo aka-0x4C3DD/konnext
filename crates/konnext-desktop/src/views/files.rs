@@ -1,5 +1,6 @@
-use iced::widget::{checkbox, column, row, scrollable, text};
+use iced::widget::{checkbox, column, row, scrollable, text, toggler};
 use iced::{Alignment, Element, Fill};
+use konnext_core::i18n::{TextKey, t};
 use konnext_core::shelf::TransferStatus;
 
 use crate::state::{KonnextApp, Message};
@@ -9,15 +10,17 @@ use crate::views::{
 };
 
 pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    let locale = app.locale();
     let header = page_header(
         tokens,
-        "File Sharing",
-        "Parallel BLAKE3-verified QUIC transfers, File Shelf staging, and sandboxed receive folder.",
+        t(locale, TextKey::NavFiles),
+        t(locale, TextKey::SubFiles),
     );
 
     let offer_card = view_pending_offers(app, tokens);
     let shelf_card = view_shelf(app, tokens);
     let transfer_card = view_transfers(app, tokens);
+    let deep_files_card = view_deep_files(app, tokens);
     let sync_action = (!app.phase2.drive.folders.is_empty() && app.active_peer().is_some())
         .then_some(Message::DriveSyncNow);
     let receive_card = section_card(
@@ -50,6 +53,7 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
             header,
             offer_card,
             shelf_card,
+            deep_files_card,
             transfer_card,
             receive_card,
             drive_section
@@ -58,6 +62,64 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
     )
     .height(Fill)
     .into()
+}
+
+fn view_deep_files(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    let locale = app.locale();
+    section_card(
+        tokens,
+        Some(t(locale, TextKey::CtrlAltCopyPasteSection)),
+        vec![
+            settings_row(
+                tokens,
+                t(locale, TextKey::SendContextMenuHook),
+                format!(
+                    "{}: {}",
+                    app.shell_hook_status.backend_label,
+                    app.shell_hook_status.artifact_path.display()
+                ),
+                toggler(app.shell_hook_status.enabled).on_toggle(Message::ToggleSendContextHook),
+            ),
+            settings_row(
+                tokens,
+                t(locale, TextKey::ShakeToOpenShelfToggle),
+                "Rapidly shake while dragging files or open the floating shelf window directly.",
+                row![
+                    toggler(app.config.mouse.shake_to_open_shelf)
+                        .on_toggle(Message::ToggleShakeFileShelf),
+                    secondary_btn(
+                        tokens,
+                        t(locale, TextKey::OpenFloatingShelf),
+                        Some(Message::OpenFloatingFileShelf),
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            ),
+            settings_row(
+                tokens,
+                t(locale, TextKey::CtrlAltCopyPasteSection),
+                format!(
+                    "{} selected file(s) copied in quick-paste buffer",
+                    app.shelf.copied_selection.len()
+                ),
+                row![
+                    secondary_btn(
+                        tokens,
+                        t(locale, TextKey::CopySelectedFiles),
+                        Some(Message::CopySelectedFilesShortcut),
+                    ),
+                    primary_btn(
+                        tokens,
+                        t(locale, TextKey::PasteStagedFiles),
+                        (!app.shelf.copied_selection.is_empty())
+                            .then_some(Message::PasteSelectedFilesShortcut),
+                    ),
+                ]
+                .spacing(6),
+            ),
+        ],
+    )
 }
 
 fn view_pending_offers(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {

@@ -28,26 +28,31 @@ Konnext renders via `iced 0.14` (desktop) and `slint 1.19` (mobile/TV) while ada
 | Route sound and control media | **Audio** (Phase 2) | Where does sound and mic go and what is playing? | Pick output/mic / Per-app volume / Play-Pause |
 | Use a peer camera and share gamepads | **Camera & Controller** (`New`, Phase 2) | Which camera and controller are shared and with whom? | Start virtual camera / Share controller |
 | Run a shell on a peer | **Terminal** (Phase 2) | Did the host allow this session and what is it running? | Open terminal / Close session |
+| Inspect transport engines & peer diagnostics | **Debug** (Phase 2.5) | Which KVM/file/media engines & transports are live? | View engine health / Peer logs |
 | Jump straight to any setting, module, or peer | **Quick Search (`Ctrl/Cmd+K`)** | What setting, page, or device do I want to open right now? | Select matching command/page |
+| View remote desktop in its own window | **Standalone Mirror Viewer** (`iced::daemon`, Phase 2.5) | Can I keep the peer's screen floating on a side monitor? | Dock / Resize / Toggle laser & pen |
+| Use a peer app in its own OS window | **Remote App Window** (`iced::daemon`, Phase 2.5) | Can this remote app behave like a local window in Dock/taskbar? | Drag / Focus / Close remote app |
+| Drop files on the fly without switching pages | **Floating File Shelf** (`iced::daemon`, Phase 2.5) | Can I shake a dragged file to stage it anywhere? | Drop / Copy to / Move to peer |
 
 ---
 
 ## UI Kit Primitives & Layout Rules
 
-All 12 views compose shared kit primitives from `crates/konnext-desktop/src/views/mod.rs` and `src/theme.rs`:
+All desktop views (plus Phase 2.5 multi-window `iced::daemon` windows) compose shared kit primitives from `crates/konnext-desktop/src/views/mod.rs` and `src/theme.rs`:
 
 1. **`page_header` + Top-Right `Search [Ctrl][K]` Keycap Pill:**
    - Top bar on every page aligns the `24px` page title and `13px` muted subtitle on the left, with a tactile `Search  [Ctrl] [K]` keycap button on the right triggering `OpenSearch`.
 2. **`section_card` + Hairline-Separated `settings_row` (`boxed-list` Pattern):**
    - Section label (`13px` `text_muted`) sits cleanly above a single `card_style()` surface containing adjacent rows separated by `1px` `tokens.border_color` dividers (`[12, 16]` padding per row), pairing a left `title` + `description` with a right-aligned `toggler`, `pick_list`, `badge`, or action button.
 3. **Scrollable Grouped Sidebar & Neutral Active Selection:**
-   - The sidebar scrolls cleanly (`scrollable`) down to `520px` window height, separates navigation groups with `1px` rules, hides modules disabled in `General › Modules`, shows a `New` pill on `Activity`, and highlights the active page using a calm neutral wash (`text_primary` contrast `>= 12:1`, never colored active nav text) plus a `3px` vertical `accent` indicator bar.
+   - The sidebar scrolls cleanly (`scrollable`) down to `520px` window height, separates navigation groups with `1px` rules, hides modules disabled in `General › Modules`, shows `New` pills on `Activity` and `Camera & Controller`, and highlights the active page using a calm neutral wash (`text_primary` contrast `>= 12:1`, never colored active nav text) plus a `3px` vertical `accent` indicator bar.
 4. **QR Paper-and-Ink Contrast Invariant:**
    - Pairing QR widgets always sit inside a crisp `#FFFFFF` quiet-zone container (`10px` padding, `#DDDDDF` `1px` border) with `#111111` ink modules regardless of Light or Dark mode, preserving scannability (`> 15:1`).
-5. **UI States & Accessibility Rules (`ui-states`, `ui-a11y`):**
+5. **UI States, Accessibility & Localization (`ui-states`, `ui-a11y`, `i18n`):**
    - Every screen implements explicit **First-Use / Empty**, **Loading / Discovering**, **Ready**, **Error (with retry)**, and **Permission / Firewall Hint** states.
    - Weight does not mark state alone; color is always paired with icon/pill/shape and explicit text.
    - Interactive form controls use crisp desktop radii; pills are reserved for status badges and `New` / `This copy` indicators.
+   - **7-Language Layout Headroom (`en`, `de`, `es`, `pt-BR`, `ru`, `tr`, `zh-CN`):** buttons, tabs, and sidebar labels must accommodate `+35%` text expansion (`de`/`ru`) without clipping, and system UI font fallback must cover CJK glyphs (`zh-CN`).
    - Every foreground/background token pair meets **WCAG AA (`>= 4.5:1` for text)**, measured via `ui-design/scripts/color.py` and verified automatically in `crates/konnext-desktop/tests/theme_contrast.rs`.
 
 ---

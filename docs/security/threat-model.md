@@ -41,3 +41,14 @@ Wire enforcement is uniform: every `Envelope` maps to a `Capability` via `Envelo
 | **Elevation of Privilege** | Peer injects gamepad input without KVM rights | `KvmDatagram::GamepadInput` requires `Capability::Kvm`; `controller_id`/`seq` ordering drops stale datagrams; virtual-display and window-move commands require `Capability::Screen`. |
 | **Repudiation** | Unattributed Phase 2 actions | Terminal open/close, mount offer/revoke, screen/audio/camera start/stop, and Drive conflict creation emit structured `tracing` audit events (never logging terminal bytes, tokens, or file contents). |
 
+---
+
+## Phase 2.5 STRIDE Controls (Off-Network BLE / Wi-Fi Direct, Persistent Clipboard, Shell/Edge Hooks & Drivers)
+
+| Category | Threat | Mandatory Control |
+|---|---|---|
+| **Spoofing / Eavesdropping** | Unauthenticated Bluetooth LE peer or rogue Wi-Fi Direct station spoofs a paired device | BLE GATT (`blepipe`) and Wi-Fi Direct (`netlink`) carry the same SPAKE2 + pinned Ed25519 certificate identity handshake and AEAD session framing (`HKDF-SHA256` per-session keys + 64-packet replay window) — OS Bluetooth MAC addresses or SSIDs alone never grant trust or capabilities. |
+| **Information Disclosure** | Persistent clipboard history exposes secrets on disk | Persistent clipboard history (`1 day – 1 year` configurable TTL) is encrypted at rest using an AEAD key stored in the OS Keyring (`keyring`), enforces `0600` Unix permissions, purges expired entries automatically, and **never persists items flagged by concealed-MIME guards or 2FA OTP extraction**. |
+| **Command Injection** | Crafty filenames or hostnames passed to `"Send with Konnext"` context menus, drag-across-edge drops, or `ssh konnext` config writer | File-manager extensions pass canonical paths strictly as argv arrays (never shell strings), validate target peer fingerprints, and the `~/.ssh/config` `Host konnext` helper validates loopback/private host, integer port, and `IdentityFile` permissions (`0600`) with zero shell interpolation. |
+| **Elevation of Privilege** | Windows/macOS virtual drivers or debug inspection leak host state | External virtual driver helpers (`ViGEmBus`, Windows IDD, `CMIOExtension`) only accept packets from `Capability::{Kvm, Screen, Camera}`-authorized streams and tear down virtual devices cleanly when revoked/disconnected; the `Debug` view redacts keys, tokens, OTPs, and clipboard contents. |
+

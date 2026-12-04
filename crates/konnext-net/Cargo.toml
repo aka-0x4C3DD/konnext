@@ -30,6 +30,22 @@ russh.workspace = true
 russh-sftp.workspace = true
 subtle.workspace = true
 futures-util = "0.3"
+btleplug.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "6.6"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.101", features = [
+    "Devices_Enumeration",
+    "Devices_WiFiDirect",
+    "Foundation",
+    "Foundation_Collections",
+    "Security_Credentials",
+    "Win32_Foundation",
+    "Win32_NetworkManagement_WiFi",
+] }
 
 [dev-dependencies]
 hyper = { workspace = true, features = ["client"] }

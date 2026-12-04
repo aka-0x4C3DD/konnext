@@ -632,16 +632,15 @@ impl MfEncoderState {
         unsafe { self.transform.ProcessInput(0, &sample, 0) }
             .map_err(|e| codec_err(format!("MFT encoder ProcessInput failed: {e}")))?;
 
-        let payload = match pull_output_sample(&self.transform)? {
-            Some(buf) => buf,
-            None => {
-                // SAFETY: Flush any buffered single-frame output from synchronous hardware MFT.
-                unsafe {
-                    let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
-                }
-                pull_output_sample(&self.transform)?
-                    .ok_or_else(|| codec_err("MFT encoder did not produce an immediate frame"))?
+        let payload = if let Some(buf) = pull_output_sample(&self.transform)? {
+            buf
+        } else {
+            // SAFETY: Flush any buffered single-frame output from synchronous hardware MFT.
+            unsafe {
+                let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
             }
+            pull_output_sample(&self.transform)?
+                .ok_or_else(|| codec_err("MFT encoder did not produce an immediate frame"))?
         };
         let keyframe = annexb_contains_idr(self.codec, &payload);
         Ok(EncodedVideoPacket {

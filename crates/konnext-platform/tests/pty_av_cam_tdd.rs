@@ -42,6 +42,19 @@ async fn read_until(rx: &mut Receiver<PtyEvent>, needle: &str) -> String {
     read_until_pred(rx, needle, |s| s.contains(needle)).await
 }
 
+/// Drain trailing prompt output until the child is briefly idle.
+async fn settle_prompt(rx: &mut Receiver<PtyEvent>) {
+    let cap = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < cap {
+        match tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
+            Ok(Some(PtyEvent::Output(_))) => {}
+            Ok(Some(PtyEvent::Exited(code))) => panic!("shell exited {code:?} early"),
+            Ok(None) => panic!("event stream closed early"),
+            Err(_) => break,
+        }
+    }
+}
+
 async fn wait_exit(rx: &mut Receiver<PtyEvent>) -> (Option<i32>, usize, usize) {
     let (mut total, mut biggest) = (0, 0);
     let deadline = Instant::now() + WAIT;
@@ -93,6 +106,7 @@ async fn real_pty_resize_is_visible_to_the_child() {
     let (session, mut rx) = PtySession::spawn(&PtyProgram::LoginShell, 80, 24).unwrap();
     session.write_input(echo_command().as_bytes()).unwrap();
     read_until(&mut rx, "KONNEXT_PTY_OK").await;
+    settle_prompt(&mut rx).await;
 
     session.resize(101, 33).unwrap();
     let query = if cfg!(windows) {

@@ -14,8 +14,8 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
     MF_VERSION, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
     MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER,
-    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
-    MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_FRIENDLY_NAME_Attribute,
+    MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
     MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
@@ -179,7 +179,7 @@ fn enum_names(
     input: Option<MFT_REGISTER_TYPE_INFO>,
     output: Option<MFT_REGISTER_TYPE_INFO>,
 ) -> Vec<String> {
-    let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER;
+    let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
     let Ok(list) = MftList::enumerate(category, flags, input.as_ref(), output.as_ref()) else {
         return Vec::new();
     };
@@ -300,7 +300,7 @@ fn activate_sync_mft(
     input: Option<MFT_REGISTER_TYPE_INFO>,
     output: Option<MFT_REGISTER_TYPE_INFO>,
 ) -> Result<(IMFTransform, String), PlatformError> {
-    let flags = MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
+    let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
     let list = MftList::enumerate(category, flags, input.as_ref(), output.as_ref())?;
     for (idx, maybe_act) in list.slice().iter().enumerate() {
         let Some(act) = maybe_act.as_ref() else {
@@ -632,8 +632,17 @@ impl MfEncoderState {
         unsafe { self.transform.ProcessInput(0, &sample, 0) }
             .map_err(|e| codec_err(format!("MFT encoder ProcessInput failed: {e}")))?;
 
-        let payload = pull_output_sample(&self.transform)?
-            .ok_or_else(|| codec_err("MFT encoder did not produce an immediate frame"))?;
+        let payload = match pull_output_sample(&self.transform)? {
+            Some(buf) => buf,
+            None => {
+                // SAFETY: Flush any buffered single-frame output from synchronous hardware MFT.
+                unsafe {
+                    let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+                }
+                pull_output_sample(&self.transform)?
+                    .ok_or_else(|| codec_err("MFT encoder did not produce an immediate frame"))?
+            }
+        };
         let keyframe = annexb_contains_idr(self.codec, &payload);
         Ok(EncodedVideoPacket {
             codec: self.codec,

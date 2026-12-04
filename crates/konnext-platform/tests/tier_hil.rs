@@ -340,9 +340,9 @@ mod macos_hil {
         let bt = Command::new("system_profiler")
             .args(["SPBluetoothDataType"])
             .output();
-        let bt_ok = bt
-            .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Address:"))
-            .unwrap_or(false);
+        let bt_ok = bt.is_ok_and(|o| {
+            o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Address:")
+        });
         if !bt_ok {
             hil_blocked("physical Bluetooth radio missing on macOS HIL runner");
         }
@@ -350,12 +350,10 @@ mod macos_hil {
         let wifi = Command::new("system_profiler")
             .args(["SPAirPortDataType"])
             .output();
-        let wifi_ok = wifi
-            .map(|o| {
-                let text = String::from_utf8_lossy(&o.stdout);
-                o.status.success() && text.contains("Interfaces:") && text.contains("PHY Mode")
-            })
-            .unwrap_or(false);
+        let wifi_ok = wifi.is_ok_and(|o| {
+            let text = String::from_utf8_lossy(&o.stdout);
+            o.status.success() && text.contains("Interfaces:") && text.contains("PHY Mode")
+        });
         if !wifi_ok {
             hil_blocked("physical Wi-Fi / AWDL radio missing on macOS HIL runner");
         }

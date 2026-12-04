@@ -727,7 +727,8 @@ pub mod windows_wfd {
         let mut negotiated_version = 0u32;
         let mut raw_handle = HANDLE::default();
         // SAFETY: Valid mutable pointers for `WlanOpenHandle`.
-        let open_rc = unsafe { WlanOpenHandle(2, None, &mut negotiated_version, &mut raw_handle) };
+        let open_rc =
+            unsafe { WlanOpenHandle(2, None, &raw mut negotiated_version, &raw mut raw_handle) };
         let wlan_available = open_rc == 0;
         let _handle_guard = WlanHandle(if wlan_available {
             raw_handle
@@ -739,7 +740,7 @@ pub mod windows_wfd {
         if wlan_available {
             let mut raw_list: *mut WLAN_INTERFACE_INFO_LIST = core::ptr::null_mut();
             // SAFETY: Valid open WLAN handle and output list pointer.
-            let enum_rc = unsafe { WlanEnumInterfaces(raw_handle, None, &mut raw_list) };
+            let enum_rc = unsafe { WlanEnumInterfaces(raw_handle, None, &raw mut raw_list) };
             let _mem_guard = WlanMemGuard(raw_list);
             if enum_rc == 0 && !raw_list.is_null() {
                 // SAFETY: `raw_list` is non-null and holds `dwNumberOfItems` contiguous entries.

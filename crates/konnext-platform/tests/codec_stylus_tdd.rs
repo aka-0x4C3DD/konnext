@@ -14,8 +14,7 @@ use konnext_proto::media::{
     StreamPlaybackMode, VideoCodec, VideoKeyframeRequest, VideoStreamConfig, negotiate_video_codec,
 };
 use konnext_proto::message::{
-    Envelope, KvmDatagram, StylusSample, decode_datagram, decode_envelope, encode_datagram,
-    encode_envelope,
+    Envelope, KvmDatagram, decode_datagram, decode_envelope, encode_datagram, encode_envelope,
 };
 use konnext_proto::screen::{MAX_FRAME_PAYLOAD_BYTES, ScreenSource};
 use uuid::Uuid;
@@ -478,6 +477,7 @@ fn linux_uinput_tablet_plan_events_and_live_device_smoke() {
         BTN_TOOL_RUBBER, BTN_TOUCH, EV_ABS, EV_KEY, EV_SYN, INPUT_PROP_DIRECT, UinputStylus,
         build_uinput_tablet_plan, encode_uinput_stylus_events,
     };
+    use konnext_proto::message::StylusSample;
     use std::fs::OpenOptions;
     use std::os::unix::fs::OpenOptionsExt as _;
 

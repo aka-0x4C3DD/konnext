@@ -5,11 +5,16 @@ use std::path::PathBuf;
 use iced::widget::qr_code;
 use iced::window;
 use konnext_core::activity::{ActivityCategory, ActivityTimeline};
-use konnext_core::clipboard::ClipboardEntry;
+use konnext_core::clipboard::{ClipboardEntry, ClipboardHistoryTtl};
 use konnext_core::drop_room::DropItem;
 use konnext_core::engine::{DiscoveredPeer, EngineHandle, EngineSnapshot};
+use konnext_core::i18n::{LanguagePreference, Locale, TextKey, t};
 use konnext_core::kvm::PeerDockPlacement;
-use konnext_core::modmap::{EdgeGateModifier, LogicalMod};
+use konnext_core::kvm_deep::{
+    GamepadIdleWatchdog, JumpChordRecorder, ShakeDetector, ShakeToOpenShelfDetector,
+    ShellHookDriver as _, ShellHookStatus, UserSpaceShellHookDriver, UserSshConfigDriver,
+};
+use konnext_core::modmap::{EdgeDragKey, EdgeGateModifier, LogicalMod};
 use konnext_core::modules::ToggleableModule;
 use konnext_core::notifications::{AppRuleMode, MirroredNotification};
 use konnext_core::shelf::{FileShelfState, TransferRecord};
@@ -19,6 +24,9 @@ use konnext_platform::display_kvm::MonitorInfo;
 use konnext_platform::mount_fs::MountCommand;
 use konnext_platform::theme::DetectedTheme;
 use konnext_platform::updater::ReleaseCheckResult;
+use konnext_proto::desktop_deep::{
+    MediaKeyAction, OverviewQuickAction, PeerBatteryStatus, PortalReturnMode, TrackpadGesture,
+};
 use konnext_proto::drive::MountProtocol;
 use konnext_proto::identity::CertFingerprint;
 use konnext_proto::media::MprisNowPlaying;
@@ -26,6 +34,7 @@ use konnext_proto::message::{PeerOs, ScreenEdge};
 use konnext_proto::{Capability, CapabilitySet};
 use uuid::Uuid;
 
+use crate::cli_send::SendIpcServer;
 use crate::theme::ThemeTokens;
 use crate::views::apps::{AppsMsg, AppsState};
 use crate::views::audio::{AudioDeviceChoice, AudioViewMsg, AudioViewState};
@@ -33,11 +42,20 @@ use crate::views::camera_controller::{
     CameraCardItem, CameraControllerViewState, CameraViewMsg, GamepadCardItem, PageLoadState,
     V4L2LOOPBACK_INSTALL_HINT, VirtualCameraState,
 };
+use crate::views::debug::{DebugMsg, DebugViewState};
 use crate::views::drive_panel::{ConflictRow, DriveMsg, DriveViewModel, FolderRow, FolderStatus};
 use crate::views::mirroring::{MirroringMsg, MirroringState};
 use crate::views::mount::{MountMsg, MountViewModel, PeerChoice, ShareChoice};
 use crate::views::share_screen::{SharePageState, ShareScreenMsg};
 use crate::views::terminal::{TerminalMsg, TerminalViewState};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowKind {
+    Main,
+    MirrorViewer,
+    RemoteApp { window_id: u64, title: String },
+    FloatingFileShelf,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageScope {
@@ -69,12 +87,13 @@ pub enum Page {
     Audio,
     CameraController,
     Terminal,
+    Debug,
     General,
     About,
 }
 
 impl Page {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Overview,
         Self::Connection,
         Self::Mouse,
@@ -92,32 +111,39 @@ impl Page {
         Self::Audio,
         Self::CameraController,
         Self::Terminal,
+        Self::Debug,
         Self::General,
         Self::About,
     ];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
+        self.localized_label(Locale::En)
+    }
+
+    #[must_use]
+    pub const fn localized_label(self, locale: Locale) -> &'static str {
         match self {
-            Self::Overview => "Overview",
-            Self::Connection => "Connection",
-            Self::Mouse => "Mouse",
-            Self::Keyboard => "Keyboard",
-            Self::Remote => "Remote",
-            Self::Mirroring => "Mirroring",
-            Self::ShareScreen => "Share screen",
-            Self::Apps => "Apps",
-            Self::Activity => "Activity",
-            Self::Clipboard => "Clipboard",
-            Self::Notifications => "Notifications",
-            Self::Files => "File Sharing",
-            Self::Mount => "Mount",
-            Self::Drop => "Drop",
-            Self::Audio => "Audio",
-            Self::CameraController => "Camera & Controller",
-            Self::Terminal => "Terminal",
-            Self::General => "General",
-            Self::About => "About",
+            Self::Overview => t(locale, TextKey::NavOverview),
+            Self::Connection => t(locale, TextKey::NavConnection),
+            Self::Mouse => t(locale, TextKey::NavMouse),
+            Self::Keyboard => t(locale, TextKey::NavKeyboard),
+            Self::Remote => t(locale, TextKey::NavRemote),
+            Self::Mirroring => t(locale, TextKey::NavMirroring),
+            Self::ShareScreen => t(locale, TextKey::NavShareScreen),
+            Self::Apps => t(locale, TextKey::NavApps),
+            Self::Activity => t(locale, TextKey::NavActivity),
+            Self::Clipboard => t(locale, TextKey::NavClipboard),
+            Self::Notifications => t(locale, TextKey::NavNotifications),
+            Self::Files => t(locale, TextKey::NavFiles),
+            Self::Mount => t(locale, TextKey::NavMount),
+            Self::Drop => t(locale, TextKey::NavDrop),
+            Self::Audio => t(locale, TextKey::NavAudio),
+            Self::CameraController => t(locale, TextKey::NavCameraController),
+            Self::Terminal => t(locale, TextKey::NavTerminal),
+            Self::Debug => t(locale, TextKey::NavDebug),
+            Self::General => t(locale, TextKey::NavGeneral),
+            Self::About => t(locale, TextKey::NavAbout),
         }
     }
 
@@ -139,6 +165,7 @@ impl Page {
             Self::Audio => Some(ToggleableModule::Audio),
             Self::CameraController => Some(ToggleableModule::CameraController),
             Self::Terminal => Some(ToggleableModule::Terminal),
+            Self::Debug => Some(ToggleableModule::Debug),
             Self::Overview | Self::Connection | Self::General | Self::About => None,
         }
     }
@@ -152,6 +179,7 @@ impl Page {
             | Self::Clipboard
             | Self::Notifications
             | Self::Drop
+            | Self::Debug
             | Self::General
             | Self::About => PageScope::Global,
             Self::Mouse
@@ -313,6 +341,43 @@ pub enum Message {
     CloseSearch,
     SearchQueryChanged(String),
     DismissBanner,
+
+    // Phase 2.5 Multi-window, Language, Deep KVM, Clipboard, Notifications & Debug
+    WindowClosed(window::Id),
+    OpenMirrorPopOut,
+    OpenAppPopOut(u64),
+    OpenFloatingFileShelf,
+    CloseFloatingWindow(window::Id),
+    LanguageChanged(LanguagePreference),
+    TriggerOverviewAction(OverviewQuickAction),
+    PortalReturnModeChanged(PortalReturnMode),
+    ToggleReturnThroughAnyPortal(bool),
+    ToggleShakeFindPointer(bool),
+    TriggerShakeFindPointerTest,
+    ToggleShakeFileShelf(bool),
+    ToggleEdgeDragFiles(bool),
+    ToggleEdgeDragWindows(bool),
+    EdgeDragKeyChanged(EdgeDragKey),
+    ToggleTrackpadGestures(bool),
+    SendTrackpadGestureTest(TrackpadGesture),
+    EmergencyReturnDraftChanged(String),
+    SaveEmergencyReturn,
+    StartJumpRecord(String),
+    StopJumpRecord,
+    ClearJumpChord(String),
+    ToggleMediaKeys(bool),
+    SendMediaKeyTest(MediaKeyAction),
+    ToggleSendContextHook(bool),
+    CopySelectedFilesShortcut,
+    PasteSelectedFilesShortcut,
+    TogglePersistentClipboard(bool),
+    ClipboardTtlChanged(ClipboardHistoryTtl),
+    ClearPersistentClipboard,
+    SendClipboardSamplePng,
+    NotifReplyDraftChanged(Uuid, String),
+    SendNotifReply(Uuid),
+    InvokeNotifAction(Uuid, String),
+    Debug(DebugMsg),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -416,6 +481,7 @@ pub struct Phase2DesktopState {
     pub gamepad_reader: Option<GamepadReader>,
     pub shared_gamepads: HashSet<u8>,
     pub terminal: TerminalViewState,
+    pub debug: DebugViewState,
 }
 
 impl Phase2DesktopState {
@@ -478,6 +544,15 @@ impl Phase2DesktopState {
         }
 
         let (camera, gamepad_reader) = probe_initial_camera_state();
+        let debug = DebugViewState {
+            engines: snap.engines_status.clone(),
+            peer_telemetry: Vec::new(),
+            redacted_logs: konnext_core::debug_diag::read_redacted_log_tail(
+                &snap.config_dir.join("logs"),
+                80,
+            ),
+            last_copied_notice: None,
+        };
         Self {
             drive: DriveViewModel {
                 folders,
@@ -502,6 +577,7 @@ impl Phase2DesktopState {
             gamepad_reader,
             shared_gamepads: HashSet::new(),
             terminal,
+            debug,
         }
     }
 }
@@ -643,6 +719,9 @@ pub fn probe_linux_uinput_path(
 
 pub struct KonnextApp {
     pub main_window: Option<window::Id>,
+    pub main_window_id: Option<window::Id>,
+    pub windows: HashMap<window::Id, WindowKind>,
+    pub send_ipc: Option<SendIpcServer>,
     pub page: Page,
     pub engine: EngineHandle,
     pub ev_rx: Option<tokio::sync::mpsc::UnboundedReceiver<konnext_core::engine::EngineEvent>>,
@@ -663,6 +742,9 @@ pub struct KonnextApp {
     pub discovered: Vec<DiscoveredPeer>,
     pub local_monitors: Vec<MonitorInfo>,
     pub placements: Vec<PeerDockPlacement>,
+    pub peer_batteries: HashMap<CertFingerprint, PeerBatteryStatus>,
+    pub local_battery: Option<PeerBatteryStatus>,
+    pub peer_portal_modes: HashMap<CertFingerprint, PortalReturnMode>,
 
     // Pairing form & Troubleshooter
     pub host_sas: Option<String>,
@@ -678,6 +760,13 @@ pub struct KonnextApp {
     pub portal_min: String,
     pub portal_max: String,
     pub jump_hotkey: String,
+    pub emergency_return_draft: String,
+    pub jump_recorder: JumpChordRecorder,
+    pub jump_device_target: String,
+    pub shake_pointer_detector: ShakeDetector,
+    pub shake_shelf_detector: ShakeToOpenShelfDetector,
+    pub pointer_highlight_until_ms: Option<u64>,
+    pub gamepad_watchdog: GamepadIdleWatchdog,
 
     // Remote
     pub remote_text_draft: String,
@@ -691,6 +780,7 @@ pub struct KonnextApp {
     pub notifications: VecDeque<MirroredNotification>,
     pub notif_app_draft: String,
     pub notif_rule_draft: AppRuleMode,
+    pub notif_reply_drafts: HashMap<Uuid, String>,
     pub task_alert_title: String,
     pub task_alert_body: String,
 
@@ -702,6 +792,9 @@ pub struct KonnextApp {
 
     // Files & Shelf & Drop
     pub shelf: FileShelfState,
+    pub selected_file_candidates: Vec<PathBuf>,
+    pub shell_hook_status: ShellHookStatus,
+    pub ssh_config_driver: UserSshConfigDriver,
     pub transfers: Vec<TransferRecord>,
     pub offer_always_auto_accept: bool,
     pub drop_items: Vec<DropItem>,
@@ -721,6 +814,23 @@ pub struct KonnextApp {
     pub banner: Option<(bool, String)>,
 }
 
+fn init_phase2_for_bootstrap(snap: &EngineSnapshot) -> Phase2DesktopState {
+    let mut phase2 = Phase2DesktopState::from_snapshot(snap);
+    let resolved_locale = snap.config.language.resolve();
+    phase2.mirroring.locale = resolved_locale;
+    phase2.share_screen.locale = resolved_locale;
+    phase2.apps.locale = resolved_locale;
+    phase2.mount.locale = resolved_locale;
+    phase2.audio.locale = resolved_locale;
+    phase2.camera.locale = resolved_locale;
+    phase2.terminal.locale = resolved_locale;
+    phase2
+}
+
+fn format_milli(milli: u16) -> String {
+    format!("{:.2}", f32::from(milli) / 1000.0)
+}
+
 impl KonnextApp {
     #[must_use]
     pub fn from_bootstrap(
@@ -734,32 +844,39 @@ impl KonnextApp {
         detected_theme: DetectedTheme,
         snap: EngineSnapshot,
     ) -> Self {
-        let phase2 = Phase2DesktopState::from_snapshot(&snap);
-        let selected_peer = snap.peers.first().map(|p| p.fingerprint);
-        let device_name_draft = snap.config.device_name.clone();
-        let jump_hotkey = snap.config.keyboard.jump_hotkey.clone();
-        let portal_min = format!(
-            "{:.2}",
-            f32::from(snap.config.mouse.portal_min_milli) / 1000.0
-        );
-        let portal_max = format!(
-            "{:.2}",
-            f32::from(snap.config.mouse.portal_max_milli) / 1000.0
-        );
-        let tray_status = if tray_available {
-            TrayStatus::Available
-        } else {
-            TrayStatus::Unavailable
-        };
+        let phase2 = init_phase2_for_bootstrap(&snap);
+        let main_id = window::Id::unique();
+        let jump_device_target = snap
+            .peers
+            .first()
+            .map_or_else(|| "default".to_string(), |p| p.device_id.clone());
+
         Self {
-            main_window: None,
+            main_window: Some(main_id),
+            main_window_id: Some(main_id),
+            windows: HashMap::from([(main_id, WindowKind::Main)]),
+            send_ipc: None,
             page: Page::Overview,
             engine,
             ev_rx: Some(ev_rx),
             tray_rx,
             single_instance_guard,
-            tray_status,
+            tray_status: if tray_available {
+                TrayStatus::Available
+            } else {
+                TrayStatus::Unavailable
+            },
             detected_theme,
+            selected_peer: snap.peers.first().map(|p| p.fingerprint),
+            portal_min: format_milli(snap.config.mouse.portal_min_milli),
+            portal_max: format_milli(snap.config.mouse.portal_max_milli),
+            jump_hotkey: snap.config.keyboard.jump_hotkey.clone(),
+            emergency_return_draft: snap.config.keyboard.emergency_return_hotkey.clone(),
+            device_name_draft: snap.config.device_name.clone(),
+            shell_hook_status: UserSpaceShellHookDriver::new(snap.config_dir.join("shell-hooks"))
+                .status(),
+            ssh_config_driver: UserSshConfigDriver::new(snap.config_dir.join("ssh_config")),
+            clip_history: snap.clipboard_history.into_iter().collect(),
             config_dir: snap.config_dir,
             config: snap.config,
             identity_fp: snap.identity_fp,
@@ -768,10 +885,12 @@ impl KonnextApp {
             lan_ips: konnext_net::discovery::local_lan_ips(),
             peers: snap.peers,
             connected: HashSet::new(),
-            selected_peer,
             discovered: Vec::new(),
             local_monitors: snap.local_monitors,
             placements: Vec::new(),
+            peer_batteries: HashMap::new(),
+            local_battery: snap.local_battery,
+            peer_portal_modes: HashMap::new(),
             host_sas: None,
             host_qr: None,
             join_addr: String::new(),
@@ -780,9 +899,12 @@ impl KonnextApp {
             join_error: None,
             troubleshooter: TroubleshooterView::Collapsed,
             kvm_activity: KvmActivity::Active,
-            portal_min,
-            portal_max,
-            jump_hotkey,
+            jump_recorder: JumpChordRecorder::default(),
+            jump_device_target,
+            shake_pointer_detector: ShakeDetector::default(),
+            shake_shelf_detector: ShakeToOpenShelfDetector::default(),
+            pointer_highlight_until_ms: None,
+            gamepad_watchdog: GamepadIdleWatchdog::new(true),
             remote_text_draft: String::new(),
             remote_pointer_seq: 0,
             remote_total_dx: 0,
@@ -792,20 +914,20 @@ impl KonnextApp {
             notifications: VecDeque::new(),
             notif_app_draft: String::new(),
             notif_rule_draft: AppRuleMode::Show,
+            notif_reply_drafts: HashMap::new(),
             task_alert_title: String::new(),
             task_alert_body: String::new(),
             clip_sync: ClipSyncPolicy::default(),
             clip_draft: String::new(),
-            clip_history: VecDeque::new(),
             last_local_clip_hash: None,
             shelf: FileShelfState::default(),
+            selected_file_candidates: Vec::new(),
             transfers: Vec::new(),
             offer_always_auto_accept: false,
             drop_items: snap.drop_items,
             drop_draft: String::new(),
             drop_scope: DropTargetScope::AllPeers,
             phase2,
-            device_name_draft,
             update_state: UpdateCheckState::Idle,
             update_status: "Not checked yet".to_string(),
             latest_release_url: None,
@@ -813,6 +935,11 @@ impl KonnextApp {
             search_query: String::new(),
             banner: None,
         }
+    }
+
+    #[must_use]
+    pub fn locale(&self) -> Locale {
+        self.config.language.resolve()
     }
 
     #[must_use]

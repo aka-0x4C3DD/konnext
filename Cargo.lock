@@ -3723,6 +3723,7 @@ name = "konnext-core"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "chacha20poly1305",
  "konnext-net",
  "konnext-platform",
  "konnext-proto",
@@ -3730,6 +3731,7 @@ dependencies = [
  "quinn",
  "serde",
  "serde_json",
+ "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "time",
@@ -3738,6 +3740,7 @@ dependencies = [
  "trash",
  "uuid",
  "x11rb 0.14.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -3750,6 +3753,8 @@ dependencies = [
  "konnext-net",
  "konnext-platform",
  "konnext-proto",
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "tracing",

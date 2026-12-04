@@ -94,3 +94,29 @@ fn active_nav_text_and_qr_frame_meet_contrast_requirements() {
         }
     }
 }
+
+#[test]
+fn sidebar_has_headroom_for_seven_locale_text_expansion() {
+    use konnext_core::i18n::{Locale, TextKey, t};
+
+    for style in [
+        DesktopStyle::GnomeAdwaita,
+        DesktopStyle::KdeBreeze,
+        DesktopStyle::WindowsFluent,
+        DesktopStyle::MacOsHig,
+    ] {
+        let metrics = NativeMetrics::for_style(style);
+        assert!(
+            metrics.sidebar_width >= 248.0,
+            "{style:?} sidebar_width {} lacks +35% i18n headroom",
+            metrics.sidebar_width
+        );
+    }
+
+    for locale in Locale::ALL {
+        for &key in TextKey::ALL {
+            let label = t(locale, key);
+            assert!(!label.is_empty(), "empty label {locale:?}::{key:?}");
+        }
+    }
+}

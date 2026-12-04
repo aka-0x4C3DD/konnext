@@ -1,5 +1,6 @@
 use iced::widget::{column, row, scrollable, text, text_input, toggler};
 use iced::{Alignment, Element, Fill};
+use konnext_core::i18n::{TextKey, t};
 
 use crate::state::{KonnextApp, Message};
 use crate::theme::ThemeTokens;
@@ -8,10 +9,11 @@ use crate::views::{
 };
 
 pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    let locale = app.locale();
     let header = page_header(
         tokens,
-        "Drop",
-        "Persistent decentralized scratchpad & room for notes, links, snippets, and quick files.",
+        t(locale, TextKey::NavDrop),
+        t(locale, TextKey::SubDrop),
     );
 
     let target_label = if app.drop_scope.is_active_only() {

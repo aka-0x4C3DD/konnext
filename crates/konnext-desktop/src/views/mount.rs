@@ -9,6 +9,7 @@ use iced::widget::{
     Space, button, column, container, pick_list, row, scrollable, text, text_input, toggler,
 };
 use iced::{Alignment, Background, Color, Element, Fill, Font, Theme};
+use konnext_core::i18n::{Locale, TextKey, t};
 use konnext_proto::drive::MountProtocol;
 use uuid::Uuid;
 
@@ -185,6 +186,7 @@ pub struct MountViewModel {
     pub loading: bool,
     /// Failure to load shares/peers; sections stay usable.
     pub error: Option<String>,
+    pub locale: Locale,
 }
 
 impl Default for MountViewModel {
@@ -199,6 +201,7 @@ impl Default for MountViewModel {
             connect: ConnectModel::default(),
             loading: false,
             error: None,
+            locale: Locale::En,
         }
     }
 }
@@ -226,7 +229,7 @@ pub enum MountMsg {
 
 #[must_use]
 pub fn view(tokens: ThemeTokens, model: &MountViewModel) -> Element<'_, MountMsg> {
-    let mut body = column![header(tokens)].spacing(14);
+    let mut body = column![header(tokens, model.locale)].spacing(14);
     if let Some(err) = &model.error {
         body = body.push(error_card(
             tokens,
@@ -253,10 +256,10 @@ pub fn view(tokens: ThemeTokens, model: &MountViewModel) -> Element<'_, MountMsg
     scrollable(body).height(Fill).into()
 }
 
-fn header<'a>(tokens: ThemeTokens) -> Element<'a, MountMsg> {
+fn header<'a>(tokens: ThemeTokens, locale: Locale) -> Element<'a, MountMsg> {
     column![
-        text("Mount").size(24),
-        text("Which share is mounted over WebDAV, SFTP, or FUSE, and is it read-only?")
+        text(t(locale, TextKey::NavMount)).size(24),
+        text(t(locale, TextKey::SubMount))
             .size(13)
             .color(tokens.text_muted),
     ]

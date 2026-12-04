@@ -1,13 +1,16 @@
 pub mod activity;
 pub mod av_pty;
 pub mod clipboard;
+pub mod debug_diag;
 pub mod drive;
 pub mod drive_sync;
 pub mod drop_room;
 pub mod engine;
 mod engine_phase2;
 pub mod error;
+pub mod i18n;
 pub mod kvm;
+pub mod kvm_deep;
 pub mod modmap;
 pub mod modules;
 pub mod notifications;

@@ -1,5 +1,6 @@
 use iced::widget::{column, pick_list, row, scrollable, text, text_input, toggler};
 use iced::{Alignment, Element, Fill};
+use konnext_core::i18n::{TextKey, t};
 use konnext_core::notifications::AppRuleMode;
 
 use crate::state::{KonnextApp, Message};
@@ -9,10 +10,11 @@ use crate::views::{
 };
 
 pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    let locale = app.locale();
     let header = page_header(
         tokens,
-        "Notifications",
-        "Mirrored desktop notifications, Quiet Hours, per-app rules, 2FA OTP extraction, and CLI alerts.",
+        t(locale, TextKey::NavNotifications),
+        t(locale, TextKey::SubNotifications),
     );
 
     let quiet_section = section_card(
@@ -122,12 +124,13 @@ fn view_rules_section(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Mess
 }
 
 fn view_recent_notifications(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    let locale = app.locale();
     if app.notifications.is_empty() {
         return card(
             tokens,
             column![
                 text("No mirrored notifications yet").size(15),
-                text("Incoming notifications from paired peers and `konnext --notify` task alerts appear here with one-click 2FA OTP copy.")
+                text("Incoming notifications from paired peers and `konnext --notify` task alerts appear here with one-click 2FA OTP copy, interactive actions, and inline replies.")
                     .size(13)
                     .color(tokens.text_muted),
             ]
@@ -144,6 +147,16 @@ fn view_recent_notifications(app: &KonnextApp, tokens: ThemeTokens) -> Element<'
             if n.quiet {
                 trailing = trailing.push(badge(tokens, "Quiet", tokens.text_muted));
             }
+            if let Some(prog) = &n.progress {
+                let p_label = if prog.completed {
+                    t(locale, TextKey::NotifCompleted).to_string()
+                } else if let Some(pct) = prog.percent {
+                    format!("{pct}%")
+                } else {
+                    t(locale, TextKey::NotifProgressLabel).to_string()
+                };
+                trailing = trailing.push(badge(tokens, p_label, tokens.accent));
+            }
             if let Some(otp) = &n.otp {
                 trailing = trailing.push(primary_btn(
                     tokens,
@@ -151,12 +164,50 @@ fn view_recent_notifications(app: &KonnextApp, tokens: ThemeTokens) -> Element<'
                     Some(Message::CopyOtpSecret(otp.clone())),
                 ));
             }
-            settings_row(
-                tokens,
-                format!("{} — {} ({})", n.app_name, n.title, n.from_device),
-                n.body.clone(),
-                trailing,
-            )
+            for action in &n.actions {
+                trailing = trailing.push(secondary_btn(
+                    tokens,
+                    action.label.clone(),
+                    Some(Message::InvokeNotifAction(n.id, action.id.clone())),
+                ));
+            }
+            if let Some(replied) = &n.last_reply {
+                trailing =
+                    trailing.push(badge(tokens, format!("Replied: {replied}"), tokens.success));
+            }
+
+            let draft = app.notif_reply_drafts.get(&n.id).map_or("", String::as_str);
+            let nid = n.id;
+            let reply_row: Element<'_, Message> = if n.supports_inline_reply {
+                row![
+                    text_input(t(locale, TextKey::NotifReplyPlaceholder), draft)
+                        .on_input(move |s| Message::NotifReplyDraftChanged(nid, s))
+                        .on_submit(Message::SendNotifReply(nid))
+                        .width(Fill),
+                    primary_btn(
+                        tokens,
+                        t(locale, TextKey::NotifSendReply),
+                        (!draft.trim().is_empty()).then_some(Message::SendNotifReply(nid)),
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into()
+            } else {
+                iced::widget::Space::new().height(0).into()
+            };
+
+            column![
+                settings_row(
+                    tokens,
+                    format!("{} — {} ({})", n.app_name, n.title, n.from_device),
+                    n.body.clone(),
+                    trailing,
+                ),
+                reply_row,
+            ]
+            .spacing(6)
+            .into()
         })
         .collect();
 

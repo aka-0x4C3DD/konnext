@@ -1,5 +1,6 @@
 use iced::widget::{column, pick_list, row, scrollable, text_input, toggler};
 use iced::{Alignment, Element, Fill};
+use konnext_core::i18n::{LanguagePreference, TextKey, t};
 use konnext_core::modules::ToggleableModule;
 use konnext_core::store::{ColorModePreference, ThemePreference};
 use konnext_proto::APP_ID;
@@ -38,7 +39,21 @@ impl std::fmt::Display for ModeChoice {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LanguageChoice(pub LanguagePreference);
+
+impl std::fmt::Display for LanguageChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    let locale = app.locale();
+    let language_choices: Vec<LanguageChoice> = LanguagePreference::ALL
+        .into_iter()
+        .map(LanguageChoice)
+        .collect();
     let theme_choices = vec![
         ThemeChoice(ThemePreference::Auto),
         ThemeChoice(ThemePreference::GnomeAdwaita),
@@ -54,8 +69,8 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
 
     let header = page_header(
         tokens,
-        "General",
-        "Native desktop theme adaptation, tray behavior, device identity, and sidebar modules.",
+        t(locale, TextKey::NavGeneral),
+        t(locale, TextKey::SubGeneral),
     );
 
     let tray_badge = if app.tray_status.is_available() {
@@ -66,8 +81,18 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
 
     let appearance_card = section_card(
         tokens,
-        Some("Appearance & Behavior"),
+        Some(t(locale, TextKey::AppearanceSection)),
         vec![
+            settings_row(
+                tokens,
+                t(locale, TextKey::LanguageLabel),
+                t(locale, TextKey::LanguageDesc),
+                pick_list(
+                    language_choices,
+                    Some(LanguageChoice(app.config.language)),
+                    |c| Message::LanguageChanged(c.0),
+                ),
+            ),
             settings_row(
                 tokens,
                 "Desktop Style",
@@ -106,9 +131,19 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
         ],
     );
 
-    let device_card = section_card(
+    let device_card = view_device_card(app, tokens);
+    let modules_card = view_modules_card(app, tokens);
+
+    scrollable(column![header, appearance_card, device_card, modules_card].spacing(14))
+        .height(Fill)
+        .into()
+}
+
+fn view_device_card(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    let locale = app.locale();
+    section_card(
         tokens,
-        Some("This Device"),
+        Some(t(locale, TextKey::ThisDeviceSection)),
         vec![settings_row(
             tokens,
             "Computer name",
@@ -117,28 +152,35 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
                 text_input("Konnext-Desk", &app.device_name_draft)
                     .on_input(Message::DeviceNameChanged)
                     .width(200),
-                primary_btn(tokens, "Save", Some(Message::SaveSettings)),
+                primary_btn(
+                    tokens,
+                    t(locale, TextKey::Save),
+                    Some(Message::SaveSettings)
+                ),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
         )],
-    );
+    )
+}
 
+fn view_modules_card(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    let locale = app.locale();
     let module_rows: Vec<Element<'_, Message>> = ToggleableModule::ALL
         .into_iter()
         .map(|module| {
             let enabled = !app.config.disabled_modules.contains(&module);
             settings_row(
                 tokens,
-                module.label(),
-                module.description(),
+                module.localized_label(locale),
+                module.localized_description(locale),
                 toggler(enabled).on_toggle(move |v| Message::ToggleModule(module, v)),
             )
         })
         .collect();
-    let modules_card = section_card(tokens, Some("Modules"), module_rows);
-
-    scrollable(column![header, appearance_card, device_card, modules_card].spacing(14))
-        .height(Fill)
-        .into()
+    section_card(
+        tokens,
+        Some(t(locale, TextKey::ModulesSection)),
+        module_rows,
+    )
 }

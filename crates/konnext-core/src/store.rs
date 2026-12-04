@@ -8,7 +8,9 @@ use konnext_proto::message::{DEFAULT_AUTO_ACCEPT_CAP_BYTES, PeerOs};
 use konnext_proto::{CapabilitySet, DEFAULT_DISCOVERY_PORT, DEFAULT_QUIC_PORT};
 use serde::{Deserialize, Serialize};
 
+use crate::clipboard::ClipboardHistoryTtl;
 use crate::error::CoreError;
+use crate::i18n::LanguagePreference;
 use crate::modmap::{KeyboardConfig, MouseConfig};
 use crate::modules::ToggleableModule;
 use crate::notifications::{AppRuleMode, QuietHours};
@@ -47,6 +49,7 @@ impl AllowIncomingTerminal {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct AppConfig {
     pub device_name: String,
     pub theme_preference: ThemePreference,
@@ -71,6 +74,14 @@ pub struct AppConfig {
     pub notif_rules: HashMap<String, AppRuleMode>,
     #[serde(default)]
     pub quiet_hours: QuietHours,
+    #[serde(default)]
+    pub language: LanguagePreference,
+    #[serde(default = "default_true")]
+    pub persistent_clipboard_enabled: bool,
+    #[serde(default)]
+    pub clipboard_ttl: ClipboardHistoryTtl,
+    #[serde(default)]
+    pub send_context_hook_enabled: bool,
 }
 
 impl AppConfig {
@@ -102,6 +113,10 @@ impl AppConfig {
             keyboard: KeyboardConfig::default(),
             notif_rules: HashMap::new(),
             quiet_hours: QuietHours::default(),
+            language: LanguagePreference::Auto,
+            persistent_clipboard_enabled: true,
+            clipboard_ttl: ClipboardHistoryTtl::ThirtyDays,
+            send_context_hook_enabled: false,
         }
     }
 }

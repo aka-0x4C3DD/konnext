@@ -2,6 +2,7 @@ use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Geometry, Path, Stroke};
 use iced::widget::{column, row, scrollable, text, text_input};
 use iced::{Alignment, Element, Fill, Point, Rectangle, Renderer, Theme};
+use konnext_core::i18n::{TextKey, t};
 use konnext_proto::message::MouseButton;
 
 use crate::state::{KonnextApp, Message};
@@ -99,10 +100,11 @@ impl canvas::Program<Message> for VirtualTrackpad {
 }
 
 pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    let locale = app.locale();
     let header = page_header(
         tokens,
-        "Remote",
-        "Control a connected desk with a virtual trackpad, presentation D-pad, and remote keys.",
+        t(locale, TextKey::NavRemote),
+        t(locale, TextKey::SubRemote),
     );
 
     scrollable(

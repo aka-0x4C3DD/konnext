@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use konnext_proto::desktop_deep::{EdgeDragModifier, PortalReturnMode};
 use serde::{Deserialize, Serialize};
 
 // Standard Linux evdev scancodes shared across wire protocol KvmReliableEvent::Key.
@@ -11,6 +12,45 @@ pub const KEY_RIGHTCTRL: u32 = 97;
 pub const KEY_RIGHTALT: u32 = 100;
 pub const KEY_LEFTMETA: u32 = 125;
 pub const KEY_RIGHTMETA: u32 = 126;
+
+const fn default_true() -> bool {
+    true
+}
+
+fn default_emergency_return_hotkey() -> String {
+    "Ctrl+Alt+Cmd+Esc".to_string()
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EdgeDragKey {
+    #[default]
+    RightCtrl,
+    RightCmd,
+    Disabled,
+}
+
+impl EdgeDragKey {
+    pub const ALL: [Self; 3] = [Self::RightCtrl, Self::RightCmd, Self::Disabled];
+
+    #[must_use]
+    pub const fn to_proto(self) -> Option<EdgeDragModifier> {
+        match self {
+            Self::RightCtrl => Some(EdgeDragModifier::RightCtrl),
+            Self::RightCmd => Some(EdgeDragModifier::RightCmd),
+            Self::Disabled => None,
+        }
+    }
+}
+
+impl std::fmt::Display for EdgeDragKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::RightCtrl => "Right Ctrl",
+            Self::RightCmd => "Right Cmd / Super",
+            Self::Disabled => "Disabled",
+        })
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LogicalMod {
@@ -76,12 +116,29 @@ impl std::fmt::Display for EdgeGateModifier {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct MouseConfig {
     pub edge_gate: EdgeGateModifier,
     pub wheel_scale_percent: u16,
     pub lock_cursor: bool,
     pub portal_min_milli: u16,
     pub portal_max_milli: u16,
+    #[serde(default)]
+    pub portal_return_mode: PortalReturnMode,
+    #[serde(default = "default_true")]
+    pub return_through_any_portal: bool,
+    #[serde(default = "default_true")]
+    pub shake_to_find_pointer: bool,
+    #[serde(default = "default_true")]
+    pub shake_to_open_shelf: bool,
+    #[serde(default)]
+    pub edge_drag_key: EdgeDragKey,
+    #[serde(default = "default_true")]
+    pub edge_drag_files: bool,
+    #[serde(default = "default_true")]
+    pub edge_drag_windows: bool,
+    #[serde(default = "default_true")]
+    pub trackpad_gestures_enabled: bool,
 }
 
 impl Default for MouseConfig {
@@ -92,6 +149,14 @@ impl Default for MouseConfig {
             lock_cursor: false,
             portal_min_milli: 0,
             portal_max_milli: 1000,
+            portal_return_mode: PortalReturnMode::Both,
+            return_through_any_portal: true,
+            shake_to_find_pointer: true,
+            shake_to_open_shelf: true,
+            edge_drag_key: EdgeDragKey::RightCtrl,
+            edge_drag_files: true,
+            edge_drag_windows: true,
+            trackpad_gestures_enabled: true,
         }
     }
 }
@@ -105,6 +170,12 @@ pub struct KeyboardConfig {
     pub shift_to: LogicalMod,
     pub shortcuts_follow_pointer: bool,
     pub jump_hotkey: String,
+    #[serde(default = "default_emergency_return_hotkey")]
+    pub emergency_return_hotkey: String,
+    #[serde(default)]
+    pub jump_chords: HashMap<String, Vec<String>>,
+    #[serde(default = "default_true")]
+    pub forward_media_keys: bool,
 }
 
 impl Default for KeyboardConfig {
@@ -117,6 +188,9 @@ impl Default for KeyboardConfig {
             shift_to: LogicalMod::Shift,
             shortcuts_follow_pointer: true,
             jump_hotkey: "Ctrl+Alt+1".to_string(),
+            emergency_return_hotkey: default_emergency_return_hotkey(),
+            jump_chords: HashMap::new(),
+            forward_media_keys: true,
         }
     }
 }

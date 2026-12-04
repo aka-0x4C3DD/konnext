@@ -8,6 +8,7 @@ use std::fmt;
 
 use iced::widget::{column, pick_list, progress_bar, row, scrollable, slider, text, toggler};
 use iced::{Alignment, Element, Fill, Length};
+use konnext_core::i18n::{Locale, TextKey, t};
 use konnext_platform::audio_media::AudioDeviceInfo;
 use konnext_proto::media::{MixerAppEntry, MprisAction, MprisNowPlaying};
 
@@ -85,6 +86,7 @@ pub struct AudioViewState {
     pub mixer_unsupported_reason: Option<String>,
     pub now_playing: Vec<MprisNowPlaying>,
     pub now_playing_unsupported_reason: Option<String>,
+    pub locale: Locale,
 }
 
 /// Local interactions emitted by [`view`].
@@ -126,8 +128,8 @@ pub fn view<'a>(
 ) -> Element<'a, Message> {
     let header = page_header(
         tokens,
-        "Audio & Media",
-        "Low-latency PCM streaming, per-app volume mixer, and remote Now Playing controls.",
+        t(state.locale, TextKey::NavAudio),
+        t(state.locale, TextKey::SubAudio),
     );
 
     let body: Element<'a, Message> = match &state.status {
@@ -631,6 +633,7 @@ mod tests {
                         length_ms: 180_000,
                     }],
                     now_playing_unsupported_reason: None,
+                    ..AudioViewState::default()
                 };
                 let _ = view(tokens, &populated, noop);
             }

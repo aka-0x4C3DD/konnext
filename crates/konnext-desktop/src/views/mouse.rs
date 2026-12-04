@@ -2,12 +2,28 @@ use iced::mouse;
 use iced::widget::canvas::{self, Canvas, Geometry, Path, Stroke};
 use iced::widget::{column, pick_list, row, scrollable, text, text_input, toggler};
 use iced::{Element, Fill, Point, Rectangle, Renderer, Size, Theme};
-use konnext_core::modmap::EdgeGateModifier;
+use konnext_core::i18n::{Locale, TextKey, t};
+use konnext_core::modmap::{EdgeDragKey, EdgeGateModifier};
+use konnext_proto::desktop_deep::{PortalReturnMode, TrackpadGesture};
 use konnext_proto::message::ScreenEdge;
 
 use crate::state::{KonnextApp, Message};
 use crate::theme::ThemeTokens;
 use crate::views::{badge, card, page_header, secondary_btn, section_card, settings_row};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PortalModeChoice(PortalReturnMode, Locale);
+
+impl std::fmt::Display for PortalModeChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let key = match self.0 {
+            PortalReturnMode::GoingThere => TextKey::PortalGoingThere,
+            PortalReturnMode::ComingBack => TextKey::PortalComingBack,
+            PortalReturnMode::Both => TextKey::PortalBoth,
+        };
+        f.write_str(t(self.1, key))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct WheelScaleOption(u16);
@@ -89,17 +105,19 @@ impl canvas::Program<Message> for MonitorCanvas<'_> {
 }
 
 pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    let locale = app.locale();
     let header = page_header(
         tokens,
-        "Mouse",
-        "2D screen-edge arrangement, cursor portals, held-modifier edge gates, and scroll scaling.",
+        t(locale, TextKey::NavMouse),
+        t(locale, TextKey::SubMouse),
     );
 
     scrollable(
         column![
             header,
             view_map_card(app, tokens),
-            view_settings_card(app, tokens)
+            view_settings_card(app, tokens),
+            view_deep_pointer_card(app, tokens),
         ]
         .spacing(14),
     )
@@ -217,6 +235,106 @@ fn view_settings_card(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Mess
                         .width(72),
                 ]
                 .spacing(8),
+            ),
+            settings_row(
+                tokens,
+                t(app.locale(), TextKey::PortalReturnModeLabel),
+                "Control whether cursor portals restrict outgoing crossings, returns, or both.",
+                pick_list(
+                    vec![
+                        PortalModeChoice(PortalReturnMode::GoingThere, app.locale()),
+                        PortalModeChoice(PortalReturnMode::ComingBack, app.locale()),
+                        PortalModeChoice(PortalReturnMode::Both, app.locale()),
+                    ],
+                    Some(PortalModeChoice(
+                        app.config.mouse.portal_return_mode,
+                        app.locale(),
+                    )),
+                    |choice| Message::PortalReturnModeChanged(choice.0),
+                ),
+            ),
+            settings_row(
+                tokens,
+                t(app.locale(), TextKey::ReturnThroughAnyPortal),
+                "Allow returning to this computer through any configured peer portal.",
+                toggler(app.config.mouse.return_through_any_portal)
+                    .on_toggle(Message::ToggleReturnThroughAnyPortal),
+            ),
+        ],
+    )
+}
+
+fn view_deep_pointer_card(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    let locale = app.locale();
+    let has_connected = app
+        .active_peer()
+        .is_some_and(|p| app.connected.contains(&p.fingerprint));
+
+    section_card(
+        tokens,
+        Some(t(locale, TextKey::EdgeDragSection)),
+        vec![
+            settings_row(
+                tokens,
+                t(locale, TextKey::ShakeToFindPointer),
+                "Shake mouse rapidly to briefly spotlight the active cursor location.",
+                row![
+                    toggler(app.config.mouse.shake_to_find_pointer)
+                        .on_toggle(Message::ToggleShakeFindPointer),
+                    secondary_btn(
+                        tokens,
+                        t(locale, TextKey::TriggerFindPointer),
+                        Some(Message::TriggerShakeFindPointerTest),
+                    ),
+                ]
+                .spacing(8),
+            ),
+            settings_row(
+                tokens,
+                t(locale, TextKey::EdgeDragModifierLabel),
+                "Hold RightCtrl or RightCmd while dragging across a screen edge.",
+                pick_list(
+                    EdgeDragKey::ALL.as_slice(),
+                    Some(app.config.mouse.edge_drag_key),
+                    Message::EdgeDragKeyChanged,
+                ),
+            ),
+            settings_row(
+                tokens,
+                t(locale, TextKey::EdgeDragFilesLabel),
+                "Transfer dragged files immediately across screen edges.",
+                toggler(app.config.mouse.edge_drag_files).on_toggle(Message::ToggleEdgeDragFiles),
+            ),
+            settings_row(
+                tokens,
+                t(locale, TextKey::EdgeDragWindowsLabel),
+                "Carry dragged windows across edges onto adjacent monitors.",
+                toggler(app.config.mouse.edge_drag_windows)
+                    .on_toggle(Message::ToggleEdgeDragWindows),
+            ),
+            settings_row(
+                tokens,
+                t(locale, TextKey::TrackpadGesturesToggle),
+                t(locale, TextKey::TrackpadGesturesSection),
+                row![
+                    toggler(app.config.mouse.trackpad_gestures_enabled)
+                        .on_toggle(Message::ToggleTrackpadGestures),
+                    secondary_btn(
+                        tokens,
+                        t(locale, TextKey::GestureSwipeLeft),
+                        has_connected.then_some(Message::SendTrackpadGestureTest(
+                            TrackpadGesture::SwipeLeft
+                        )),
+                    ),
+                    secondary_btn(
+                        tokens,
+                        t(locale, TextKey::GestureShowDesktop),
+                        has_connected.then_some(Message::SendTrackpadGestureTest(
+                            TrackpadGesture::ShowDesktop
+                        )),
+                    ),
+                ]
+                .spacing(6),
             ),
         ],
     )

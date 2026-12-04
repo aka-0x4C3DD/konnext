@@ -5,8 +5,13 @@ use std::time::Duration;
 use iced::widget::{column, container, qr_code, row, text};
 use iced::{Alignment, Element, Fill, Size, Subscription, Task, Theme, keyboard, time, window};
 use konnext_core::activity::{ActivityCategory, ActivityItem};
+use konnext_core::clipboard::encode_rgba_to_png;
 use konnext_core::engine::{EngineCommand, EngineEvent, KonnextEngine, now_millis};
+use konnext_core::i18n::{TextKey, t};
 use konnext_core::kvm::PeerDockPlacement;
+use konnext_core::kvm_deep::{
+    EmergencyReturnShortcut, ShellHookDriver as _, UserSpaceShellHookDriver,
+};
 use konnext_core::modmap::LogicalMod;
 use konnext_core::notifications::{MirroredNotification, normalize_app_key};
 use konnext_core::otp::extract_otp;
@@ -18,12 +23,14 @@ use konnext_platform::theme::detect_desktop_theme;
 use konnext_platform::tray_notify::{TrayCommand, is_tray_available, send_notification};
 use konnext_platform::updater::check_github_latest_release;
 use konnext_proto::message::{KvmReliableEvent, MAX_DROP_FILE_BYTES, MouseButton};
+use konnext_proto::screen::AppWindowInfo;
 use uuid::Uuid;
 
 use crate::app_phase2::{apply_phase2_engine_event, sync_phase2_peer_context, update_phase2};
+use crate::cli_send::SendIpcServer;
 use crate::state::{
     DropTargetScope, KonnextApp, KvmActivity, Message, ModSlot, Page, TroubleshooterView,
-    UpdateCheckState,
+    UpdateCheckState, WindowKind,
 };
 use crate::views::{self, card, secondary_btn, sidebar_view};
 
@@ -48,6 +55,7 @@ pub fn run_gui(opts: LaunchOptions) -> iced::Result {
 
         let tray_ok = is_tray_available().await;
         let detected = detect_desktop_theme().await;
+        let send_ipc = SendIpcServer::bind(&opts.config_dir).ok();
         let (engine, ev_rx, snap) = KonnextEngine::spawn(opts.config_dir, opts.port_override)
             .await
             .expect("spawn KonnextEngine");
@@ -68,19 +76,19 @@ pub fn run_gui(opts: LaunchOptions) -> iced::Result {
         let tray_rx = None;
 
         Ok::<_, iced::Error>(Some((
-            engine, ev_rx, tray_rx, guard, tray_ok, detected, snap,
+            engine, ev_rx, tray_rx, guard, send_ipc, tray_ok, detected, snap,
         )))
     })?;
 
-    let Some((engine, ev_rx, tray_rx, guard, tray_ok, detected, snap)) = bootstrap else {
+    let Some((engine, ev_rx, tray_rx, guard, send_ipc, tray_ok, detected, snap)) = bootstrap else {
         return Ok(());
     };
 
     let _guard = rt.enter();
-    let boot_cell = std::sync::Mutex::new(Some((ev_rx, tray_rx, guard)));
+    let boot_cell = std::sync::Mutex::new(Some((ev_rx, tray_rx, guard, send_ipc)));
     iced::daemon(
         move || {
-            let (ev_rx, tray_rx_opt, guard) = boot_cell
+            let (ev_rx, tray_rx_opt, guard, send_ipc) = boot_cell
                 .lock()
                 .expect("boot lock")
                 .take()
@@ -106,22 +114,41 @@ pub fn run_gui(opts: LaunchOptions) -> iced::Result {
                 detected,
                 snap.clone(),
             );
+            app.send_ipc = send_ipc;
+            app.windows.clear();
             let (id, open_task) = window::open(window::Settings {
-                size: Size::new(1040.0, 720.0),
-                min_size: Some(Size::new(780.0, 520.0)),
+                size: Size::new(1080.0, 740.0),
+                min_size: Some(Size::new(820.0, 540.0)),
                 exit_on_close_request: false,
                 ..Default::default()
             });
             app.main_window = Some(id);
+            app.main_window_id = Some(id);
+            app.windows.insert(id, WindowKind::Main);
             (app, open_task.map(Message::WindowOpened))
         },
         update,
         view,
     )
-    .title(|app: &KonnextApp, _| format!("Konnext — {}", app.config.device_name))
+    .title(window_title)
     .theme(|app: &KonnextApp, _| app.tokens().to_iced_theme())
     .subscription(subscription)
     .run()
+}
+
+#[must_use]
+pub fn window_title(app: &KonnextApp, id: window::Id) -> String {
+    let locale = app.locale();
+    match app.windows.get(&id) {
+        Some(WindowKind::Main) | None => format!("Konnext — {}", app.config.device_name),
+        Some(WindowKind::MirrorViewer) => {
+            format!("Konnext — {}", t(locale, TextKey::MirrorViewerTitle))
+        }
+        Some(WindowKind::RemoteApp { title, .. }) => {
+            format!("{} — {}", title, t(locale, TextKey::RemoteAppTitle))
+        }
+        Some(WindowKind::FloatingFileShelf) => t(locale, TextKey::FloatingShelfTitle).to_string(),
+    }
 }
 
 fn subscription(app: &KonnextApp) -> Subscription<Message> {
@@ -153,11 +180,34 @@ pub fn update_app(app: &mut KonnextApp, message: Message) -> Task<Message> {
 fn update(app: &mut KonnextApp, message: Message) -> Task<Message> {
     match message {
         Message::WindowOpened(id) => {
-            app.main_window = Some(id);
+            if matches!(app.windows.get(&id), Some(WindowKind::Main)) || app.main_window.is_none() {
+                app.main_window = Some(id);
+                app.main_window_id = Some(id);
+                app.windows.entry(id).or_insert(WindowKind::Main);
+            }
             let dark = app.tokens().mode == konnext_platform::theme::ColorMode::Dark;
             apply_platform_vibrancy(id, dark, app.config.subtle_glass)
         }
+        Message::WindowClosed(id) => cleanup_closed_window(app, id),
         Message::WindowCloseRequested(id) => handle_close_request(app, id),
+        Message::CloseFloatingWindow(id) => close_secondary_window(app, id),
+        Message::OpenMirrorPopOut => open_mirror_popout_window(app),
+        Message::OpenAppPopOut(wid) => {
+            if let Some(info) = app
+                .phase2
+                .apps
+                .windows
+                .iter()
+                .find(|w| w.window_id == wid)
+                .cloned()
+            {
+                app.phase2.apps.popped_windows.insert(wid);
+                open_remote_app_window(app, &info)
+            } else {
+                Task::none()
+            }
+        }
+        Message::OpenFloatingFileShelf => open_floating_file_shelf(app),
         Message::Navigate(page) => {
             if app.is_page_enabled(page) {
                 app.page = page;
@@ -196,13 +246,120 @@ fn update(app: &mut KonnextApp, message: Message) -> Task<Message> {
 }
 
 fn handle_close_request(app: &mut KonnextApp, id: window::Id) -> Task<Message> {
+    if !matches!(app.windows.get(&id), Some(WindowKind::Main) | None) {
+        return close_secondary_window(app, id);
+    }
     if app.config.hide_to_tray && app.tray_status.is_available() {
         app.main_window = None;
+        app.main_window_id = None;
+        app.windows.remove(&id);
         window::close(id)
     } else {
         let _ = app.engine.send(EngineCommand::Shutdown);
         iced::exit()
     }
+}
+
+fn cleanup_closed_window(app: &mut KonnextApp, id: window::Id) -> Task<Message> {
+    if let Some(kind) = app.windows.remove(&id) {
+        match kind {
+            WindowKind::Main => {
+                app.main_window = None;
+                app.main_window_id = None;
+            }
+            WindowKind::MirrorViewer => {
+                app.phase2.mirroring.popped_out = false;
+            }
+            WindowKind::RemoteApp { window_id, .. } => {
+                app.phase2.apps.popped_windows.remove(&window_id);
+            }
+            WindowKind::FloatingFileShelf => {}
+        }
+    }
+    Task::none()
+}
+
+fn close_secondary_window(app: &mut KonnextApp, id: window::Id) -> Task<Message> {
+    let _ = cleanup_closed_window(app, id);
+    window::close(id)
+}
+
+pub(crate) fn close_matching_windows(
+    app: &mut KonnextApp,
+    pred: impl Fn(&WindowKind) -> bool,
+) -> Task<Message> {
+    let ids: Vec<window::Id> = app
+        .windows
+        .iter()
+        .filter(|(_, k)| pred(k))
+        .map(|(id, _)| *id)
+        .collect();
+    if ids.is_empty() {
+        return Task::none();
+    }
+    let mut tasks = Vec::with_capacity(ids.len());
+    for id in ids {
+        tasks.push(close_secondary_window(app, id));
+    }
+    Task::batch(tasks)
+}
+
+pub(crate) fn open_mirror_popout_window(app: &mut KonnextApp) -> Task<Message> {
+    if let Some((&id, _)) = app
+        .windows
+        .iter()
+        .find(|(_, k)| matches!(k, WindowKind::MirrorViewer))
+    {
+        return window::gain_focus(id);
+    }
+    app.phase2.mirroring.popped_out = true;
+    let (id, task) = window::open(window::Settings {
+        size: Size::new(980.0, 620.0),
+        min_size: Some(Size::new(540.0, 360.0)),
+        ..Default::default()
+    });
+    app.windows.insert(id, WindowKind::MirrorViewer);
+    task.map(Message::WindowOpened)
+}
+
+pub(crate) fn open_remote_app_window(app: &mut KonnextApp, win: &AppWindowInfo) -> Task<Message> {
+    let target_wid = win.window_id;
+    if let Some((&id, _)) = app.windows.iter().find(
+        |(_, k)| matches!(k, WindowKind::RemoteApp { window_id, .. } if *window_id == target_wid),
+    ) {
+        return window::gain_focus(id);
+    }
+    app.phase2.apps.popped_windows.insert(target_wid);
+    let (id, task) = window::open(window::Settings {
+        size: Size::new(880.0, 580.0),
+        min_size: Some(Size::new(420.0, 300.0)),
+        ..Default::default()
+    });
+    app.windows.insert(
+        id,
+        WindowKind::RemoteApp {
+            window_id: target_wid,
+            title: format!("{} — {}", win.app_name, win.title),
+        },
+    );
+    task.map(Message::WindowOpened)
+}
+
+pub(crate) fn open_floating_file_shelf(app: &mut KonnextApp) -> Task<Message> {
+    if let Some((&id, _)) = app
+        .windows
+        .iter()
+        .find(|(_, k)| matches!(k, WindowKind::FloatingFileShelf))
+    {
+        return window::gain_focus(id);
+    }
+    let (id, task) = window::open(window::Settings {
+        size: Size::new(460.0, 380.0),
+        min_size: Some(Size::new(360.0, 260.0)),
+        ..Default::default()
+    });
+    app.windows.insert(id, WindowKind::FloatingFileShelf);
+    task.map(Message::WindowOpened)
 }
 
 fn handle_tray_cmd(app: &mut KonnextApp, cmd: TrayCommand) -> Task<Message> {
@@ -224,18 +381,82 @@ fn raise_main_window(app: &mut KonnextApp) -> Task<Message> {
         window::gain_focus(id)
     } else {
         let (id, open_task) = window::open(window::Settings {
-            size: Size::new(1040.0, 720.0),
-            min_size: Some(Size::new(780.0, 520.0)),
+            size: Size::new(1080.0, 740.0),
+            min_size: Some(Size::new(820.0, 540.0)),
             exit_on_close_request: false,
             ..Default::default()
         });
         app.main_window = Some(id);
+        app.main_window_id = Some(id);
+        app.windows.insert(id, WindowKind::Main);
         open_task.map(Message::WindowOpened)
     }
 }
 
 fn handle_shortcut(app: &mut KonnextApp, kb: &keyboard::Event) -> Task<Message> {
     if let keyboard::Event::KeyPressed { key, modifiers, .. } = kb {
+        let mut tokens_pressed = Vec::new();
+        if modifiers.control() {
+            tokens_pressed.push("Ctrl".to_string());
+        }
+        if modifiers.alt() {
+            tokens_pressed.push("Alt".to_string());
+        }
+        if modifiers.shift() {
+            tokens_pressed.push("Shift".to_string());
+        }
+        if modifiers.logo() {
+            tokens_pressed.push("Cmd".to_string());
+        }
+        let key_token = match key.as_ref() {
+            keyboard::Key::Named(keyboard::key::Named::Escape) => Some("Esc".to_string()),
+            keyboard::Key::Character(s) => Some(s.to_uppercase()),
+            _ => None,
+        };
+        if let Some(tok) = key_token {
+            tokens_pressed.push(tok.clone());
+            if app.jump_recorder.is_recording() {
+                for p in &tokens_pressed {
+                    app.jump_recorder.record_key(p);
+                }
+                return Task::none();
+            }
+        }
+
+        if let Ok(emergency) =
+            EmergencyReturnShortcut::parse(&app.config.keyboard.emergency_return_hotkey)
+            && emergency.matches(&tokens_pressed)
+        {
+            release_all_remote_modifiers(app);
+            app.page = Page::Overview;
+            app.banner = Some((
+                false,
+                format!(
+                    "{}: {}",
+                    t(app.locale(), TextKey::EmergencyReturnAction),
+                    emergency.label()
+                ),
+            ));
+            return Task::none();
+        }
+
+        if modifiers.control()
+            && modifiers.alt()
+            && matches!(key.as_ref(), keyboard::Key::Character("c" | "C"))
+        {
+            let copied = app.shelf.copy_selection(&app.selected_file_candidates);
+            app.banner = Some((false, format!("Copied {copied} selected file(s).")));
+            return Task::none();
+        }
+        if modifiers.control()
+            && modifiers.alt()
+            && matches!(key.as_ref(), keyboard::Key::Character("v" | "V"))
+        {
+            let pasted = app.shelf.paste_selection_to_shelf();
+            app.banner = Some((false, format!("Pasted {} file(s) to shelf.", pasted.len())));
+            return open_floating_file_shelf(app);
+        }
+
         let cmd_or_ctrl = modifiers.control() || modifiers.logo();
         if cmd_or_ctrl && matches!(key.as_ref(), keyboard::Key::Character("k" | "K")) {
             app.search_open = !app.search_open;
@@ -411,6 +632,159 @@ fn handle_kvm_remote_action(app: &mut KonnextApp, msg: &Message) -> bool {
                 app.banner = Some((false, "Sent text to connected peer clipboard.".into()));
             }
         }
+        Message::PortalReturnModeChanged(_)
+        | Message::ToggleReturnThroughAnyPortal(_)
+        | Message::ToggleShakeFindPointer(_)
+        | Message::TriggerShakeFindPointerTest
+        | Message::ToggleShakeFileShelf(_)
+        | Message::ToggleEdgeDragFiles(_)
+        | Message::ToggleEdgeDragWindows(_)
+        | Message::EdgeDragKeyChanged(_)
+        | Message::ToggleTrackpadGestures(_)
+        | Message::SendTrackpadGestureTest(_)
+        | Message::EmergencyReturnDraftChanged(_)
+        | Message::SaveEmergencyReturn
+        | Message::StartJumpRecord(_)
+        | Message::StopJumpRecord
+        | Message::ClearJumpChord(_)
+        | Message::ToggleMediaKeys(_)
+        | Message::SendMediaKeyTest(_) => return handle_kvm_deep_action(app, msg),
+        _ => return false,
+    }
+    true
+}
+
+fn handle_kvm_deep_action(app: &mut KonnextApp, msg: &Message) -> bool {
+    match msg {
+        Message::PortalReturnModeChanged(mode) => {
+            app.config.mouse.portal_return_mode = *mode;
+            save_config(app);
+            if let Some(peer) = app.active_peer()
+                && app.connected.contains(&peer.fingerprint)
+            {
+                let _ = app.engine.send(EngineCommand::SendPortalReturnPolicy {
+                    peer_fp: peer.fingerprint,
+                    mode: *mode,
+                });
+            }
+        }
+        Message::ToggleReturnThroughAnyPortal(on) => {
+            app.config.mouse.return_through_any_portal = *on;
+            save_config(app);
+        }
+        Message::ToggleShakeFindPointer(on) => {
+            app.config.mouse.shake_to_find_pointer = *on;
+            save_config(app);
+        }
+        Message::TriggerShakeFindPointerTest => {
+            for (idx, x) in [100.0, 220.0, 90.0, 230.0, 85.0, 240.0]
+                .into_iter()
+                .enumerate()
+            {
+                if app
+                    .shake_pointer_detector
+                    .observe(x, 200.0, 1000 + (idx as u64) * 35)
+                    == Some(konnext_core::kvm_deep::ShakeTrigger::FindPointer)
+                {
+                    app.pointer_highlight_until_ms = Some(now_millis() + 1500);
+                    app.banner = Some((
+                        false,
+                        t(app.locale(), TextKey::PointerHighlighted).to_string(),
+                    ));
+                }
+            }
+        }
+        Message::ToggleShakeFileShelf(on) => {
+            app.config.mouse.shake_to_open_shelf = *on;
+            save_config(app);
+        }
+        Message::ToggleEdgeDragFiles(on) => {
+            app.config.mouse.edge_drag_files = *on;
+            save_config(app);
+        }
+        Message::ToggleEdgeDragWindows(on) => {
+            app.config.mouse.edge_drag_windows = *on;
+            save_config(app);
+        }
+        Message::EdgeDragKeyChanged(k) => {
+            app.config.mouse.edge_drag_key = *k;
+            save_config(app);
+        }
+        Message::ToggleTrackpadGestures(on) => {
+            app.config.mouse.trackpad_gestures_enabled = *on;
+            save_config(app);
+        }
+        Message::SendTrackpadGestureTest(gesture) => {
+            if let Some(peer) = app.active_peer()
+                && app.connected.contains(&peer.fingerprint)
+            {
+                let _ = app.engine.send(EngineCommand::SendTrackpadGesture {
+                    peer_fp: peer.fingerprint,
+                    gesture: *gesture,
+                });
+            }
+        }
+        other => return handle_keyboard_deep_action(app, other),
+    }
+    true
+}
+
+fn handle_keyboard_deep_action(app: &mut KonnextApp, msg: &Message) -> bool {
+    match msg {
+        Message::EmergencyReturnDraftChanged(s) => app.emergency_return_draft.clone_from(s),
+        Message::SaveEmergencyReturn => {
+            match EmergencyReturnShortcut::parse(&app.emergency_return_draft) {
+                Ok(parsed) => {
+                    let norm = parsed.label();
+                    app.config.keyboard.emergency_return_hotkey = norm.clone();
+                    app.emergency_return_draft = norm;
+                    save_config(app);
+                    app.banner = Some((false, "Saved Emergency Return shortcut.".into()));
+                }
+                Err(err) => app.banner = Some((true, err.to_string())),
+            }
+        }
+        Message::StartJumpRecord(dev) => {
+            app.jump_device_target.clone_from(dev);
+            app.jump_recorder.start(dev);
+        }
+        Message::StopJumpRecord => match app.jump_recorder.finish() {
+            Ok(chord) => {
+                app.config
+                    .keyboard
+                    .jump_chords
+                    .insert(app.jump_device_target.clone(), chord.keys().to_vec());
+                save_config(app);
+                app.banner = Some((
+                    false,
+                    format!(
+                        "Saved Jump chord {} for {}",
+                        chord.format_label(),
+                        app.jump_device_target
+                    ),
+                ));
+            }
+            Err(err) => app.banner = Some((true, err.to_string())),
+        },
+        Message::ClearJumpChord(dev) => {
+            app.jump_recorder.cancel();
+            app.config.keyboard.jump_chords.remove(dev);
+            save_config(app);
+        }
+        Message::ToggleMediaKeys(on) => {
+            app.config.keyboard.forward_media_keys = *on;
+            save_config(app);
+        }
+        Message::SendMediaKeyTest(action) => {
+            if let Some(peer) = app.active_peer()
+                && app.connected.contains(&peer.fingerprint)
+            {
+                let _ = app.engine.send(EngineCommand::SendMediaKey {
+                    peer_fp: peer.fingerprint,
+                    action: *action,
+                });
+            }
+        }
         _ => return false,
     }
     true
@@ -566,6 +940,100 @@ fn handle_comms_action(app: &mut KonnextApp, msg: &Message) -> bool {
         Message::DeleteDropEntry(id) => {
             let _ = app.engine.send(EngineCommand::DeleteDropItem { id: *id });
         }
+        Message::TriggerOverviewAction(_)
+        | Message::CopySelectedFilesShortcut
+        | Message::PasteSelectedFilesShortcut
+        | Message::TogglePersistentClipboard(_)
+        | Message::ClipboardTtlChanged(_)
+        | Message::ClearPersistentClipboard
+        | Message::SendClipboardSamplePng
+        | Message::NotifReplyDraftChanged(_, _)
+        | Message::SendNotifReply(_)
+        | Message::InvokeNotifAction(_, _) => return handle_comms_deep_action(app, msg),
+        _ => return false,
+    }
+    true
+}
+
+fn handle_comms_deep_action(app: &mut KonnextApp, msg: &Message) -> bool {
+    match msg {
+        Message::TriggerOverviewAction(action) => {
+            if let Some(peer) = app.active_peer()
+                && app.connected.contains(&peer.fingerprint)
+            {
+                let _ = app.engine.send(EngineCommand::SendOverviewAction {
+                    peer_fp: peer.fingerprint,
+                    action: *action,
+                });
+            } else {
+                app.banner = Some((true, "Connect a paired peer first.".into()));
+            }
+        }
+        Message::CopySelectedFilesShortcut => {
+            let count = app.shelf.copy_selection(&app.selected_file_candidates);
+            app.banner = Some((false, format!("Copied {count} selected file(s).")));
+        }
+        Message::PasteSelectedFilesShortcut => {
+            let pasted = app.shelf.paste_selection_to_shelf();
+            app.banner = Some((false, format!("Staged {} copied file(s).", pasted.len())));
+        }
+        Message::TogglePersistentClipboard(on) => {
+            app.config.persistent_clipboard_enabled = *on;
+            save_config(app);
+        }
+        Message::ClipboardTtlChanged(ttl) => {
+            app.config.clipboard_ttl = *ttl;
+            save_config(app);
+        }
+        Message::ClearPersistentClipboard => {
+            let _ = app
+                .engine
+                .send(EngineCommand::ClearPersistentClipboardHistory);
+        }
+        Message::SendClipboardSamplePng => {
+            let mut rgba = Vec::with_capacity(8 * 8 * 4);
+            for i in 0..64u8 {
+                rgba.extend_from_slice(&[i.saturating_mul(3), 140, 230, 255]);
+            }
+            if let Ok(png_bytes) = encode_rgba_to_png(8, 8, &rgba) {
+                let _ = app
+                    .engine
+                    .send(EngineCommand::SendClipboardPng { png_bytes });
+                app.banner = Some((false, "Broadcasted sample 8×8 PNG clipboard frame.".into()));
+            }
+        }
+        Message::NotifReplyDraftChanged(id, val) => {
+            app.notif_reply_drafts.insert(*id, val.clone());
+        }
+        Message::SendNotifReply(id) => {
+            let reply_text = app
+                .notif_reply_drafts
+                .remove(id)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if !reply_text.is_empty()
+                && let Some(notif) = app.notifications.iter_mut().find(|n| n.id == *id)
+            {
+                notif.last_reply = Some(reply_text.clone());
+                let fp = notif.from_peer;
+                let _ = app.engine.send(EngineCommand::SendNotificationInlineReply {
+                    peer_fp: fp,
+                    notification_id: *id,
+                    action_id: "reply".to_string(),
+                    reply_text,
+                });
+            }
+        }
+        Message::InvokeNotifAction(id, action_id) => {
+            if let Some(notif) = app.notifications.iter().find(|n| n.id == *id) {
+                let _ = app.engine.send(EngineCommand::InvokeNotificationAction {
+                    peer_fp: notif.from_peer,
+                    notification_id: *id,
+                    action_id: action_id.clone(),
+                });
+            }
+        }
         _ => return false,
     }
     true
@@ -602,6 +1070,10 @@ fn send_ui_task_alert(app: &mut KonnextApp) {
             otp,
             timestamp_ms: now_millis(),
             quiet: true,
+            actions: Vec::new(),
+            supports_inline_reply: true,
+            progress: None,
+            last_reply: None,
         },
     );
     app.task_alert_title.clear();
@@ -660,6 +1132,13 @@ fn handle_files_settings_about(app: &mut KonnextApp, msg: Message) -> Task<Messa
             return Task::perform(konnext_platform::pick_files(), Message::DropFilesPicked);
         }
         Message::DropFilesPicked(paths) => send_drop_files(app, paths),
+        other => return handle_settings_action(app, other),
+    }
+    Task::none()
+}
+
+fn handle_settings_action(app: &mut KonnextApp, msg: Message) -> Task<Message> {
+    match msg {
         Message::ThemePrefChanged(pref) => {
             app.config.theme_preference = pref;
             save_config(app);
@@ -702,6 +1181,29 @@ fn handle_files_settings_about(app: &mut KonnextApp, msg: Message) -> Task<Messa
                 app.page = Page::Overview;
             }
             save_config(app);
+        }
+        Message::LanguageChanged(lang) => {
+            app.config.language = lang;
+            let resolved = app.locale();
+            app.phase2.mirroring.locale = resolved;
+            app.phase2.share_screen.locale = resolved;
+            app.phase2.apps.locale = resolved;
+            app.phase2.mount.locale = resolved;
+            app.phase2.audio.locale = resolved;
+            app.phase2.camera.locale = resolved;
+            app.phase2.terminal.locale = resolved;
+            save_config(app);
+        }
+        Message::ToggleSendContextHook(on) => {
+            let driver = UserSpaceShellHookDriver::new(app.config_dir.join("shell-hooks"));
+            match driver.set_enabled(on) {
+                Ok(status) => {
+                    app.shell_hook_status = status;
+                    app.config.send_context_hook_enabled = on;
+                    save_config(app);
+                }
+                Err(err) => app.banner = Some((true, err.to_string())),
+            }
         }
         other => return handle_about_search_action(app, other),
     }
@@ -956,10 +1458,30 @@ fn drain_background(app: &mut KonnextApp) -> Task<Message> {
                         otp,
                         timestamp_ms: now_millis(),
                         quiet: true,
+                        actions: Vec::new(),
+                        supports_inline_reply: true,
+                        progress: None,
+                        last_reply: None,
                     },
                 );
             }
         }
+    }
+
+    if let Some(ipc) = &mut app.send_ipc
+        && let Some(req) = ipc.try_recv()
+    {
+        if let Some(fp) = req.fingerprint() {
+            app.selected_peer = Some(fp);
+        }
+        let count = req.paths.len();
+        app.shelf.stage_paths(&req.paths);
+        app.page = Page::Files;
+        app.banner = Some((
+            false,
+            format!("Staged {count} file(s) from CLI --send onto File Shelf."),
+        ));
+        return raise_main_window(app);
     }
 
     Task::none()
@@ -1131,13 +1653,31 @@ fn apply_remote_clipboard(app: &mut KonnextApp, entry: konnext_core::clipboard::
     }
 }
 
-fn view(app: &KonnextApp, _window: window::Id) -> Element<'_, Message> {
-    view_root(app)
+fn view(app: &KonnextApp, window: window::Id) -> Element<'_, Message> {
+    view_window(app, window)
+}
+
+#[must_use]
+pub fn view_window(app: &KonnextApp, id: window::Id) -> Element<'_, Message> {
+    let tokens = app.tokens();
+    match app.windows.get(&id) {
+        Some(WindowKind::Main) | None => view_root(app),
+        Some(WindowKind::MirrorViewer) => {
+            views::floating_windows::view_mirror_popout(app, tokens, id)
+        }
+        Some(WindowKind::RemoteApp { window_id, title }) => {
+            views::floating_windows::view_remote_app_window(app, tokens, id, *window_id, title)
+        }
+        Some(WindowKind::FloatingFileShelf) => {
+            views::floating_windows::view_floating_file_shelf(app, tokens, id)
+        }
+    }
 }
 
 #[must_use]
 pub fn view_root(app: &KonnextApp) -> Element<'_, Message> {
     let tokens = app.tokens();
+    let locale = app.locale();
     let page_body = match app.page {
         Page::Overview => views::overview::view(app, tokens),
         Page::Connection => views::connection::view(app, tokens),
@@ -1164,6 +1704,7 @@ pub fn view_root(app: &KonnextApp) -> Element<'_, Message> {
         Page::Terminal => {
             views::terminal::view(tokens, &app.phase2.terminal).map(Message::Terminal)
         }
+        Page::Debug => views::debug::view(tokens, &app.phase2.debug, locale, Message::Debug),
         Page::General => views::general::view(app, tokens),
         Page::About => views::about::view(app, tokens),
     };
@@ -1178,7 +1719,11 @@ pub fn view_root(app: &KonnextApp) -> Element<'_, Message> {
             tokens,
             row![
                 text(msg.as_str()).size(13).color(tint).width(Fill),
-                secondary_btn(tokens, "Dismiss", Some(Message::DismissBanner)),
+                secondary_btn(
+                    tokens,
+                    t(locale, TextKey::Dismiss),
+                    Some(Message::DismissBanner),
+                ),
             ]
             .align_y(Alignment::Center),
         )

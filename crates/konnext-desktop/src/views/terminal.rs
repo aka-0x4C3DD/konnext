@@ -9,6 +9,7 @@ use iced::{Alignment, Background, Border, Color, Element, Fill, Font, Length, Th
 use konnext_core::av_pty::{
     ClientSession, MAX_TERMINAL_SESSIONS_PER_PEER, SessionState, TerminalClient,
 };
+use konnext_core::i18n::{Locale, TextKey, t};
 use konnext_proto::terminal::MAX_PTY_DIMENSION;
 use uuid::Uuid;
 
@@ -153,6 +154,11 @@ pub struct TerminalViewState {
     pub cols_draft: String,
     pub rows_draft: String,
     pub resize_error: Option<String>,
+    pub ssh_bind_addr: String,
+    pub ssh_port_draft: String,
+    pub ssh_installed: bool,
+    pub ssh_status_note: Option<String>,
+    pub locale: Locale,
 }
 
 impl Default for TerminalViewState {
@@ -167,6 +173,11 @@ impl Default for TerminalViewState {
             cols_draft: DEFAULT_COLS.to_string(),
             rows_draft: DEFAULT_ROWS.to_string(),
             resize_error: None,
+            ssh_bind_addr: "127.0.0.1".to_string(),
+            ssh_port_draft: "22".to_string(),
+            ssh_installed: false,
+            ssh_status_note: None,
+            locale: Locale::En,
         }
     }
 }
@@ -208,6 +219,11 @@ pub enum TerminalMsg {
     SelectPresetSize(u16, u16),
     Retry,
     DismissError,
+    SshBindAddressChanged(String),
+    SshPortChanged(String),
+    InstallSshConfig,
+    RemoveSshConfig,
+    CopySshCommand,
 }
 
 /// Side-effect requested from `konnext-core` / transport by `TerminalViewState::update`.
@@ -231,6 +247,12 @@ pub enum TerminalAction {
         rows: u16,
     },
     RetryConnection,
+    InstallSshConfig {
+        bind_addr: String,
+        port: u16,
+    },
+    RemoveSshConfig,
+    CopySshCommand(String),
 }
 
 impl TerminalViewState {
@@ -349,6 +371,25 @@ impl TerminalViewState {
                 }
                 None
             }
+            TerminalMsg::SshBindAddressChanged(addr) => {
+                self.ssh_bind_addr = addr;
+                None
+            }
+            TerminalMsg::SshPortChanged(port) => {
+                self.ssh_port_draft = port;
+                None
+            }
+            TerminalMsg::InstallSshConfig => {
+                let port = self.ssh_port_draft.trim().parse::<u16>().unwrap_or(22);
+                Some(TerminalAction::InstallSshConfig {
+                    bind_addr: self.ssh_bind_addr.clone(),
+                    port,
+                })
+            }
+            TerminalMsg::RemoveSshConfig => Some(TerminalAction::RemoveSshConfig),
+            TerminalMsg::CopySshCommand => {
+                Some(TerminalAction::CopySshCommand("ssh konnext".to_string()))
+            }
         }
     }
 
@@ -410,17 +451,73 @@ fn parse_dim(raw: &str) -> Option<u16> {
 
 #[must_use]
 pub fn view(tokens: ThemeTokens, model: &TerminalViewState) -> Element<'_, TerminalMsg> {
+    let locale = model.locale;
     let header = page_header(
         tokens,
-        "Terminal",
-        "Opt-in remote shell over a real PTY with host approval and per-peer limits.",
+        t(locale, TextKey::NavTerminal),
+        t(locale, TextKey::SubTerminal),
     );
     let host_policy = view_host_policy(tokens, model);
+    let ssh_helper = view_ssh_helper(tokens, model);
     let remote_section = view_remote_section(tokens, model);
 
-    scrollable(column![header, host_policy, remote_section].spacing(14))
+    scrollable(column![header, host_policy, ssh_helper, remote_section].spacing(14))
         .height(Fill)
         .into()
+}
+
+fn view_ssh_helper(tokens: ThemeTokens, model: &TerminalViewState) -> Element<'_, TerminalMsg> {
+    let locale = model.locale;
+    let status_badge = if model.ssh_installed {
+        badge(
+            tokens,
+            t(locale, TextKey::SshInstalledBadge),
+            tokens.success,
+        )
+    } else {
+        badge(
+            tokens,
+            t(locale, TextKey::SshNotInstalledBadge),
+            tokens.text_muted,
+        )
+    };
+    section_card(
+        tokens,
+        Some(t(locale, TextKey::SshHelperSection)),
+        vec![settings_row(
+            tokens,
+            "Host konnext (~/.ssh/config)",
+            model.ssh_status_note.as_deref().unwrap_or(
+                "Manage managed `Host konnext` block validated against private/loopback endpoints.",
+            ),
+            row![
+                status_badge,
+                text_input("127.0.0.1", &model.ssh_bind_addr)
+                    .on_input(TerminalMsg::SshBindAddressChanged)
+                    .width(120),
+                text_input("22", &model.ssh_port_draft)
+                    .on_input(TerminalMsg::SshPortChanged)
+                    .width(64),
+                primary_btn(
+                    tokens,
+                    t(locale, TextKey::SshInstallAction),
+                    Some(TerminalMsg::InstallSshConfig),
+                ),
+                secondary_btn(
+                    tokens,
+                    t(locale, TextKey::SshRemoveAction),
+                    Some(TerminalMsg::RemoveSshConfig),
+                ),
+                secondary_btn(
+                    tokens,
+                    t(locale, TextKey::Copy),
+                    Some(TerminalMsg::CopySshCommand),
+                ),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )],
+    )
 }
 
 fn view_host_policy(tokens: ThemeTokens, model: &TerminalViewState) -> Element<'_, TerminalMsg> {

@@ -19,8 +19,9 @@ use konnext_proto::{Capability, CapabilitySet};
 use tempfile::TempDir;
 
 #[test]
-fn page_enum_covers_all_15_modules_and_labels() {
-    assert_eq!(Page::ALL.len(), 19);
+fn page_enum_covers_all_16_modules_and_labels() {
+    assert_eq!(Page::ALL.len(), 20);
+    assert_eq!(ToggleableModule::ALL.len(), 16);
     for module in ToggleableModule::ALL {
         let matched = Page::ALL
             .iter()
@@ -40,6 +41,8 @@ fn page_enum_covers_all_15_modules_and_labels() {
     assert_eq!(Page::Audio.label(), "Audio");
     assert_eq!(Page::CameraController.label(), "Camera & Controller");
     assert_eq!(Page::Terminal.label(), "Terminal");
+    assert_eq!(Page::Debug.label(), "Debug");
+    assert_eq!(Page::Debug.scope(), PageScope::Global);
 
     assert_eq!(Page::CameraController.scope(), PageScope::Computer);
     assert_eq!(Page::Mirroring.scope(), PageScope::Computer);
@@ -510,4 +513,108 @@ async fn verify_share_screen_and_uinput_probe(app: &mut KonnextApp, temp_base: &
     }
     #[cfg(not(target_os = "linux"))]
     let _ = temp_base;
+}
+
+#[tokio::test]
+async fn phase25_seven_locales_multi_window_daemon_and_deep_controls_integrate_cleanly() {
+    use konnext_core::clipboard::ClipboardHistoryTtl;
+    use konnext_core::i18n::{LanguagePreference, Locale};
+    use konnext_core::modmap::EdgeDragKey;
+    use konnext_desktop::app::{view_window, window_title};
+    use konnext_desktop::state::WindowKind;
+    use konnext_proto::desktop_deep::{OverviewQuickAction, PortalReturnMode};
+    use konnext_proto::screen::AppWindowInfo;
+
+    let dir = TempDir::new().expect("temp dir");
+    let (engine, ev_rx, snap) = KonnextEngine::spawn(dir.path().to_path_buf(), Some(0))
+        .await
+        .expect("spawn engine");
+    let mut app = KonnextApp::from_bootstrap(
+        engine,
+        ev_rx,
+        None,
+        None,
+        false,
+        DetectedTheme {
+            style: DesktopStyle::KdeBreeze,
+            mode: ColorMode::Dark,
+            accent: None,
+        },
+        snap,
+    );
+
+    // 1. All 7 locales switch cleanly and render main + Debug page without panics.
+    let prefs = [
+        (LanguagePreference::En, Locale::En),
+        (LanguagePreference::De, Locale::De),
+        (LanguagePreference::Es, Locale::Es),
+        (LanguagePreference::PtBr, Locale::PtBr),
+        (LanguagePreference::Ru, Locale::Ru),
+        (LanguagePreference::Tr, Locale::Tr),
+        (LanguagePreference::ZhCn, Locale::ZhCn),
+    ];
+    for (pref, expected_locale) in prefs {
+        let _ = update_app(&mut app, Message::LanguageChanged(pref));
+        assert_eq!(app.locale(), expected_locale);
+        app.page = Page::Debug;
+        let _ = view_root(&app);
+        let _ = sidebar_view(&app, app.tokens());
+    }
+
+    // 2. Multi-window daemon WindowKind management (`Main`, `MirrorViewer`, `RemoteApp`, `FloatingFileShelf`).
+    let main_id = app.main_window_id.expect("main window id registered");
+    assert_eq!(app.windows.get(&main_id), Some(&WindowKind::Main));
+    assert_ne!(window_title(&app, main_id), "");
+
+    let _ = update_app(&mut app, Message::OpenMirrorPopOut);
+    let _ = update_app(&mut app, Message::OpenFloatingFileShelf);
+    app.phase2.apps.set_windows(vec![AppWindowInfo {
+        window_id: 501,
+        app_name: "Editor".into(),
+        title: "notes.md".into(),
+        monitor_id: 0,
+        x: 0,
+        y: 0,
+        width: 800,
+        height: 600,
+    }]);
+    let _ = update_app(&mut app, Message::OpenAppPopOut(501));
+    assert!(app.windows.len() >= 4);
+    let ids: Vec<_> = app.windows.keys().copied().collect();
+    for wid in ids {
+        let _ = window_title(&app, wid);
+        let _ = view_window(&app, wid);
+    }
+
+    // 3. Deep KVM / Clipboard / Files / Overview controls update state & persist cleanly.
+    let _ = update_app(
+        &mut app,
+        Message::PortalReturnModeChanged(PortalReturnMode::GoingThere),
+    );
+    assert_eq!(
+        app.config.mouse.portal_return_mode,
+        PortalReturnMode::GoingThere
+    );
+    let _ = update_app(&mut app, Message::ToggleReturnThroughAnyPortal(true));
+    assert!(app.config.mouse.return_through_any_portal);
+    let _ = update_app(&mut app, Message::EdgeDragKeyChanged(EdgeDragKey::RightCmd));
+    assert_eq!(app.config.mouse.edge_drag_key, EdgeDragKey::RightCmd);
+
+    let sample_file = dir.path().join("staged.txt");
+    std::fs::write(&sample_file, b"hello").unwrap();
+    app.selected_file_candidates = vec![sample_file];
+    let _ = update_app(&mut app, Message::CopySelectedFilesShortcut);
+    let _ = update_app(&mut app, Message::PasteSelectedFilesShortcut);
+    assert_eq!(app.shelf.staged.len(), 1);
+
+    let _ = update_app(&mut app, Message::TogglePersistentClipboard(true));
+    let _ = update_app(
+        &mut app,
+        Message::ClipboardTtlChanged(ClipboardHistoryTtl::NinetyDays),
+    );
+    assert_eq!(app.config.clipboard_ttl, ClipboardHistoryTtl::NinetyDays);
+    let _ = update_app(
+        &mut app,
+        Message::TriggerOverviewAction(OverviewQuickAction::Ring),
+    );
 }

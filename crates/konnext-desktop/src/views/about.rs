@@ -4,6 +4,7 @@ use iced::widget::{column, container, row, scrollable, text, toggler};
 use iced::{
     Alignment, Background, Border, Color, Element, Fill, Point, Rectangle, Renderer, Size, Theme,
 };
+use konnext_core::i18n::{TextKey, t};
 use konnext_proto::APP_ID;
 
 use crate::state::{KonnextApp, Message};
@@ -55,7 +56,8 @@ impl canvas::Program<Message> for AppEmblem {
 }
 
 pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
-    let header = page_header(tokens, "About", "");
+    let locale = app.locale();
+    let header = page_header(tokens, t(locale, TextKey::NavAbout), "");
     scrollable(
         column![
             header,

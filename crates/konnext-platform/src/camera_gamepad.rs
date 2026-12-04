@@ -820,6 +820,10 @@ impl VirtualGamepadSession {
     /// Release and tear down any virtual controllers idle longer than `tracker.timeout()`.
     pub fn sweep_idle(&mut self) -> Vec<GamepadReleaseDirective> {
         let released = self.tracker.poll_expired();
+        #[cfg(any(
+            all(target_os = "linux", target_pointer_width = "64"),
+            target_os = "windows"
+        ))]
         self.teardown_directives(&released);
         released
     }
@@ -830,10 +834,18 @@ impl VirtualGamepadSession {
         peer_fp: &CertFingerprint,
     ) -> Vec<GamepadReleaseDirective> {
         let released = self.tracker.revoke_or_disconnect_peer(peer_fp);
+        #[cfg(any(
+            all(target_os = "linux", target_pointer_width = "64"),
+            target_os = "windows"
+        ))]
         self.teardown_directives(&released);
         released
     }
 
+    #[cfg(any(
+        all(target_os = "linux", target_pointer_width = "64"),
+        target_os = "windows"
+    ))]
     fn teardown_directives(&mut self, directives: &[GamepadReleaseDirective]) {
         for dir in directives {
             #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -844,11 +856,6 @@ impl VirtualGamepadSession {
             if let Some(target) = self.devices.remove(&(dir.peer_fp, dir.controller_id)) {
                 let _ = target.unplug();
             }
-            #[cfg(not(any(
-                all(target_os = "linux", target_pointer_width = "64"),
-                target_os = "windows"
-            )))]
-            let _ = dir;
         }
     }
 }

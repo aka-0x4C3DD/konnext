@@ -94,8 +94,10 @@ struct ActiveCgDisplay {
 }
 
 // SAFETY: `CGVirtualDisplay` handles are created/destroyed strictly under `&mut self` ownership and
-// retained as Objective-C objects backed by WindowServer Mach ports.
+// retained as Objective-C objects backed by WindowServer Mach ports; `&self` only reads `display_id`.
 unsafe impl Send for ActiveCgDisplay {}
+// SAFETY: `&ActiveCgDisplay` never dereferences or mutates `_handle` (only reads `display_id: u32`).
+unsafe impl Sync for ActiveCgDisplay {}
 
 /// Manages up to [`MAX_VIRTUAL_DISPLAYS`] `macOS` `CGVirtualDisplay` monitors.
 #[derive(Default)]
@@ -120,7 +122,7 @@ impl CgVirtualDisplayManager {
             .collect()
     }
 
-    /// Create or replace virtual display `cfg.id` with custom resolution and HiDPI support.
+    /// Create or replace virtual display `cfg.id` with custom resolution and `HiDPI` support.
     pub fn create(&mut self, cfg: &VirtualDisplayConfig) -> Result<(), PlatformError> {
         let spec = validate_virtual_display_spec(cfg)?;
         if !self.displays.contains_key(&spec.id) && self.displays.len() >= MAX_VIRTUAL_DISPLAYS {
@@ -271,11 +273,11 @@ pub fn enumerate_avfoundation_cameras() -> Result<Vec<CameraDevice>, CameraError
             );
         let devices = session.devices();
         let mut out = Vec::new();
-        for dev in devices.iter() {
+        for dev in &devices {
             let unique_id = dev.uniqueID().to_string();
             let name = dev.localizedName().to_string();
             let mut modes = Vec::new();
-            for fmt in dev.formats().iter() {
+            for fmt in &dev.formats() {
                 let desc = fmt.formatDescription();
                 let dims = CMVideoFormatDescriptionGetDimensions(&desc);
                 let Ok(w) = u32::try_from(dims.width) else {
@@ -288,7 +290,7 @@ pub fn enumerate_avfoundation_cameras() -> Result<Vec<CameraDevice>, CameraError
                     continue;
                 }
                 let mut best_fps = 30.0_f64;
-                for range in fmt.videoSupportedFrameRateRanges().iter() {
+                for range in &fmt.videoSupportedFrameRateRanges() {
                     best_fps = best_fps.max(range.maxFrameRate());
                 }
                 let fps = u8::try_from((best_fps.round() as u32).clamp(1, 120)).unwrap_or(30);

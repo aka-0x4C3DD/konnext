@@ -1,5 +1,5 @@
 //! Windows virtual driver clients (`ViGEmBus`, IDD `IddCx`, `MediaFoundation`/`DirectShow`
-//! cameras, and WinRT SMTC Now Playing).
+//! cameras, and `WinRT` SMTC Now Playing).
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -87,6 +87,12 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> String {
 }
 
 struct OwnedHandle(HANDLE);
+
+// SAFETY: Win32 kernel device `HANDLE`s opened via `CreateFileW` have no thread affinity;
+// `DeviceIoControl` and `CloseHandle` are thread-safe and lifetime stays owned here.
+unsafe impl Send for OwnedHandle {}
+// SAFETY: `&OwnedHandle` only performs kernel `DeviceIoControl` operations on a valid OS handle.
+unsafe impl Sync for OwnedHandle {}
 
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
@@ -230,7 +236,7 @@ impl VigEmClient {
         })
     }
 
-    /// Plug in a new virtual Xbox 360 or `DualShock` 4 target and wait until PnP reports it ready.
+    /// Plug in a new virtual Xbox 360 or `DualShock` 4 target and wait until `PnP` reports it ready.
     pub fn plugin(&mut self, kind: ViGEmTargetKind) -> Result<VigEmTarget, CameraError> {
         let serial_no = self.next_serial;
         self.next_serial = self.next_serial.saturating_add(1);
@@ -595,7 +601,7 @@ pub fn enumerate_mf_cameras() -> Result<Vec<CameraDevice>, CameraError> {
     result
 }
 
-/// Fallback DirectShow video capture enumerator via `CLSID_SystemDeviceEnum` / `ICreateDevEnum`.
+/// Fallback `DirectShow` video capture enumerator via `CLSID_SystemDeviceEnum` / `ICreateDevEnum`.
 pub fn enumerate_directshow_cameras() -> Result<Vec<CameraDevice>, CameraError> {
     let _com = ComGuard::init().map_err(CameraError::Device)?;
     // SAFETY: instantiates the standard Windows DirectShow system device enumerator.
@@ -756,7 +762,7 @@ impl WindowsVirtualCamera {
         })
     }
 
-    /// Stop, remove from FrameServer, and shut down the virtual camera.
+    /// Stop, remove from `FrameServer`, and shut down the virtual camera.
     pub fn teardown(&mut self) -> Result<(), CameraError> {
         if !self.active {
             return Ok(());
@@ -877,7 +883,7 @@ pub fn control_smtc_now_playing(cmd: &MprisControlCommand) -> Result<(), AudioEr
     let target = sessions
         .into_iter()
         .find(|s| {
-            s.SourceAppUserModelId().ok().is_some_and(|id| {
+            s.SourceAppUserModelId().is_ok_and(|id| {
                 truncate_utf8(&id.to_string_lossy(), MAX_NAME_BYTES) == cmd.player_id
             })
         })

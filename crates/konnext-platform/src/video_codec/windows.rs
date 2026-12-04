@@ -1,6 +1,9 @@
 //! Windows `MediaFoundation` H.264/HEVC hardware MFT discovery and encode/decode pipeline.
 
 use std::mem::ManuallyDrop;
+use std::sync::Mutex;
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::thread::{self, JoinHandle};
 
 use konnext_proto::media::{StreamPlaybackMode, VideoCodec};
 use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, VARIANT_BOOL, VARIANT_TRUE};
@@ -420,8 +423,108 @@ fn pull_output_sample(transform: &IMFTransform) -> Result<Option<Vec<u8>>, Platf
     }
 }
 
-/// Windows `MediaFoundation` hardware H.264/HEVC encoder.
-pub struct MediaFoundationEncoder {
+type MfCmdPair<Req, Resp> = (Req, SyncSender<Resp>);
+
+struct MfActor<Req: Send + 'static, Resp: Send + 'static> {
+    tx: Mutex<Option<SyncSender<MfCmdPair<Req, Resp>>>>,
+    join: Option<JoinHandle<()>>,
+    backend_name: String,
+}
+
+impl<Req: Send + 'static, Resp: Send + 'static> MfActor<Req, Resp> {
+    fn spawn<State: 'static>(
+        thread_name: &str,
+        init: impl FnOnce() -> Result<(State, String), PlatformError> + Send + 'static,
+        mut handle: impl FnMut(&mut State, Req) -> Resp + Send + 'static,
+    ) -> Result<Self, PlatformError> {
+        let (ready_tx, ready_rx) = sync_channel::<Result<String, PlatformError>>(1);
+        let (cmd_tx, cmd_rx) = sync_channel::<MfCmdPair<Req, Resp>>(1);
+        let join = thread::Builder::new()
+            .name(thread_name.into())
+            .spawn(move || {
+                let mut state = match init() {
+                    Ok((state, name)) => {
+                        let _ = ready_tx.send(Ok(name));
+                        state
+                    }
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(err));
+                        return;
+                    }
+                };
+                while let Ok((req, reply_tx)) = cmd_rx.recv() {
+                    let resp = handle(&mut state, req);
+                    let _ = reply_tx.send(resp);
+                }
+                drop(state);
+            })
+            .map_err(|e| codec_err(format!("spawn {thread_name} failed: {e}")))?;
+
+        match ready_rx.recv() {
+            Ok(Ok(backend_name)) => Ok(Self {
+                tx: Mutex::new(Some(cmd_tx)),
+                join: Some(join),
+                backend_name,
+            }),
+            Ok(Err(err)) => {
+                let _ = join.join();
+                Err(err)
+            }
+            Err(_) => {
+                let _ = join.join();
+                Err(codec_err(format!("{thread_name} initialization aborted")))
+            }
+        }
+    }
+
+    fn call(&self, req: Req) -> Result<Resp, PlatformError> {
+        let (reply_tx, reply_rx) = sync_channel(1);
+        let tx = {
+            let guard = self
+                .tx
+                .lock()
+                .map_err(|_| codec_err("MF worker channel poisoned"))?;
+            guard
+                .as_ref()
+                .ok_or_else(|| codec_err("MF worker already shut down"))?
+                .clone()
+        };
+        tx.send((req, reply_tx))
+            .map_err(|_| codec_err("MF worker thread exited"))?;
+        reply_rx
+            .recv()
+            .map_err(|_| codec_err("MF worker dropped reply"))
+    }
+}
+
+impl<Req: Send + 'static, Resp: Send + 'static> Drop for MfActor<Req, Resp> {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.tx.lock() {
+            drop(guard.take());
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+enum EncodeCmd {
+    SetMode(StreamPlaybackMode),
+    ForceKeyframe,
+    EncodeRgba8 {
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        timestamp_ms: u64,
+    },
+}
+
+enum EncodeReply {
+    Ack,
+    Packet(Result<EncodedVideoPacket, PlatformError>),
+}
+
+struct MfEncoderState {
     _session: ComMfSession,
     codec: VideoCodec,
     mode: StreamPlaybackMode,
@@ -432,8 +535,8 @@ pub struct MediaFoundationEncoder {
     force_next_idr: bool,
 }
 
-impl MediaFoundationEncoder {
-    pub fn new(
+impl MfEncoderState {
+    fn new(
         codec: VideoCodec,
         mode: StreamPlaybackMode,
         max_fps: u8,
@@ -456,19 +559,6 @@ impl MediaFoundationEncoder {
             configured_dims: None,
             force_next_idr: true,
         })
-    }
-
-    #[must_use]
-    pub fn backend_name(&self) -> &str {
-        &self.backend_name
-    }
-
-    pub const fn set_playback_mode(&mut self, mode: StreamPlaybackMode) {
-        self.mode = mode;
-    }
-
-    pub const fn force_keyframe(&mut self) {
-        self.force_next_idr = true;
     }
 
     fn configure(&mut self, width: u32, height: u32) -> Result<(), PlatformError> {
@@ -515,7 +605,7 @@ impl MediaFoundationEncoder {
         Ok(())
     }
 
-    pub fn encode_rgba8(
+    fn encode_rgba8(
         &mut self,
         width: u32,
         height: u32,
@@ -557,8 +647,83 @@ impl MediaFoundationEncoder {
     }
 }
 
-/// Windows `MediaFoundation` hardware H.264/HEVC decoder.
-pub struct MediaFoundationDecoder {
+/// Windows `MediaFoundation` hardware H.264/HEVC encoder (runs on a dedicated COM MTA thread).
+pub struct MediaFoundationEncoder {
+    actor: MfActor<EncodeCmd, EncodeReply>,
+}
+
+impl MediaFoundationEncoder {
+    pub fn new(
+        codec: VideoCodec,
+        mode: StreamPlaybackMode,
+        max_fps: u8,
+    ) -> Result<Self, PlatformError> {
+        let actor = MfActor::spawn(
+            "konnext-mf-enc",
+            move || {
+                let state = MfEncoderState::new(codec, mode, max_fps)?;
+                let name = state.backend_name.clone();
+                Ok((state, name))
+            },
+            |state, cmd| match cmd {
+                EncodeCmd::SetMode(next) => {
+                    state.mode = next;
+                    EncodeReply::Ack
+                }
+                EncodeCmd::ForceKeyframe => {
+                    state.force_next_idr = true;
+                    EncodeReply::Ack
+                }
+                EncodeCmd::EncodeRgba8 {
+                    width,
+                    height,
+                    rgba,
+                    timestamp_ms,
+                } => EncodeReply::Packet(state.encode_rgba8(width, height, &rgba, timestamp_ms)),
+            },
+        )?;
+        Ok(Self { actor })
+    }
+
+    #[must_use]
+    pub fn backend_name(&self) -> &str {
+        &self.actor.backend_name
+    }
+
+    pub fn set_playback_mode(&mut self, mode: StreamPlaybackMode) {
+        let _ = self.actor.call(EncodeCmd::SetMode(mode));
+    }
+
+    pub fn force_keyframe(&mut self) {
+        let _ = self.actor.call(EncodeCmd::ForceKeyframe);
+    }
+
+    pub fn encode_rgba8(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        timestamp_ms: u64,
+    ) -> Result<EncodedVideoPacket, PlatformError> {
+        match self.actor.call(EncodeCmd::EncodeRgba8 {
+            width,
+            height,
+            rgba: rgba.to_vec(),
+            timestamp_ms,
+        })? {
+            EncodeReply::Packet(res) => res,
+            EncodeReply::Ack => Err(codec_err("unexpected MF encoder reply")),
+        }
+    }
+}
+
+struct DecodeCmd {
+    payload: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+
+struct MfDecoderState {
     _session: ComMfSession,
     codec: VideoCodec,
     transform: IMFTransform,
@@ -566,8 +731,8 @@ pub struct MediaFoundationDecoder {
     configured_dims: Option<(u32, u32)>,
 }
 
-impl MediaFoundationDecoder {
-    pub fn new(codec: VideoCodec) -> Result<Self, PlatformError> {
+impl MfDecoderState {
+    fn new(codec: VideoCodec) -> Result<Self, PlatformError> {
         let session = ComMfSession::acquire()?;
         let subtype = codec_guid(codec)?;
         let in_info = MFT_REGISTER_TYPE_INFO {
@@ -583,11 +748,6 @@ impl MediaFoundationDecoder {
             backend_name,
             configured_dims: None,
         })
-    }
-
-    #[must_use]
-    pub fn backend_name(&self) -> &str {
-        &self.backend_name
     }
 
     fn select_nv12_output(&self) -> Result<(), PlatformError> {
@@ -632,7 +792,7 @@ impl MediaFoundationDecoder {
         Ok(())
     }
 
-    pub fn decode(
+    fn decode(
         &mut self,
         payload: &[u8],
         width: u32,
@@ -676,5 +836,43 @@ impl MediaFoundationDecoder {
             backend: VideoCodecBackendKind::MediaFoundation,
             backend_name: self.backend_name.clone(),
         }))
+    }
+}
+
+/// Windows `MediaFoundation` hardware H.264/HEVC decoder (runs on a dedicated COM MTA thread).
+pub struct MediaFoundationDecoder {
+    actor: MfActor<DecodeCmd, Result<Option<DecodedVideoFrame>, PlatformError>>,
+}
+
+impl MediaFoundationDecoder {
+    pub fn new(codec: VideoCodec) -> Result<Self, PlatformError> {
+        let actor = MfActor::spawn(
+            "konnext-mf-dec",
+            move || {
+                let state = MfDecoderState::new(codec)?;
+                let name = state.backend_name.clone();
+                Ok((state, name))
+            },
+            |state, cmd| state.decode(&cmd.payload, cmd.width, cmd.height),
+        )?;
+        Ok(Self { actor })
+    }
+
+    #[must_use]
+    pub fn backend_name(&self) -> &str {
+        &self.actor.backend_name
+    }
+
+    pub fn decode(
+        &mut self,
+        payload: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<Option<DecodedVideoFrame>, PlatformError> {
+        self.actor.call(DecodeCmd {
+            payload: payload.to_vec(),
+            width,
+            height,
+        })?
     }
 }

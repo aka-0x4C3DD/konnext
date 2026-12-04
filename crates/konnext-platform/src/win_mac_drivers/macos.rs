@@ -10,9 +10,9 @@ use konnext_proto::media::{CameraDeviceInfo, MprisAction, MprisControlCommand, M
 use konnext_proto::screen::{
     MAX_NAME_BYTES, MAX_TITLE_BYTES, MAX_VIRTUAL_DISPLAYS, VirtualDisplayConfig,
 };
-use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool};
+use objc2::{msg_send, sel};
 use objc2_av_foundation::{
     AVCaptureDeviceDiscoverySession, AVCaptureDevicePosition,
     AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureDeviceTypeExternal, AVMediaTypeVideo,
@@ -144,8 +144,19 @@ impl CgVirtualDisplayManager {
 
             let ns_name = NSString::from_str(&spec.name);
             let _: () = msg_send![&*desc, setName: &*ns_name];
-            let _: () = msg_send![&*desc, setMaxPixelsWide: spec.width];
-            let _: () = msg_send![&*desc, setMaxPixelsHigh: spec.height];
+            if classes
+                .descriptor
+                .verify_sel::<(usize,), ()>(sel!(setMaxPixelsWide:))
+                .is_ok()
+            {
+                let wide = usize::try_from(spec.width).unwrap_or(1920);
+                let high = usize::try_from(spec.height).unwrap_or(1080);
+                let _: () = msg_send![&*desc, setMaxPixelsWide: wide];
+                let _: () = msg_send![&*desc, setMaxPixelsHigh: high];
+            } else {
+                let _: () = msg_send![&*desc, setMaxPixelsWide: spec.width];
+                let _: () = msg_send![&*desc, setMaxPixelsHigh: spec.height];
+            }
             let size_mm = CGSize {
                 width: f64::from(spec.width_mm),
                 height: f64::from(spec.height_mm),
@@ -156,7 +167,11 @@ impl CgVirtualDisplayManager {
             let _: () = msg_send![&*desc, setSerialNum: u32::from(spec.id) + 1];
             let queue = dispatch_get_global_queue(0, 0).cast::<AnyObject>();
             if !queue.is_null() {
-                let _: () = msg_send![&*desc, setDispatchQueue: queue];
+                if classes.descriptor.responds_to(sel!(setDispatchQueue:)) {
+                    let _: () = msg_send![&*desc, setDispatchQueue: queue];
+                } else if classes.descriptor.responds_to(sel!(setQueue:)) {
+                    let _: () = msg_send![&*desc, setQueue: queue];
+                }
             }
 
             let mode_alloc: Allocated<AnyObject> = msg_send![classes.mode, alloc];
@@ -177,8 +192,17 @@ impl CgVirtualDisplayManager {
                 PlatformError::DisplayKvm("CGVirtualDisplaySettings init failed".into())
             })?;
             let _: () = msg_send![&*settings, setModes: &*modes];
-            let hi_dpi: u32 = u32::from(spec.hi_dpi);
-            let _: () = msg_send![&*settings, setHiDPI: hi_dpi];
+            if classes
+                .settings
+                .verify_sel::<(usize,), ()>(sel!(setHiDPI:))
+                .is_ok()
+            {
+                let hi_dpi = usize::from(spec.hi_dpi);
+                let _: () = msg_send![&*settings, setHiDPI: hi_dpi];
+            } else {
+                let hi_dpi = u32::from(spec.hi_dpi);
+                let _: () = msg_send![&*settings, setHiDPI: hi_dpi];
+            }
 
             let disp_alloc: Allocated<AnyObject> = msg_send![classes.display, alloc];
             let disp: Option<Retained<AnyObject>> =

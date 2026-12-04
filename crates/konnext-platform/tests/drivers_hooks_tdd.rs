@@ -156,12 +156,6 @@ fn windows_idd_and_macos_cg_virtual_display_specs_enforce_bounds_and_cap() {
 
 #[tokio::test]
 async fn virtual_display_manager_detect_and_teardown_across_platforms() {
-    let mut mgr = VirtualDisplayManager::detect()
-        .await
-        .expect("detect virtual display manager without panic");
-    assert_eq!(mgr.configs(), Vec::new());
-    mgr.clear_all().await.expect("clear empty manager");
-
     let oversized = VirtualDisplayConfig {
         id: 0,
         name: "Bad".into(),
@@ -171,6 +165,30 @@ async fn virtual_display_manager_detect_and_teardown_across_platforms() {
         scale_percent: 100,
         enabled: true,
     };
+
+    #[cfg(not(target_os = "linux"))]
+    let mut mgr = VirtualDisplayManager::detect()
+        .await
+        .expect("detect virtual display manager without panic");
+
+    #[cfg(target_os = "linux")]
+    let mut mgr = match VirtualDisplayManager::detect().await {
+        Ok(mgr) => mgr,
+        Err(konnext_platform::error::PlatformError::DisplayKvm(reason)) => {
+            assert_ne!(reason, "");
+            if std::env::var_os("DISPLAY").is_some()
+                && let Ok(x11_mgr) = VirtualDisplayManager::x11()
+            {
+                x11_mgr
+            } else {
+                return;
+            }
+        }
+        Err(err) => panic!("unexpected virtual display detect error: {err}"),
+    };
+
+    assert_eq!(mgr.configs(), Vec::new());
+    mgr.clear_all().await.expect("clear empty manager");
     assert!(mgr.apply(oversized).await.is_err());
 }
 

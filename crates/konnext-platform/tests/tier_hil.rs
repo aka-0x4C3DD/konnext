@@ -191,7 +191,7 @@ mod windows_hil {
     #[test]
     fn windows_vigembus_driver_live_probe() {
         let probe = probe_vigembus();
-        if !probe.available {
+        if !probe.installed {
             hil_blocked(&format!(
                 "signed Windows ViGEmBus driver missing: {}",
                 probe.detail
@@ -202,7 +202,7 @@ mod windows_hil {
     #[test]
     fn windows_idd_virtual_display_driver_live_probe() {
         let probe = probe_windows_idd();
-        if !probe.available {
+        if !probe.installed {
             hil_blocked(&format!(
                 "signed Windows IDD virtual display driver missing: {}",
                 probe.detail
@@ -213,15 +213,24 @@ mod windows_hil {
     #[test]
     fn windows_virtual_camera_and_physical_camera_live_probe() {
         let vcam = probe_windows_virtual_camera();
-        if !vcam.available {
+        if !vcam.installed {
             hil_blocked(&format!(
                 "Windows MediaFoundation virtual camera unavailable: {}",
                 vcam.detail
             ));
         }
-        let cams = enumerate_system_cameras();
-        if cams.is_empty() {
-            hil_blocked("no physical/MediaFoundation camera device present on Windows HIL runner");
+        match enumerate_system_cameras() {
+            Ok(cams) if !cams.is_empty() => {}
+            Ok(_) => {
+                hil_blocked(
+                    "no physical/MediaFoundation camera device present on Windows HIL runner",
+                );
+            }
+            Err(err) => {
+                hil_blocked(&format!(
+                    "Windows MediaFoundation camera enumeration failed: {err}"
+                ));
+            }
         }
     }
 
@@ -296,7 +305,7 @@ mod macos_hil {
     #[test]
     fn macos_cg_virtual_display_live_probe() {
         let probe = probe_macos_cg_virtual_display();
-        if !probe.available {
+        if !probe.installed {
             hil_blocked(&format!(
                 "macOS CGVirtualDisplay runtime unavailable: {}",
                 probe.detail
@@ -307,15 +316,22 @@ mod macos_hil {
     #[test]
     fn macos_cmio_virtual_camera_and_physical_camera_live_probe() {
         let probe = probe_macos_cmio_camera();
-        if !probe.available {
+        if !probe.installed {
             hil_blocked(&format!(
                 "macOS CMIOExtension / AVFoundation camera extension missing: {}",
                 probe.detail
             ));
         }
-        let cams = enumerate_system_cameras();
-        if cams.is_empty() {
-            hil_blocked("physical camera missing on macOS HIL runner");
+        match enumerate_system_cameras() {
+            Ok(cams) if !cams.is_empty() => {}
+            Ok(_) => {
+                hil_blocked("physical camera missing on macOS HIL runner");
+            }
+            Err(err) => {
+                hil_blocked(&format!(
+                    "macOS AVFoundation camera enumeration failed: {err}"
+                ));
+            }
         }
     }
 

@@ -3,13 +3,35 @@ name: Hardware-in-the-Loop
 
 "on":
   workflow_dispatch:
+    inputs:
+      os:
+        description: "Target OS for HIL runner (linux, windows, macos)"
+        required: false
+        default: "linux"
+        type: string
+      runner_labels:
+        description: "Optional JSON array of self-hosted runner labels overriding os"
+        required: false
+        default: ""
+        type: string
   workflow_call:
+    inputs:
+      os:
+        description: "Target OS for HIL runner (linux, windows, macos)"
+        required: false
+        default: "linux"
+        type: string
+      runner_labels:
+        description: "Optional JSON array of self-hosted runner labels overriding os"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: hil-${{ github.ref }}
+  group: hil-${{ github.ref }}-${{ inputs.os }}
   cancel-in-progress: false
 
 env:
@@ -17,22 +39,33 @@ env:
 
 jobs:
   hil:
-    name: Tier 4 - Hardware-in-the-Loop
-    runs-on: [self-hosted, linux, hil]
+    name: Tier 4 - Hardware-in-the-Loop (${{ inputs.os }})
+    runs-on: ${{ fromJSON(inputs.runner_labels != '' && inputs.runner_labels || format('["self-hosted", "{0}", "hil"]', inputs.os)) }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Verify physical hardware & run Tier 4 HIL tests
+      - name: Install Linux HIL dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          install-tools: hil
+      - name: Verify physical hardware & run Tier 4 HIL tests (Linux)
+        if: runner.os == 'Linux'
         run: |
-          if command -v xvfb-run >/dev/null 2>&1; then
-            xvfb-run -a dbus-run-session -- \
-              cargo test --workspace --features konnext-platform/tier-hil
-          elif command -v dbus-run-session >/dev/null 2>&1; then
-            dbus-run-session -- \
-              cargo test --workspace --features konnext-platform/tier-hil
-          else
-            printf 'BLOCKED/NOT EXECUTED: %s\n' \
+          adb version
+          if ! command -v dbus-run-session >/dev/null 2>&1; then
+            printf 'BLOCKED / NOT EXECUTED: %s\n' \
               "dbus-run-session missing on HIL runner" >&2
             exit 1
           fi
+          if command -v xvfb-run >/dev/null 2>&1; then
+            xvfb-run -a dbus-run-session -- \
+              cargo test --workspace --features konnext-platform/tier-hil
+          else
+            dbus-run-session -- \
+              cargo test --workspace --features konnext-platform/tier-hil
+          fi
+      - name: Verify physical hardware & run Tier 4 HIL tests (Windows/macOS)
+        if: runner.os != 'Linux'
+        run: cargo test --workspace --features konnext-platform/tier-hil

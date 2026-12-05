@@ -360,35 +360,37 @@ async fn handle_proxy_inbound(
     }
     match env {
         Envelope::PhoneNetData(data) => {
-            let sink_opt = {
+            enum ResolvedSink {
+                Tcp(mpsc::Sender<Vec<u8>>),
+                Udp(
+                    Arc<UdpSocket>,
+                    Arc<StdMutex<Option<SocketAddr>>>,
+                    String,
+                    u16,
+                ),
+            }
+
+            let sink = {
                 let guard = mux.lock().await;
                 match guard.get(&data.stream_id) {
-                    Some(ProxyStreamSink::Tcp(tx)) => Some((Some(tx.clone()), None)),
-                    Some(ProxyStreamSink::Udp(udp)) => Some((
-                        None,
-                        Some((
-                            Arc::clone(&udp.udp_sock),
-                            Arc::clone(&udp.client_addr),
-                            udp.target_host.clone(),
-                            udp.target_port,
-                        )),
+                    Some(ProxyStreamSink::Tcp(tx)) => Some(ResolvedSink::Tcp(tx.clone())),
+                    Some(ProxyStreamSink::Udp(udp)) => Some(ResolvedSink::Udp(
+                        Arc::clone(&udp.udp_sock),
+                        Arc::clone(&udp.client_addr),
+                        udp.target_host.clone(),
+                        udp.target_port,
                     )),
                     None => None,
                 }
-                .map(|pair| {
-                    let is_tcp = pair.0.is_some();
-                    (guard, pair, is_tcp)
-                })
             };
 
-            if let Some((mut guard, (tcp_tx, udp_ctx), _)) = sink_opt {
-                if let Some(tx) = tcp_tx {
-                    let send_res = tx.send(data.data).await;
-                    if send_res.is_err() {
-                        guard.remove(&data.stream_id);
+            match sink {
+                Some(ResolvedSink::Tcp(tx)) => {
+                    if tx.send(data.data).await.is_err() {
+                        mux.lock().await.remove(&data.stream_id);
                     }
-                } else if let Some((udp_sock, client_addr_lock, host, port)) = udp_ctx {
-                    drop(guard);
+                }
+                Some(ResolvedSink::Udp(udp_sock, client_addr_lock, host, port)) => {
                     let target_client = client_addr_lock.lock().ok().and_then(|g| *g);
                     if let Some(client_addr) = target_client
                         && let Ok(dgram) = build_socks5_udp_packet(&host, port, &data.data)
@@ -396,6 +398,7 @@ async fn handle_proxy_inbound(
                         let _ = udp_sock.send_to(&dgram, client_addr).await;
                     }
                 }
+                None => {}
             }
         }
         Envelope::PhoneNetClose(close) => {
@@ -1100,6 +1103,7 @@ async fn handle_exit_envelope(
     match env {
         Envelope::PhoneNetOpen(open) => {
             open_exit_tunnel(
+                caps,
                 has_cap,
                 ssrf_policy,
                 tunnels,
@@ -1125,6 +1129,7 @@ async fn handle_exit_envelope(
 
 #[expect(clippy::too_many_arguments)]
 async fn open_exit_tunnel(
+    caps: &Arc<RwLock<CapabilitySet>>,
     has_cap: bool,
     ssrf_policy: &PhoneNetSsrfPolicy,
     tunnels: &ExitTunnelMap,
@@ -1153,9 +1158,12 @@ async fn open_exit_tunnel(
     }
 
     let (data_tx, data_rx) = mpsc::channel::<Vec<u8>>(STREAM_CHANNEL_CAPACITY);
+    let caps_task = Arc::clone(caps);
     let tunnels_task = Arc::clone(tunnels);
     let tx_task = outbound_tx.clone();
+    let tx_bytes_task = Arc::clone(bytes_tx);
     let rx_bytes_task = Arc::clone(bytes_rx);
+    let rx_bytes_stat = Arc::clone(bytes_rx);
     let cell_task = Arc::clone(cellular_connected);
     let policy_task = ssrf_policy.clone();
     let stream_id = open.stream_id;
@@ -1167,13 +1175,16 @@ async fn open_exit_tunnel(
             guard.remove(&stream_id);
             u16::try_from(guard.len()).unwrap_or(MAX_PHONENET_TUNNELS)
         };
+        let active = caps_task
+            .read()
+            .is_ok_and(|c| c.contains(Capability::PhoneNet));
         let _ = tx_task
             .send(Envelope::PhoneNetStatus(PhoneNetStatus {
-                active: true,
+                active,
                 cellular_connected: cell_task.load(Ordering::Relaxed),
-                active_tunnels: remaining,
-                bytes_tx: 0,
-                bytes_rx: 0,
+                active_tunnels: if active { remaining } else { 0 },
+                bytes_tx: tx_bytes_task.load(Ordering::Relaxed),
+                bytes_rx: rx_bytes_stat.load(Ordering::Relaxed),
             }))
             .await;
     });

@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
 
 object KonnextSafDocumentBridge {
     private const val PART_SUFFIX = ".konnext.part"
@@ -17,20 +18,42 @@ object KonnextSafDocumentBridge {
         return segments
     }
 
+    fun resolveSafeTarget(rootDir: File, relativeName: String): Pair<File, File>? {
+        val segments = validateRelativePath(relativeName) ?: return null
+        if (!rootDir.exists() && !rootDir.mkdirs()) return null
+        if (Files.isSymbolicLink(rootDir.toPath())) return null
+        val canonicalRoot = rootDir.canonicalFile
+        val canonicalRootPath = canonicalRoot.toPath()
+
+        var cursor = canonicalRoot
+        for (segment in segments) {
+            cursor = File(cursor, segment)
+            if (Files.isSymbolicLink(cursor.toPath())) return null
+        }
+
+        val partFile = File("${cursor.path}$PART_SUFFIX")
+        if (Files.isSymbolicLink(partFile.toPath())) return null
+
+        val parentDir = cursor.parentFile ?: return null
+        if (!parentDir.exists() && !parentDir.mkdirs()) return null
+        val canonicalParent = parentDir.canonicalFile
+        if (!canonicalParent.toPath().startsWith(canonicalRootPath)) return null
+
+        val finalTarget = File(canonicalParent, cursor.name)
+        val finalPart = File("${finalTarget.path}$PART_SUFFIX")
+        if (Files.isSymbolicLink(finalTarget.toPath()) || Files.isSymbolicLink(finalPart.toPath())) {
+            return null
+        }
+        return finalTarget to finalPart
+    }
+
     fun stageUriToCache(
         context: Context,
         sourceUri: Uri,
         relativeName: String,
     ): File? {
-        val segments = validateRelativePath(relativeName) ?: return null
-        val root = File(context.cacheDir, "konnext_saf_stage").apply { mkdirs() }
-        val canonicalRoot = root.canonicalFile
-        val target = File(canonicalRoot, segments.joinToString(File.separator))
-        val partFile = File("${target.path}$PART_SUFFIX")
-        partFile.parentFile?.mkdirs()
-
-        val canonicalParent = partFile.parentFile?.canonicalFile ?: return null
-        if (!canonicalParent.path.startsWith(canonicalRoot.path)) return null
+        val root = File(context.cacheDir, "konnext_saf_stage")
+        val (target, partFile) = resolveSafeTarget(root, relativeName) ?: return null
 
         context.contentResolver.openInputStream(sourceUri)?.use { input ->
             FileOutputStream(partFile).use { output ->

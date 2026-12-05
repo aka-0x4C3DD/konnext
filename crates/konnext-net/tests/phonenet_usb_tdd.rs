@@ -152,6 +152,14 @@ async fn phonenet_socks5_connect_and_http_connect_echo_including_large_chunks() 
     assert_eq!(&http_echo, msg);
 
     drop(http);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let exit_stat = exit.snapshot_status();
+    assert!(exit_stat.bytes_tx >= large_payload.len() as u64);
+    assert!(exit_stat.bytes_rx >= large_payload.len() as u64);
+    let proxy_stat = proxy.latest_status();
+    assert!(proxy_stat.bytes_tx >= large_payload.len() as u64);
+    assert!(proxy_stat.bytes_rx >= large_payload.len() as u64);
+
     proxy.shutdown().await;
     exit.shutdown().await;
 }

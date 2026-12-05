@@ -7,7 +7,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.lang.reflect.Modifier
+import java.nio.file.Files
 
 class BridgeContractTest {
     @Test
@@ -72,6 +74,21 @@ class BridgeContractTest {
         assertNull(KonnextSafDocumentBridge.validateRelativePath("../escape.txt"))
         assertNull(KonnextSafDocumentBridge.validateRelativePath("/etc/passwd"))
         assertNull(KonnextSafDocumentBridge.validateRelativePath("bad\u0000name"))
+
+        val safRoot = Files.createTempDirectory("konnext-saf-root-").toFile()
+        val sibling = File(safRoot.parentFile, "${safRoot.name}_x").apply { mkdirs() }
+        try {
+            val resolved = KonnextSafDocumentBridge.resolveSafeTarget(safRoot, "Inbox/photo.jpg")
+            assertNotNull(resolved)
+            assertEquals("photo.jpg.konnext.part", resolved!!.second.name)
+
+            val linkDir = File(safRoot, "link_out")
+            Files.createSymbolicLink(linkDir.toPath(), sibling.toPath())
+            assertNull(KonnextSafDocumentBridge.resolveSafeTarget(safRoot, "link_out/escape.bin"))
+        } finally {
+            safRoot.deleteRecursively()
+            sibling.deleteRecursively()
+        }
 
         assertEquals("482910", KonnextNotificationListener.extractOtpCode("Security code 482910 expires soon"))
         assertNull(KonnextNotificationListener.extractOtpCode("No otp present here"))

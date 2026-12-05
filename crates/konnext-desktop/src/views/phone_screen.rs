@@ -252,12 +252,17 @@ pub fn phone_quick_controls_section(
             tokens.text_muted,
         )
     };
-    let stats_line = match net_status {
-        Some(st) => format!(
+    let stats_line = match (net_status, session.and_then(|s| s.phonenet_proxy_addr)) {
+        (Some(st), Some(addr)) => format!(
+            "SOCKS5/HTTP {addr} • {} tunnels • TX {} B / RX {} B",
+            st.active_tunnels, st.bytes_tx, st.bytes_rx
+        ),
+        (Some(st), None) => format!(
             "{} tunnels • TX {} B / RX {} B",
             st.active_tunnels, st.bytes_tx, st.bytes_rx
         ),
-        None => t(locale, TextKey::CapabilityPhoneNet).to_string(),
+        (None, Some(addr)) => format!("SOCKS5/HTTP {addr}"),
+        (None, None) => t(locale, TextKey::CapabilityPhoneNet).to_string(),
     };
 
     let mut net_trailing = row![net_badge].spacing(8).align_y(Alignment::Center);

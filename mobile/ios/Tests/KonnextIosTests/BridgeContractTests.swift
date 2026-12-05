@@ -4,7 +4,10 @@ import XCTest
 @testable import KonnextMobileBridge
 
 final class BridgeContractTests: XCTestCase {
-    func testPairQrAndConstantTimeSasMatchProtocolContract() throws {
+    func testPairQrAndConstantTimeSasInvokeRustUniFFI() throws {
+        XCTAssertEqual(KonnextBridgeConstants.appId, "org.konnext.Konnext")
+        XCTAssertEqual(KonnextBridgeConstants.protocolVersion, 1)
+
         let runtime = try KonnextIosRuntime(deviceId: "knx-ios-1", deviceName: "iPhone")
         let fp = String(repeating: "ab", count: 32)
         let bundle = try runtime.buildPairQr(
@@ -18,9 +21,58 @@ final class BridgeContractTests: XCTestCase {
             bundle.uri,
             "konnext://pair?v=1&id=knx-ios-1&fp=\(fp)&addr=192.168.1.40:47900&sas=482910&exp=1893456000"
         )
+        XCTAssertTrue(runtime.verifySas(lhs: "482910", rhs: "482910"))
+        XCTAssertFalse(runtime.verifySas(lhs: "482910", rhs: "482911"))
         XCTAssertTrue(KonnextIosRuntime.verifySasConstantTime(lhs: "482910", rhs: "482910"))
-        XCTAssertFalse(KonnextIosRuntime.verifySasConstantTime(lhs: "482910", rhs: "482911"))
         XCTAssertFalse(KonnextIosRuntime.verifySasConstantTime(lhs: "12345", rhs: "12345"))
+    }
+
+    func testRustUniFFIKeychainBleWakePhoneNetAndPhotoBackup() throws {
+        let runtime = try KonnextIosRuntime(deviceId: "knx-ios-2", deviceName: "iPad Pro")
+        let bridge = runtime.nativeBridge
+
+        let key = Data(repeating: 0x42, count: 32)
+        let secret = Data("konnext-ed25519-identity-seed".utf8)
+        let sealed = try bridge.sealKeychainRecord(
+            req: KeychainRecordRequest(account: "primary", keyBytes: key, secretBytes: secret)
+        )
+        let opened = try bridge.openKeychainRecord(
+            account: "primary",
+            keyBytes: key,
+            sealedEnvelope: sealed
+        )
+        XCTAssertEqual(opened, secret)
+
+        let fp = String(repeating: "cd", count: 32)
+        let wakeBytes = try bridge.encodeBleWakeFrame(
+            frame: BleWakeFrame(
+                peerFingerprintHex: fp,
+                wakeFlags: 0x03,
+                counter: 7,
+                payload: Data("wake".utf8)
+            )
+        )
+        let decodedWake = try bridge.decodeBleWakeFrame(raw: wakeBytes)
+        XCTAssertEqual(decodedWake.peerFingerprintHex, fp)
+        XCTAssertEqual(decodedWake.counter, 7)
+
+        bridge.setPhonenetState(active: true, cellularConnected: true)
+        var ssrfPkt = Data(repeating: 0, count: 28)
+        ssrfPkt[0] = 0x45
+        ssrfPkt[3] = 28
+        ssrfPkt[9] = 17
+        ssrfPkt[12] = 10; ssrfPkt[13] = 8; ssrfPkt[14] = 0; ssrfPkt[15] = 2
+        ssrfPkt[16] = 169; ssrfPkt[17] = 254; ssrfPkt[18] = 169; ssrfPkt[19] = 254
+        ssrfPkt[22] = 0; ssrfPkt[23] = 80
+        ssrfPkt[25] = 8
+        XCTAssertThrowsError(try bridge.enqueuePhonenetOutbound(ipv4Packet: ssrfPkt))
+
+        var publicPkt = ssrfPkt
+        publicPkt[16] = 1; publicPkt[17] = 1; publicPkt[18] = 1; publicPkt[19] = 1
+        publicPkt[22] = 0x01; publicPkt[23] = 0xBB
+        try bridge.enqueuePhonenetOutbound(ipv4Packet: publicPkt)
+        XCTAssertEqual(bridge.pollPhonenetOutbound(), publicPkt)
+        XCTAssertEqual(bridge.phonenetStats().bytesTx, 28)
     }
 
     func testFileProviderSandboxRejectsTraversalAndStagesAtomically() throws {

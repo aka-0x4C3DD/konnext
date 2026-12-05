@@ -457,3 +457,107 @@ fn assert_seven_locale_phone_nav_headroom() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn desktop_phone_views_render_to_valid_png() {
+    let dir = TempDir::new().expect("temp dir");
+    let (engine, ev_rx, snap) =
+        konnext_core::engine::KonnextEngine::spawn(dir.path().to_path_buf(), Some(0))
+            .await
+            .expect("spawn engine");
+    let android_fp = CertFingerprint([0xA1; 32]);
+    let mut app = KonnextApp::from_bootstrap(
+        engine,
+        ev_rx,
+        None,
+        None,
+        false,
+        konnext_platform::theme::DetectedTheme {
+            style: konnext_platform::theme::DesktopStyle::GnomeAdwaita,
+            mode: konnext_platform::theme::ColorMode::Dark,
+            accent: None,
+        },
+        snap,
+    );
+    let mut phone_caps = CapabilitySet::default_desk();
+    phone_caps.grant(konnext_proto::Capability::Telephony);
+    phone_caps.grant(konnext_proto::Capability::PhoneNet);
+    phone_caps.grant(konnext_proto::Capability::Screen);
+    phone_caps.grant(konnext_proto::Capability::Kvm);
+    phone_caps.grant(konnext_proto::Capability::Files);
+    app.peers.push(PairedPeer {
+        fingerprint: android_fp,
+        device_id: "pixel-9-pro".to_string(),
+        device_name: "Pixel 9 Pro".to_string(),
+        os: PeerOs::Android,
+        last_addr: Some("192.168.1.44:47900".parse().expect("addr")),
+        granted_caps: phone_caps,
+        auto_accept_files: false,
+    });
+    app.connected.insert(android_fp);
+    app.selected_peer = Some(android_fp);
+
+    {
+        let sess = app.phone.session_mut(android_fp);
+        sess.active_call = Some(konnext_proto::mobile::CallStateEvent {
+            call_id: "call-live-1".to_string(),
+            state: CallState::Ringing,
+            number: "+1-555-0148".to_string(),
+            display_name: "Maya Lin".to_string(),
+            bluetooth_hfp_active: true,
+            auto_pause_media: true,
+            timestamp_ms: 1_796_512_000_000,
+        });
+        sess.sms_threads
+            .push(konnext_proto::mobile::SmsThreadSummary {
+                thread_id: "t-maya".to_string(),
+                contact_name: "Maya Lin".to_string(),
+                address: "+1-555-0148".to_string(),
+                snippet: "On my way with the test phone!".to_string(),
+                timestamp_ms: 1_796_511_980_000,
+                unread_count: 1,
+            });
+        sess.call_logs.push(konnext_proto::mobile::CallLogEntry {
+            call_id: "call-prev-1".to_string(),
+            number: "+1-555-0192".to_string(),
+            display_name: "Alex Rivera".to_string(),
+            direction: konnext_proto::mobile::CallDirection::Outgoing,
+            timestamp_ms: 1_796_510_000_000,
+            duration_secs: 184,
+        });
+        sess.bluetooth_hfp_active = true;
+        sess.media_auto_paused = true;
+        sess.screen_streaming = true;
+        sess.phonenet_proxy_addr = Some("127.0.0.1:41080".parse().expect("proxy addr"));
+        sess.phonenet_status = konnext_proto::mobile::PhoneNetStatus {
+            active: true,
+            cellular_connected: true,
+            active_tunnels: 2,
+            bytes_tx: 48_120,
+            bytes_rx: 294_912,
+        };
+        sess.apps.push(konnext_proto::mobile::PhoneAppInfo {
+            package_name: "org.konnext.Konnext".to_string(),
+            display_name: "Konnext Mobile".to_string(),
+            version_name: "0.1.0".to_string(),
+            launchable: true,
+        });
+    }
+
+    let _ = update_app(&mut app, Message::Navigate(Page::Calls));
+    let calls_png = konnext_desktop::snapshot::render_desktop_snapshot_png(&app, 1080, 740)
+        .expect("render desktop Calls view");
+    assert!(calls_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    let _ = update_app(&mut app, Message::Navigate(Page::PhoneScreen));
+    let screen_png = konnext_desktop::snapshot::render_desktop_snapshot_png(&app, 1080, 740)
+        .expect("render desktop PhoneScreen view");
+    assert!(screen_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_ne!(calls_png, screen_png);
+
+    let _ = update_app(&mut app, Message::Navigate(Page::PhoneApps));
+    let apps_png = konnext_desktop::snapshot::render_desktop_snapshot_png(&app, 1080, 740)
+        .expect("render desktop PhoneApps view");
+    assert!(apps_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_ne!(screen_png, apps_png);
+}

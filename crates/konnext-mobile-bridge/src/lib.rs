@@ -2,6 +2,22 @@ pub mod bridge_core;
 pub mod jni_bridge;
 pub mod uniffi_bridge;
 
+#[cfg(any(
+    not(any(target_os = "android", target_os = "ios")),
+    feature = "proto-wire"
+))]
+pub use konnext_net::phonenet::{PhoneNetPacketBridge, PhoneNetSsrfPolicy};
+#[cfg(any(
+    not(any(target_os = "android", target_os = "ios")),
+    feature = "proto-wire"
+))]
+pub use konnext_net::usb_adb::{AdbClient, UsbKeyboardPassthrough};
+#[cfg(any(
+    not(any(target_os = "android", target_os = "ios")),
+    feature = "proto-wire"
+))]
+pub use konnext_proto::pairing::PairQrPayload;
+
 use jni::EnvUnowned;
 use jni::objects::JClass;
 use jni::sys::jint;

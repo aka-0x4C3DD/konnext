@@ -129,6 +129,16 @@ pub(crate) async fn handle_command(ctx: &mut PhoneDispatchCtx<'_>, cmd: EngineCo
         EngineCommand::SendUsbKeyboardHid { peer_fp, event } => {
             handle_send_usb_hid(ctx, peer_fp, event).await;
         }
+        EngineCommand::SendUsbKeyboardScancode {
+            peer_fp,
+            scancode,
+            modifiers,
+            pressed,
+            iso_layout,
+        } => match PhoneManager::encode_usb_key(scancode, modifiers, pressed, &iso_layout) {
+            Ok(event) => handle_send_usb_hid(ctx, peer_fp, event).await,
+            Err(err) => emit_err(ctx.ev_tx, err),
+        },
         EngineCommand::SetPhoneQuietAutoMount { peer_fp, enabled } => {
             handle_set_quiet_auto_mount(ctx, peer_fp, enabled);
         }
@@ -426,12 +436,49 @@ async fn handle_set_phonenet_enabled(
             );
             return;
         }
+        let Some(sess) = ctx.sessions.get(&peer_fp).cloned() else {
+            emit_err(ctx.ev_tx, "Phone peer is not connected");
+            return;
+        };
+        match ctx
+            .drivers
+            .phonenet
+            .start_local_proxy(peer_fp, sess.clone(), ctx.ev_tx.clone())
+            .await
+        {
+            Ok((local_addr, status)) => {
+                let st = ctx.phone.session_mut(peer_fp);
+                st.phonenet_status = status;
+                st.phonenet_proxy_addr = Some(local_addr);
+                let _ = sess.send_control(&Envelope::PhoneNetStatus(status)).await;
+                let _ = ctx.ev_tx.send(EngineEvent::PhoneNetProxyUpdated {
+                    peer_fp,
+                    local_addr: Some(local_addr),
+                });
+                let _ = ctx
+                    .ev_tx
+                    .send(EngineEvent::PhoneNetStatusUpdated { peer_fp, status });
+            }
+            Err(err) => emit_err(ctx.ev_tx, err),
+        }
+        return;
     }
-    let status = ctx.drivers.phonenet.set_enabled(peer_fp, enabled);
-    ctx.phone.session_mut(peer_fp).phonenet_status = status;
+
+    let status = ctx
+        .drivers
+        .phonenet
+        .sync_caps_async(peer_fp, CapabilitySet::empty())
+        .await;
+    let st = ctx.phone.session_mut(peer_fp);
+    st.phonenet_status = status;
+    st.phonenet_proxy_addr = None;
     if let Some(sess) = ctx.sessions.get(&peer_fp) {
         let _ = sess.send_control(&Envelope::PhoneNetStatus(status)).await;
     }
+    let _ = ctx.ev_tx.send(EngineEvent::PhoneNetProxyUpdated {
+        peer_fp,
+        local_addr: None,
+    });
     let _ = ctx
         .ev_tx
         .send(EngineEvent::PhoneNetStatusUpdated { peer_fp, status });
@@ -552,36 +599,11 @@ async fn dispatch_inbound_media_and_net(
                 .ev_tx
                 .send(EngineEvent::PhoneAppsUpdated { peer_fp, apps });
         }
-        Envelope::PhoneNetOpen(open) => handle_inbound_phonenet_open(ctx, peer_fp, open).await,
-        Envelope::PhoneNetData(data) => {
-            match ctx
-                .phone
-                .apply_phonenet_data(peer_fp, &data, &*ctx.drivers.phonenet)
-            {
-                Ok(status) => {
-                    let _ = ctx
-                        .ev_tx
-                        .send(EngineEvent::PhoneNetStatusUpdated { peer_fp, status });
-                }
-                Err(err) => emit_err(ctx.ev_tx, err),
-            }
-        }
-        Envelope::PhoneNetClose(close) => {
-            let status = ctx
-                .phone
-                .apply_phonenet_close(peer_fp, &close, &*ctx.drivers.phonenet);
-            if let Some(sess) = ctx.sessions.get(&peer_fp) {
-                let _ = sess.send_control(&Envelope::PhoneNetStatus(status)).await;
-            }
-            let _ = ctx
-                .ev_tx
-                .send(EngineEvent::PhoneNetStatusUpdated { peer_fp, status });
-        }
-        Envelope::PhoneNetStatus(status) => {
-            ctx.phone.session_mut(peer_fp).phonenet_status = status;
-            let _ = ctx
-                .ev_tx
-                .send(EngineEvent::PhoneNetStatusUpdated { peer_fp, status });
+        Envelope::PhoneNetOpen(_)
+        | Envelope::PhoneNetData(_)
+        | Envelope::PhoneNetClose(_)
+        | Envelope::PhoneNetStatus(_) => {
+            handle_inbound_phonenet_frame(ctx, peer_fp, env).await;
         }
         _ => {}
     }
@@ -687,26 +709,42 @@ async fn handle_inbound_backup_manifest(
     }
 }
 
-async fn handle_inbound_phonenet_open(
+async fn handle_inbound_phonenet_frame(
     ctx: &mut PhoneDispatchCtx<'_>,
     peer_fp: CertFingerprint,
-    open: konnext_proto::mobile::PhoneNetOpen,
+    env: Envelope,
 ) {
     let granted = granted_caps(ctx.store, peer_fp);
-    if let Err(err) = ctx.drivers.phonenet.authorize_open(peer_fp, granted, &open) {
-        emit_err(ctx.ev_tx, err);
+    let Some(sess) = ctx.sessions.get(&peer_fp).cloned() else {
+        emit_err(ctx.ev_tx, "Phone peer is not connected");
         return;
-    }
-    match ctx.drivers.phonenet.open_tunnel(peer_fp, open.stream_id) {
-        Ok(status) => {
+    };
+    let cellular_connected = ctx
+        .phone
+        .sessions
+        .get(&peer_fp)
+        .and_then(|s| s.profile.as_ref())
+        .is_some_and(|p| p.cellular_active);
+    match ctx
+        .drivers
+        .phonenet
+        .route_inbound(
+            peer_fp,
+            granted,
+            cellular_connected,
+            env,
+            sess,
+            ctx.ev_tx.clone(),
+        )
+        .await
+    {
+        Ok(Some(status)) => {
             ctx.phone.session_mut(peer_fp).phonenet_status = status;
-            if let Some(sess) = ctx.sessions.get(&peer_fp) {
-                let _ = sess.send_control(&Envelope::PhoneNetStatus(status)).await;
-            }
             let _ = ctx
                 .ev_tx
                 .send(EngineEvent::PhoneNetStatusUpdated { peer_fp, status });
         }
+        Ok(None) => {}
         Err(err) => emit_err(ctx.ev_tx, err),
     }
 }
@@ -743,6 +781,10 @@ pub(crate) async fn on_caps_updated(
     }
     if revoked.contains(Capability::PhoneNet) {
         let status: PhoneNetStatus = ctx.drivers.phonenet.status(peer_fp);
+        let _ = ctx.ev_tx.send(EngineEvent::PhoneNetProxyUpdated {
+            peer_fp,
+            local_addr: ctx.drivers.phonenet.proxy_addr(peer_fp),
+        });
         let _ = ctx
             .ev_tx
             .send(EngineEvent::PhoneNetStatusUpdated { peer_fp, status });
@@ -758,12 +800,17 @@ pub(crate) async fn on_caps_updated(
 pub(crate) async fn on_disconnected(ctx: &mut PhoneDispatchCtx<'_>, peer_fp: CertFingerprint) {
     let had_state = ctx.phone.sessions.contains_key(&peer_fp)
         || ctx.drivers.phonenet.status(peer_fp).active
+        || ctx.drivers.phonenet.proxy_addr(peer_fp).is_some()
         || ctx.phone.call_media.is_auto_paused(peer_fp);
     ctx.phone
         .on_disconnected(peer_fp, &*ctx.drivers.phonenet, &*ctx.drivers.call_media)
         .await;
     if had_state {
         let status = ctx.drivers.phonenet.status(peer_fp);
+        let _ = ctx.ev_tx.send(EngineEvent::PhoneNetProxyUpdated {
+            peer_fp,
+            local_addr: None,
+        });
         let _ = ctx
             .ev_tx
             .send(EngineEvent::PhoneNetStatusUpdated { peer_fp, status });

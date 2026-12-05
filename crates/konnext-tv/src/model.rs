@@ -96,9 +96,65 @@ pub struct TvAppState {
     pub dpad_history: Vec<String>,
 }
 
+#[cfg(any(
+    not(any(target_os = "android", target_os = "ios")),
+    feature = "proto-wire"
+))]
+fn build_tv_pair_qr_uri(
+    device_id: &str,
+    fp_bytes: [u8; 32],
+    addr: std::net::SocketAddr,
+    sas_code: &str,
+    expires_unix_secs: u64,
+) -> String {
+    konnext_proto::pairing::PairQrPayload {
+        version: konnext_proto::PROTOCOL_VERSION,
+        device_id: device_id.to_string(),
+        fingerprint: konnext_proto::identity::CertFingerprint(fp_bytes),
+        addr,
+        sas_code: sas_code.to_string(),
+        expires_unix_secs,
+    }
+    .to_uri()
+}
+
+#[cfg(not(any(
+    not(any(target_os = "android", target_os = "ios")),
+    feature = "proto-wire"
+)))]
+fn build_tv_pair_qr_uri(
+    device_id: &str,
+    fp_bytes: [u8; 32],
+    addr: std::net::SocketAddr,
+    sas_code: &str,
+    expires_unix_secs: u64,
+) -> String {
+    use std::fmt::Write as _;
+    let mut fp_hex = String::with_capacity(64);
+    for b in fp_bytes {
+        let _ = write!(fp_hex, "{b:02x}");
+    }
+    format!(
+        "konnext://pair?v=1&id={device_id}&fp={fp_hex}&addr={addr}&sas={sas_code}&exp={expires_unix_secs}"
+    )
+}
+
+const SAMPLE_TV_FP: [u8; 32] = [
+    0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
+    0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
+];
+
 impl TvAppState {
     #[must_use]
     pub fn sample() -> Self {
+        let addr: std::net::SocketAddr = ([192, 168, 1, 99], 47900).into();
+        let qr_payload = build_tv_pair_qr_uri(
+            "tv-livingroom-android",
+            SAMPLE_TV_FP,
+            addr,
+            "619304",
+            1_796_512_000,
+        );
         Self {
             active_surface: TvSurface::ScreenViewer,
             rail_focused: true,
@@ -133,7 +189,7 @@ impl TvAppState {
             cursor_speed: 2,
             last_click_count: 0,
             sas_code: "619 304".to_string(),
-            qr_payload: "konnext://pair?v=1&id=tv-livingroom-android&fp=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&addr=192.168.1.99:47900&sas=619304&exp=1796512000".to_string(),
+            qr_payload,
             paired_confirmed: false,
             dpad_history: Vec::new(),
         }
@@ -441,8 +497,13 @@ fn activate_content_item(state: &mut TvAppState, config: &mut TvUiConfig) {
                     % 900_000
                     + 100_000;
                 state.sas_code = format!("{:03} {:03}", next / 1000, next % 1000);
-                state.qr_payload = format!(
-                    "konnext://pair?v=1&id=tv-livingroom-android&fp=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&addr=192.168.1.99:47900&sas={next:06}&exp=1796512000"
+                let addr: std::net::SocketAddr = ([192, 168, 1, 99], 47900).into();
+                state.qr_payload = build_tv_pair_qr_uri(
+                    "tv-livingroom-android",
+                    SAMPLE_TV_FP,
+                    addr,
+                    &format!("{next:06}"),
+                    1_796_512_000,
                 );
             }
         }

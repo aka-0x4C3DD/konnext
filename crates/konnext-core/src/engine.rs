@@ -503,6 +503,13 @@ pub enum EngineCommand {
         peer_fp: CertFingerprint,
         event: UsbKeyboardHidEvent,
     },
+    SendUsbKeyboardScancode {
+        peer_fp: CertFingerprint,
+        scancode: u32,
+        modifiers: u8,
+        pressed: bool,
+        iso_layout: String,
+    },
     SetPhoneQuietAutoMount {
         peer_fp: CertFingerprint,
         enabled: bool,
@@ -689,6 +696,10 @@ pub enum EngineEvent {
     PhoneNetStatusUpdated {
         peer_fp: CertFingerprint,
         status: PhoneNetStatus,
+    },
+    PhoneNetProxyUpdated {
+        peer_fp: CertFingerprint,
+        local_addr: Option<SocketAddr>,
     },
     PhoneQuietAutoMountUpdated {
         peer_fp: CertFingerprint,

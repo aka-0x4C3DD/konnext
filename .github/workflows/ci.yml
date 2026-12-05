@@ -250,6 +250,13 @@ jobs:
           if [[ -n "$CLANG_AARCH64" ]]; then
             echo "CC_aarch64_linux_android=$CLANG_AARCH64" >> "$GITHUB_ENV"
             echo "AR_aarch64_linux_android=$NDK_LLVM_BIN/llvm-ar" >> "$GITHUB_ENV"
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$CLANG_AARCH64" >> "$GITHUB_ENV"
+          fi
+          CLANG_X86_64="$(find "$NDK_LLVM_BIN" -maxdepth 1 -name 'x86_64-linux-android*-clang' | sort -V | tail -n 1 || true)"
+          if [[ -n "$CLANG_X86_64" ]]; then
+            echo "CC_x86_64_linux_android=$CLANG_X86_64" >> "$GITHUB_ENV"
+            echo "AR_x86_64_linux_android=$NDK_LLVM_BIN/llvm-ar" >> "$GITHUB_ENV"
+            echo "CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$CLANG_X86_64" >> "$GITHUB_ENV"
           fi
           java -version
           echo "Using ANDROID_SDK_ROOT=$SDK_ROOT ANDROID_NDK_HOME=$NDK_DIR"
@@ -257,13 +264,24 @@ jobs:
         run: |
           cargo ndk -t arm64-v8a -t x86_64 \
             -o mobile/android/app/src/main/jniLibs \
-            build --release -p konnext-mobile-bridge
-          cargo check -p konnext-mobile -p konnext-tv --target aarch64-linux-android
+            build --release -p konnext-mobile-bridge --features proto-wire
+          cargo check -p konnext-mobile -p konnext-tv --features proto-wire --target aarch64-linux-android
+          cargo check -p konnext-mobile -p konnext-tv -p konnext-mobile-bridge --target x86_64-linux-android
+          for abi in arm64-v8a x86_64; do
+            test -s "mobile/android/app/src/main/jniLibs/$abi/libkonnext_mobile_bridge.so" || {
+              echo "Missing libkonnext_mobile_bridge.so for $abi" >&2
+              exit 1
+            }
+          done
       - name: Run Android unit tests, lint, and build APKs
         run: |
-          cd mobile/android
-          if [[ ! -f ./gradlew ]]; then
-            gradle wrapper
+          cd mobile/android || exit 1
+          if [[ ! -f gradle/wrapper/gradle-wrapper.jar ]]; then
+            if ! command -v gradle >/dev/null 2>&1; then
+              sudo apt-get update
+              sudo apt-get install -y gradle
+            fi
+            gradle wrapper --gradle-version 8.11.1
           fi
           chmod +x ./gradlew
           ./gradlew --no-daemon \
@@ -317,20 +335,25 @@ jobs:
       - name: Build Rust iOS simulator & host bridge libraries
         run: |
           cargo build -p konnext-mobile-bridge -p konnext-mobile --target aarch64-apple-ios-sim
+          cargo check -p konnext-mobile-bridge -p konnext-mobile -p konnext-tv --features proto-wire --target aarch64-apple-ios-sim
           cargo check -p konnext-mobile-bridge -p konnext-mobile --target aarch64-apple-ios
           cargo build -p konnext-mobile-bridge
       - name: Generate Swift bindings with uniffi-bindgen
         run: |
-          mkdir -p mobile/ios/Sources/KonnextMobileBridgeGenerated
+          mkdir -p mobile/ios/Sources/KonnextMobileBridgeFFI/include mobile/ios/Sources/KonnextMobileBridge
           cargo run -p konnext-mobile-bridge --bin uniffi-bindgen --features bindgen-cli -- \
             generate \
             --library target/debug/libkonnext_mobile_bridge.dylib \
             --language swift \
-            --out-dir mobile/ios/Sources/KonnextMobileBridgeGenerated
+            --out-dir mobile/ios/Sources/KonnextMobileBridge
+          mv mobile/ios/Sources/KonnextMobileBridge/konnext_mobile_bridgeFFI.h \
+            mobile/ios/Sources/KonnextMobileBridgeFFI/include/konnext_mobile_bridgeFFI.h
+          mv mobile/ios/Sources/KonnextMobileBridge/konnext_mobile_bridgeFFI.modulemap \
+            mobile/ios/Sources/KonnextMobileBridgeFFI/include/module.modulemap
       - name: Run SwiftPM tests & iOS Simulator SDK typecheck
         run: |
-          cd mobile/ios
-          swift test
+          cd mobile/ios || exit 1
+          KONNEXT_RUST_LIB_DIR="$(pwd)/../../target/debug" swift test
           SDK_PATH="$(xcrun --sdk iphonesimulator --show-sdk-path)"
           ARCH="$(uname -m)"
           if [[ "$ARCH" == "arm64" ]]; then
@@ -338,7 +361,18 @@ jobs:
           else
             TARGET="x86_64-apple-ios16.0-simulator"
           fi
+          SIM_MOD_DIR="$(mktemp -d)"
+          xcrun --sdk iphonesimulator swiftc \
+            -sdk "$SDK_PATH" \
+            -target "$TARGET" \
+            -module-name KonnextMobileBridge \
+            -emit-module -emit-module-path "$SIM_MOD_DIR/KonnextMobileBridge.swiftmodule" \
+            -parse-as-library \
+            -I Sources/KonnextMobileBridgeFFI/include \
+            Sources/KonnextMobileBridge/*.swift
           xcrun --sdk iphonesimulator swiftc -typecheck \
             -sdk "$SDK_PATH" \
             -target "$TARGET" \
+            -I "$SIM_MOD_DIR" \
+            -I Sources/KonnextMobileBridgeFFI/include \
             Sources/KonnextIos/*.swift

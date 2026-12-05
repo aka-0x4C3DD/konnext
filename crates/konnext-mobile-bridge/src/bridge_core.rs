@@ -1,9 +1,18 @@
 //! Shared pure-Rust mobile runtime logic for Android JNI and iOS `UniFFI` bridges.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(not(any(
+    not(any(target_os = "android", target_os = "ios")),
+    feature = "proto-wire"
+)))]
+use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
+#[cfg(not(any(
+    not(any(target_os = "android", target_os = "ios")),
+    feature = "proto-wire"
+)))]
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +21,21 @@ use subtle::ConstantTimeEq;
 use thiserror::Error;
 use uuid::Uuid;
 use zeroize::Zeroize;
+
+#[cfg(any(
+    not(any(target_os = "android", target_os = "ios")),
+    feature = "proto-wire"
+))]
+use konnext_net::{
+    error::NetError,
+    phonenet::{PhoneNetPacketBridge, PhoneNetSsrfPolicy},
+    usb_adb::{AdbClient, UsbKeyboardPassthrough},
+};
+#[cfg(any(
+    not(any(target_os = "android", target_os = "ios")),
+    feature = "proto-wire"
+))]
+use konnext_proto::{identity::CertFingerprint, pairing::PairQrPayload};
 
 pub const BRIDGE_APP_ID: &str = "org.konnext.Konnext";
 pub const BRIDGE_PROTOCOL_VERSION: u16 = 1;
@@ -22,6 +46,22 @@ pub const MAX_ISO_LAYOUT_BYTES: usize = 16;
 pub const MAX_REPLAYKIT_CHUNK_BYTES: usize = 8 * 1024 * 1024;
 pub const KONNEXT_BLE_SERVICE_UUID_STR: &str = "4b4e5854-0001-4000-8000-6b6f6e6e6578";
 const PAIRING_CONTEXT: &[u8] = b"org.konnext.Konnext.pair.v1";
+
+#[cfg(any(
+    not(any(target_os = "android", target_os = "ios")),
+    feature = "proto-wire"
+))]
+fn map_net_error(err: NetError) -> BridgeError {
+    match err {
+        NetError::AddressBlocked(ip) => {
+            BridgeError::SsrfBlocked(format!("destination {ip} blocked by SSRF guard"))
+        }
+        NetError::UnsafePath(msg) => BridgeError::UnsafePath(msg),
+        NetError::IntegrityMismatch => BridgeError::Crypto("integrity mismatch".into()),
+        NetError::Io(e) => BridgeError::Io(e),
+        other => BridgeError::InvalidInput(other.to_string()),
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum BridgeError {
@@ -184,6 +224,22 @@ pub struct SpakeChallengeState {
     peer_fp: [u8; 32],
 }
 
+#[cfg(any(
+    not(any(target_os = "android", target_os = "ios")),
+    feature = "proto-wire"
+))]
+pub struct MobileRuntime {
+    device_id: String,
+    device_name: String,
+    flavor: MobileFlavorKind,
+    packet_bridge: PhoneNetPacketBridge,
+    spake_challenges: Mutex<HashMap<String, SpakeChallengeState>>,
+}
+
+#[cfg(not(any(
+    not(any(target_os = "android", target_os = "ios")),
+    feature = "proto-wire"
+)))]
 pub struct MobileRuntime {
     device_id: String,
     device_name: String,
@@ -215,19 +271,41 @@ impl MobileRuntime {
     ) -> Result<Self, BridgeError> {
         validate_non_empty_no_ctrl(device_id, 128, "device_id")?;
         validate_non_empty_no_ctrl(device_name, 128, "device_name")?;
-        Ok(Self {
-            device_id: device_id.to_string(),
-            device_name: device_name.to_string(),
-            flavor,
-            max_queue_len: max_queue_len.max(1),
-            phonenet_active: AtomicBool::new(false),
-            cellular_connected: AtomicBool::new(false),
-            bytes_tx: AtomicU64::new(0),
-            bytes_rx: AtomicU64::new(0),
-            outbound_packets: Mutex::new(VecDeque::new()),
-            inbound_packets: Mutex::new(VecDeque::new()),
-            spake_challenges: Mutex::new(HashMap::new()),
-        })
+        #[cfg(any(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "proto-wire"
+        ))]
+        {
+            Ok(Self {
+                device_id: device_id.to_string(),
+                device_name: device_name.to_string(),
+                flavor,
+                packet_bridge: PhoneNetPacketBridge::new(
+                    PhoneNetSsrfPolicy::strict(),
+                    max_queue_len.max(1),
+                ),
+                spake_challenges: Mutex::new(HashMap::new()),
+            })
+        }
+        #[cfg(not(any(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "proto-wire"
+        )))]
+        {
+            Ok(Self {
+                device_id: device_id.to_string(),
+                device_name: device_name.to_string(),
+                flavor,
+                max_queue_len: max_queue_len.max(1),
+                phonenet_active: AtomicBool::new(false),
+                cellular_connected: AtomicBool::new(false),
+                bytes_tx: AtomicU64::new(0),
+                bytes_rx: AtomicU64::new(0),
+                outbound_packets: Mutex::new(VecDeque::new()),
+                inbound_packets: Mutex::new(VecDeque::new()),
+                spake_challenges: Mutex::new(HashMap::new()),
+            })
+        }
     }
 
     #[must_use]
@@ -245,100 +323,210 @@ impl MobileRuntime {
         self.flavor
     }
 
+    #[cfg(any(
+        not(any(target_os = "android", target_os = "ios")),
+        feature = "proto-wire"
+    ))]
+    #[must_use]
+    pub const fn packet_bridge(&self) -> &PhoneNetPacketBridge {
+        &self.packet_bridge
+    }
+
+    #[cfg(any(
+        not(any(target_os = "android", target_os = "ios")),
+        feature = "proto-wire"
+    ))]
+    #[must_use]
+    pub fn adb_client() -> AdbClient {
+        AdbClient::default()
+    }
+
     pub fn set_phonenet_state(&self, active: bool, cellular_connected: bool) {
-        self.phonenet_active.store(active, Ordering::Relaxed);
-        self.cellular_connected
-            .store(cellular_connected, Ordering::Relaxed);
-        if !active {
-            if let Ok(mut g) = self.outbound_packets.lock() {
-                g.clear();
-            }
-            if let Ok(mut g) = self.inbound_packets.lock() {
-                g.clear();
+        #[cfg(any(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "proto-wire"
+        ))]
+        {
+            self.packet_bridge.set_active(active, cellular_connected);
+        }
+        #[cfg(not(any(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "proto-wire"
+        )))]
+        {
+            self.phonenet_active.store(active, Ordering::Relaxed);
+            self.cellular_connected
+                .store(cellular_connected, Ordering::Relaxed);
+            if !active {
+                if let Ok(mut g) = self.outbound_packets.lock() {
+                    g.clear();
+                }
+                if let Ok(mut g) = self.inbound_packets.lock() {
+                    g.clear();
+                }
             }
         }
     }
 
     pub fn enqueue_phonenet_outbound(&self, packet: &[u8]) -> Result<(), BridgeError> {
-        if !self.phonenet_active.load(Ordering::Relaxed) {
-            return Err(BridgeError::InvalidInput(
-                "PhoneNet tunnel is inactive".into(),
-            ));
+        #[cfg(any(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "proto-wire"
+        ))]
+        {
+            self.packet_bridge
+                .push_outbound_tun_packet(packet)
+                .map(|_| ())
+                .map_err(map_net_error)
         }
-        let (dst_ip, dst_port) = validate_ipv4_tcp_udp_packet(packet)?;
-        check_ssrf_ip(IpAddr::V4(dst_ip), dst_port)?;
+        #[cfg(not(any(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "proto-wire"
+        )))]
+        {
+            if !self.phonenet_active.load(Ordering::Relaxed) {
+                return Err(BridgeError::InvalidInput(
+                    "PhoneNet tunnel is inactive".into(),
+                ));
+            }
+            let (dst_ip, dst_port) = validate_ipv4_tcp_udp_packet(packet)?;
+            check_ssrf_ip(IpAddr::V4(dst_ip), dst_port)?;
 
-        let mut guard = self
-            .outbound_packets
-            .lock()
-            .map_err(|_| BridgeError::InvalidInput("outbound queue lock poisoned".into()))?;
-        if guard.len() >= self.max_queue_len {
-            return Err(BridgeError::InvalidInput(
-                "PhoneNet outbound queue full".into(),
-            ));
+            let mut guard = self
+                .outbound_packets
+                .lock()
+                .map_err(|_| BridgeError::InvalidInput("outbound queue lock poisoned".into()))?;
+            if guard.len() >= self.max_queue_len {
+                return Err(BridgeError::InvalidInput(
+                    "PhoneNet outbound queue full".into(),
+                ));
+            }
+            guard.push_back(packet.to_vec());
+            self.bytes_tx
+                .fetch_add(u64::try_from(packet.len()).unwrap_or(0), Ordering::Relaxed);
+            Ok(())
         }
-        guard.push_back(packet.to_vec());
-        self.bytes_tx
-            .fetch_add(u64::try_from(packet.len()).unwrap_or(0), Ordering::Relaxed);
-        Ok(())
     }
 
     #[must_use]
     pub fn poll_phonenet_outbound(&self) -> Option<Vec<u8>> {
-        self.outbound_packets.lock().ok()?.pop_front()
+        #[cfg(any(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "proto-wire"
+        ))]
+        {
+            self.packet_bridge.poll_outbound_tun_packet()
+        }
+        #[cfg(not(any(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "proto-wire"
+        )))]
+        {
+            self.outbound_packets.lock().ok()?.pop_front()
+        }
     }
 
     pub fn push_phonenet_inbound(&self, packet: &[u8]) -> Result<(), BridgeError> {
-        if !self.phonenet_active.load(Ordering::Relaxed) {
-            return Err(BridgeError::InvalidInput(
-                "PhoneNet tunnel is inactive".into(),
-            ));
+        #[cfg(any(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "proto-wire"
+        ))]
+        {
+            self.packet_bridge
+                .push_inbound_tun_packet(packet)
+                .map_err(map_net_error)
         }
-        let _ = validate_ipv4_tcp_udp_packet(packet)?;
-        let mut guard = self
-            .inbound_packets
-            .lock()
-            .map_err(|_| BridgeError::InvalidInput("inbound queue lock poisoned".into()))?;
-        if guard.len() >= self.max_queue_len {
-            return Err(BridgeError::InvalidInput(
-                "PhoneNet inbound queue full".into(),
-            ));
+        #[cfg(not(any(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "proto-wire"
+        )))]
+        {
+            if !self.phonenet_active.load(Ordering::Relaxed) {
+                return Err(BridgeError::InvalidInput(
+                    "PhoneNet tunnel is inactive".into(),
+                ));
+            }
+            let _ = validate_ipv4_tcp_udp_packet(packet)?;
+            let mut guard = self
+                .inbound_packets
+                .lock()
+                .map_err(|_| BridgeError::InvalidInput("inbound queue lock poisoned".into()))?;
+            if guard.len() >= self.max_queue_len {
+                return Err(BridgeError::InvalidInput(
+                    "PhoneNet inbound queue full".into(),
+                ));
+            }
+            guard.push_back(packet.to_vec());
+            self.bytes_rx
+                .fetch_add(u64::try_from(packet.len()).unwrap_or(0), Ordering::Relaxed);
+            Ok(())
         }
-        guard.push_back(packet.to_vec());
-        self.bytes_rx
-            .fetch_add(u64::try_from(packet.len()).unwrap_or(0), Ordering::Relaxed);
-        Ok(())
     }
 
     #[must_use]
     pub fn poll_phonenet_inbound(&self) -> Option<Vec<u8>> {
-        self.inbound_packets.lock().ok()?.pop_front()
+        #[cfg(any(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "proto-wire"
+        ))]
+        {
+            self.packet_bridge.poll_inbound_tun_packet()
+        }
+        #[cfg(not(any(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "proto-wire"
+        )))]
+        {
+            self.inbound_packets.lock().ok()?.pop_front()
+        }
     }
 
     #[must_use]
     pub fn phonenet_stats(&self) -> PhoneNetTunnelStats {
-        let active = self.phonenet_active.load(Ordering::Relaxed);
-        let q_out = self
-            .outbound_packets
-            .lock()
-            .map_or(0, |g| u32::try_from(g.len()).unwrap_or(u32::MAX));
-        let q_in = self
-            .inbound_packets
-            .lock()
-            .map_or(0, |g| u32::try_from(g.len()).unwrap_or(u32::MAX));
-        PhoneNetTunnelStats {
-            active,
-            cellular_connected: self.cellular_connected.load(Ordering::Relaxed),
-            active_tunnels: if active {
-                u16::try_from(q_out.min(u32::from(MAX_PHONENET_TUNNELS)))
-                    .unwrap_or(MAX_PHONENET_TUNNELS)
-            } else {
-                0
-            },
-            bytes_tx: self.bytes_tx.load(Ordering::Relaxed),
-            bytes_rx: self.bytes_rx.load(Ordering::Relaxed),
-            queued_outbound: q_out,
-            queued_inbound: q_in,
+        #[cfg(any(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "proto-wire"
+        ))]
+        {
+            let st = self.packet_bridge.status();
+            PhoneNetTunnelStats {
+                active: st.active,
+                cellular_connected: st.cellular_connected,
+                active_tunnels: st.active_tunnels,
+                bytes_tx: st.bytes_tx,
+                bytes_rx: st.bytes_rx,
+                queued_outbound: u32::from(st.active_tunnels),
+                queued_inbound: 0,
+            }
+        }
+        #[cfg(not(any(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "proto-wire"
+        )))]
+        {
+            let active = self.phonenet_active.load(Ordering::Relaxed);
+            let q_out = self
+                .outbound_packets
+                .lock()
+                .map_or(0, |g| u32::try_from(g.len()).unwrap_or(u32::MAX));
+            let q_in = self
+                .inbound_packets
+                .lock()
+                .map_or(0, |g| u32::try_from(g.len()).unwrap_or(u32::MAX));
+            PhoneNetTunnelStats {
+                active,
+                cellular_connected: self.cellular_connected.load(Ordering::Relaxed),
+                active_tunnels: if active {
+                    u16::try_from(q_out.min(u32::from(MAX_PHONENET_TUNNELS)))
+                        .unwrap_or(MAX_PHONENET_TUNNELS)
+                } else {
+                    0
+                },
+                bytes_tx: self.bytes_tx.load(Ordering::Relaxed),
+                bytes_rx: self.bytes_rx.load(Ordering::Relaxed),
+                queued_outbound: q_out,
+                queued_inbound: q_in,
+            }
         }
     }
 
@@ -350,7 +538,7 @@ impl MobileRuntime {
         sas_code: &str,
         expires_unix_secs: u64,
     ) -> Result<PairingQrBundle, BridgeError> {
-        let _ = decode_64_hex(fingerprint_hex, "fingerprint_hex")?;
+        let fp_bytes = decode_64_hex(fingerprint_hex, "fingerprint_hex")?;
         validate_sas_digits(sas_code)?;
         if port == 0 || host.is_empty() || host.len() > MAX_PHONENET_HOST_BYTES {
             return Err(BridgeError::InvalidInput("invalid QR host or port".into()));
@@ -365,10 +553,30 @@ impl MobileRuntime {
         }
         let sock = SocketAddr::new(ip, port);
         let fp_lower = fingerprint_hex.trim().to_ascii_lowercase();
-        let uri = format!(
-            "konnext://pair?v={BRIDGE_PROTOCOL_VERSION}&id={}&fp={fp_lower}&addr={sock}&sas={sas_code}&exp={expires_unix_secs}",
-            self.device_id
-        );
+        #[cfg(any(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "proto-wire"
+        ))]
+        let uri = PairQrPayload {
+            version: BRIDGE_PROTOCOL_VERSION,
+            device_id: self.device_id.clone(),
+            fingerprint: CertFingerprint(fp_bytes),
+            addr: sock,
+            sas_code: sas_code.to_string(),
+            expires_unix_secs,
+        }
+        .to_uri();
+        #[cfg(not(any(
+            not(any(target_os = "android", target_os = "ios")),
+            feature = "proto-wire"
+        )))]
+        let uri = {
+            let _ = fp_bytes;
+            format!(
+                "konnext://pair?v={BRIDGE_PROTOCOL_VERSION}&id={}&fp={fp_lower}&addr={sock}&sas={sas_code}&exp={expires_unix_secs}",
+                self.device_id
+            )
+        };
         Ok(PairingQrBundle {
             uri,
             device_id: self.device_id.clone(),
@@ -590,60 +798,83 @@ pub fn map_usb_key_json(
     pressed: bool,
     iso_layout: &str,
 ) -> Result<String, BridgeError> {
-    if iso_layout.is_empty()
-        || iso_layout.len() > MAX_ISO_LAYOUT_BYTES
-        || !iso_layout
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    #[cfg(any(
+        not(any(target_os = "android", target_os = "ios")),
+        feature = "proto-wire"
+    ))]
     {
-        return Err(BridgeError::InvalidInput(format!(
-            "invalid ISO layout '{iso_layout}'"
-        )));
+        let ev = UsbKeyboardPassthrough::encode_event(scancode, modifiers, pressed, iso_layout)
+            .map_err(map_net_error)?;
+        let decoded = UsbKeyboardPassthrough::decode_event(&ev).map_err(map_net_error)?;
+        let payload = UsbKeyMappingJson {
+            hid_usage: ev.hid_usage,
+            modifiers: ev.modifiers,
+            pressed: ev.pressed,
+            iso_layout: ev.iso_layout,
+            label: decoded.key_label,
+        };
+        serde_json::to_string(&payload).map_err(|e| BridgeError::InvalidInput(e.to_string()))
     }
-    let upper = iso_layout.to_ascii_uppercase();
-    let canonical = if upper.starts_with("DE") {
-        "DE"
-    } else if upper.starts_with("FR") {
-        "FR"
-    } else if upper.starts_with("UK") || upper.starts_with("GB") {
-        "UK"
-    } else if upper.starts_with("JP") {
-        "JP"
-    } else {
-        "US"
-    };
-
-    let effective_scancode = if canonical == "DE" {
-        match scancode {
-            21 => 44,
-            44 => 21,
-            _ => scancode,
+    #[cfg(not(any(
+        not(any(target_os = "android", target_os = "ios")),
+        feature = "proto-wire"
+    )))]
+    {
+        if iso_layout.is_empty()
+            || iso_layout.len() > MAX_ISO_LAYOUT_BYTES
+            || !iso_layout
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        {
+            return Err(BridgeError::InvalidInput(format!(
+                "invalid ISO layout '{iso_layout}'"
+            )));
         }
-    } else if canonical == "FR" {
-        match scancode {
-            16 => 30,
-            30 => 16,
-            17 => 44,
-            44 => 17,
-            _ => scancode,
-        }
-    } else {
-        scancode
-    };
+        let upper = iso_layout.to_ascii_uppercase();
+        let canonical = if upper.starts_with("DE") {
+            "DE"
+        } else if upper.starts_with("FR") {
+            "FR"
+        } else if upper.starts_with("UK") || upper.starts_with("GB") {
+            "UK"
+        } else if upper.starts_with("JP") {
+            "JP"
+        } else {
+            "US"
+        };
 
-    let (hid_usage, label) = EVDEV_HID_TABLE
-        .iter()
-        .find_map(|&(sc, hid, lbl)| (sc == effective_scancode).then_some((hid, lbl)))
-        .ok_or_else(|| BridgeError::InvalidInput(format!("unmapped scancode {scancode}")))?;
+        let effective_scancode = if canonical == "DE" {
+            match scancode {
+                21 => 44,
+                44 => 21,
+                _ => scancode,
+            }
+        } else if canonical == "FR" {
+            match scancode {
+                16 => 30,
+                30 => 16,
+                17 => 44,
+                44 => 17,
+                _ => scancode,
+            }
+        } else {
+            scancode
+        };
 
-    let payload = UsbKeyMappingJson {
-        hid_usage,
-        modifiers,
-        pressed,
-        iso_layout: iso_layout.to_string(),
-        label,
-    };
-    serde_json::to_string(&payload).map_err(|e| BridgeError::InvalidInput(e.to_string()))
+        let (hid_usage, label) = EVDEV_HID_TABLE
+            .iter()
+            .find_map(|&(sc, hid, lbl)| (sc == effective_scancode).then_some((hid, lbl)))
+            .ok_or_else(|| BridgeError::InvalidInput(format!("unmapped scancode {scancode}")))?;
+
+        let payload = UsbKeyMappingJson {
+            hid_usage,
+            modifiers,
+            pressed,
+            iso_layout: iso_layout.to_string(),
+            label,
+        };
+        serde_json::to_string(&payload).map_err(|e| BridgeError::InvalidInput(e.to_string()))
+    }
 }
 
 pub fn verify_sas_token_constant_time(
@@ -745,6 +976,10 @@ pub fn validate_non_empty_no_ctrl(
     Ok(())
 }
 
+#[cfg(not(any(
+    not(any(target_os = "android", target_os = "ios")),
+    feature = "proto-wire"
+)))]
 fn validate_ipv4_tcp_udp_packet(raw: &[u8]) -> Result<(std::net::Ipv4Addr, u16), BridgeError> {
     if raw.len() < 20 || raw.len() > MAX_PHONENET_DATA_BYTES {
         return Err(BridgeError::InvalidInput(
@@ -777,6 +1012,10 @@ fn validate_ipv4_tcp_udp_packet(raw: &[u8]) -> Result<(std::net::Ipv4Addr, u16),
     Ok((dst_ip, dst_port))
 }
 
+#[cfg(not(any(
+    not(any(target_os = "android", target_os = "ios")),
+    feature = "proto-wire"
+)))]
 fn check_ssrf_ip(ip: IpAddr, port: u16) -> Result<(), BridgeError> {
     if port == 0 {
         return Err(BridgeError::SsrfBlocked("destination port 0".into()));
@@ -811,6 +1050,10 @@ fn check_ssrf_ip(ip: IpAddr, port: u16) -> Result<(), BridgeError> {
     Ok(())
 }
 
+#[cfg(not(any(
+    not(any(target_os = "android", target_os = "ios")),
+    feature = "proto-wire"
+)))]
 const EVDEV_HID_TABLE: &[(u32, u16, &str)] = &[
     (1, 0x29, "Esc"),
     (2, 0x1E, "1"),

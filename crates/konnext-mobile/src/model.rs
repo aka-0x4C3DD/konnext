@@ -437,9 +437,65 @@ pub struct MobileAppState {
     pub sent_key_inputs: Vec<String>,
 }
 
+#[cfg(any(
+    not(any(target_os = "android", target_os = "ios")),
+    feature = "proto-wire"
+))]
+fn build_pair_qr_uri(
+    device_id: &str,
+    fp_bytes: [u8; 32],
+    addr: std::net::SocketAddr,
+    sas_code: &str,
+    expires_unix_secs: u64,
+) -> String {
+    konnext_proto::pairing::PairQrPayload {
+        version: konnext_proto::PROTOCOL_VERSION,
+        device_id: device_id.to_string(),
+        fingerprint: konnext_proto::identity::CertFingerprint(fp_bytes),
+        addr,
+        sas_code: sas_code.to_string(),
+        expires_unix_secs,
+    }
+    .to_uri()
+}
+
+#[cfg(not(any(
+    not(any(target_os = "android", target_os = "ios")),
+    feature = "proto-wire"
+)))]
+fn build_pair_qr_uri(
+    device_id: &str,
+    fp_bytes: [u8; 32],
+    addr: std::net::SocketAddr,
+    sas_code: &str,
+    expires_unix_secs: u64,
+) -> String {
+    use std::fmt::Write as _;
+    let mut fp_hex = String::with_capacity(64);
+    for b in fp_bytes {
+        let _ = write!(fp_hex, "{b:02x}");
+    }
+    format!(
+        "konnext://pair?v=1&id={device_id}&fp={fp_hex}&addr={addr}&sas={sas_code}&exp={expires_unix_secs}"
+    )
+}
+
+const SAMPLE_MOBILE_FP: [u8; 32] = [
+    0x7a, 0xc4, 0xe1, 0x09, 0x82, 0xb1, 0x44, 0xc3, 0xa5, 0x01, 0x9e, 0xf2, 0x81, 0xc3, 0x09, 0xb4,
+    0xd1, 0x2e, 0x88, 0xa1, 0xf0, 0x3b, 0x77, 0x12, 0x99, 0xa4, 0xc5, 0xe6, 0x10, 0x29, 0x38, 0x47,
+];
+
 impl MobileAppState {
     #[must_use]
     pub fn sample() -> Self {
+        let addr: std::net::SocketAddr = ([192, 168, 1, 42], 47900).into();
+        let qr_payload = build_pair_qr_uri(
+            "pixel-9-pro-mobile",
+            SAMPLE_MOBILE_FP,
+            addr,
+            "482915",
+            1_796_512_000,
+        );
         Self {
             active_tab: MobileTab::Overview,
             status: ConnectionStatus::Connected,
@@ -447,7 +503,7 @@ impl MobileAppState {
             device_name: "Pixel 9 Pro".to_string(),
             device_os: "Android 15".to_string(),
             sas_code: "482 915".to_string(),
-            qr_payload: "konnext://pair?v=1&id=pixel-9-pro-mobile&fp=7ac4e10982b144c3a5019ef281c309b4d12e88a1f03b771299a4c5e610293847&addr=192.168.1.42:47900&sas=482915&exp=1796512000".to_string(),
+            qr_payload,
             phone_to_phone_enabled: false,
             peers: vec![
                 MobilePeerSummary {
@@ -693,8 +749,13 @@ impl MobileController {
                     % 900_000
                     + 100_000;
                 st.sas_code = format!("{:03} {:03}", next_num / 1000, next_num % 1000);
-                st.qr_payload = format!(
-                    "konnext://pair?v=1&id=pixel-9-pro-mobile&fp=7ac4e10982b144c3a5019ef281c309b4d12e88a1f03b771299a4c5e610293847&addr=192.168.1.42:47900&sas={next_num:06}&exp=1796512000"
+                let addr: std::net::SocketAddr = ([192, 168, 1, 42], 47900).into();
+                st.qr_payload = build_pair_qr_uri(
+                    "pixel-9-pro-mobile",
+                    SAMPLE_MOBILE_FP,
+                    addr,
+                    &format!("{next_num:06}"),
+                    1_796_512_000,
                 );
                 if let Some(win) = weak.upgrade() {
                     sync_state_to_window(&win, &config.borrow(), &st);

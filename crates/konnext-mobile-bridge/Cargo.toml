@@ -22,12 +22,20 @@ uuid.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+konnext-proto = { version = "0.1.0", path = "../konnext-proto", optional = true }
+konnext-net = { version = "0.1.0", path = "../konnext-net", optional = true }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+konnext-proto = { version = "0.1.0", path = "../konnext-proto" }
+konnext-net = { version = "0.1.0", path = "../konnext-net" }
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 blake3 = { workspace = true, features = ["pure"] }
 
 [features]
+default = []
 bindgen-cli = ["uniffi/cli"]
+proto-wire = ["dep:konnext-proto", "dep:konnext-net"]
 
 [[bin]]
 name = "uniffi-bindgen"
@@ -36,8 +44,6 @@ required-features = ["bindgen-cli"]
 
 [dev-dependencies]
 tempfile.workspace = true
-konnext-proto = { version = "0.1.0", path = "../konnext-proto" }
-konnext-net = { version = "0.1.0", path = "../konnext-net" }
 
 [lints]
 workspace = true

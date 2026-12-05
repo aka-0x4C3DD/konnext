@@ -158,7 +158,7 @@ impl AdbClient {
         expected_blake3: Option<[u8; 32]>,
     ) -> Result<(Vec<String>, [u8; 32]), NetError> {
         validate_adb_serial(serial)?;
-        let (canonical, digest) = validate_canonical_apk(apk_path, expected_blake3)?;
+        let (canonical, _, digest) = verify_apk_blake3(apk_path, expected_blake3)?;
         let path_str = canonical
             .to_str()
             .ok_or_else(|| NetError::UnsafePath("non-UTF8 canonical APK path".into()))?
@@ -374,10 +374,11 @@ fn validate_port_spec(spec: &str) -> Result<(), NetError> {
     )))
 }
 
-fn validate_canonical_apk(
+/// Canonicalize a `.apk` path, enforce size/extension bounds, and compute/verify its BLAKE3 digest.
+pub fn verify_apk_blake3(
     apk_path: &Path,
     expected_blake3: Option<[u8; 32]>,
-) -> Result<(PathBuf, [u8; 32]), NetError> {
+) -> Result<(PathBuf, u64, [u8; 32]), NetError> {
     let raw_str = apk_path.to_string_lossy();
     if raw_str.is_empty() || raw_str.contains('\0') {
         return Err(NetError::UnsafePath("empty or NUL APK path".into()));
@@ -389,7 +390,8 @@ fn validate_canonical_apk(
             "APK path is not a regular file".into(),
         ));
     }
-    if meta.len() == 0 || meta.len() > DEFAULT_AUTO_ACCEPT_CAP_BYTES {
+    let size = meta.len();
+    if size == 0 || size > DEFAULT_AUTO_ACCEPT_CAP_BYTES {
         return Err(NetError::UnsafePath(
             "APK file empty or exceeds maximum transfer cap".into(),
         ));
@@ -414,7 +416,7 @@ fn validate_canonical_apk(
     {
         return Err(NetError::IntegrityMismatch);
     }
-    Ok((canonical, digest))
+    Ok((canonical, size, digest))
 }
 
 /// Decoded USB keyboard event mapped back from [`UsbKeyboardHidEvent`].

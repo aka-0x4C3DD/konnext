@@ -1,14 +1,27 @@
 import Foundation
-
-#if canImport(KonnextMobileBridge)
 import KonnextMobileBridge
-#endif
 
 public enum KonnextIosRuntimeError: Error, Equatable {
     case invalidInput(String)
     case unsafePath(String)
     case ssrfBlocked(String)
     case cryptoFailure(String)
+    case ioFailure(String)
+
+    static func fromBridge(_ err: IosBridgeError) -> KonnextIosRuntimeError {
+        switch err {
+        case .InvalidInput(let message):
+            return .invalidInput(message)
+        case .UnsafePath(let message):
+            return .unsafePath(message)
+        case .SsrfBlocked(let message):
+            return .ssrfBlocked(message)
+        case .Crypto(let message):
+            return .cryptoFailure(message)
+        case .Io(let message):
+            return .ioFailure(message)
+        }
+    }
 }
 
 public struct KonnextPairQrDescriptor: Sendable, Equatable {
@@ -36,10 +49,18 @@ public struct KonnextPairQrDescriptor: Sendable, Equatable {
 public final class KonnextIosRuntime {
     public let deviceId: String
     public let deviceName: String
+    public let nativeBridge: KonnextIosBridge
 
     public init(deviceId: String, deviceName: String) throws {
         guard !deviceId.isEmpty, !deviceName.isEmpty else {
             throw KonnextIosRuntimeError.invalidInput("deviceId and deviceName must be non-empty")
+        }
+        do {
+            self.nativeBridge = try KonnextIosBridge(
+                config: .defaultIos(deviceId: deviceId, deviceName: deviceName)
+            )
+        } catch let err as IosBridgeError {
+            throw KonnextIosRuntimeError.fromBridge(err)
         }
         self.deviceId = deviceId
         self.deviceName = deviceName
@@ -52,25 +73,28 @@ public final class KonnextIosRuntime {
         sasCode: String,
         expiresUnixSecs: UInt64
     ) throws -> KonnextPairQrDescriptor {
-        let fp = fingerprintHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard fp.count == 64, fp.allSatisfy({ $0.isHexDigit }) else {
-            throw KonnextIosRuntimeError.invalidInput("fingerprintHex must be 64 hex chars")
+        do {
+            let bundle = try nativeBridge.buildPairQr(
+                fingerprintHex: fingerprintHex,
+                host: host,
+                port: port,
+                sasCode: sasCode,
+                expiresUnixSecs: expiresUnixSecs
+            )
+            return KonnextPairQrDescriptor(
+                uri: bundle.uri,
+                deviceId: bundle.deviceId,
+                fingerprintHex: bundle.fingerprintHex,
+                sasCode: bundle.sasCode,
+                expiresUnixSecs: bundle.expiresUnixSecs
+            )
+        } catch let err as IosBridgeError {
+            throw KonnextIosRuntimeError.fromBridge(err)
         }
-        guard port > 0, !host.isEmpty, host != "0.0.0.0", host != "::" else {
-            throw KonnextIosRuntimeError.ssrfBlocked("invalid pairing host or port")
-        }
-        guard sasCode.count == 6, sasCode.allSatisfy(\.isASCII), sasCode.allSatisfy(\.isNumber) else {
-            throw KonnextIosRuntimeError.invalidInput("sasCode must be 6 ASCII digits")
-        }
-        let addrPart = host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)"
-        let uri = "konnext://pair?v=1&id=\(deviceId)&fp=\(fp)&addr=\(addrPart)&sas=\(sasCode)&exp=\(expiresUnixSecs)"
-        return KonnextPairQrDescriptor(
-            uri: uri,
-            deviceId: deviceId,
-            fingerprintHex: fp,
-            sasCode: sasCode,
-            expiresUnixSecs: expiresUnixSecs
-        )
+    }
+
+    public func verifySas(lhs: String, rhs: String) -> Bool {
+        (try? nativeBridge.verifySasToken(sasCode: lhs, expectedSasCode: rhs)) ?? false
     }
 
     public static func verifySasConstantTime(lhs: String, rhs: String) -> Bool {

@@ -179,6 +179,13 @@ fn apply_phone_media_apps_event(
             app.phone.session_mut(peer_fp).phonenet_status = status;
             Ok(Task::none())
         }
+        EngineEvent::PhoneNetProxyUpdated {
+            peer_fp,
+            local_addr,
+        } => {
+            app.phone.session_mut(peer_fp).phonenet_proxy_addr = local_addr;
+            Ok(Task::none())
+        }
         EngineEvent::PhoneQuietAutoMountUpdated { peer_fp, enabled } => {
             app.phone.session_mut(peer_fp).quiet_auto_mount = enabled;
             Ok(Task::none())

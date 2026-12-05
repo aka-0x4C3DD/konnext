@@ -1,5 +1,10 @@
 // swift-tools-version: 5.10
+import Foundation
 import PackageDescription
+
+let packageDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+let rustTargetDir = ProcessInfo.processInfo.environment["KONNEXT_RUST_LIB_DIR"]
+    ?? packageDir.appendingPathComponent("../../target/debug").standardized.path
 
 let package = Package(
     name: "KonnextIos",
@@ -19,9 +24,23 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "KonnextMobileBridgeFFI",
+            path: "Sources/KonnextMobileBridgeFFI",
+            publicHeadersPath: "include"
+        ),
+        .target(
             name: "KonnextMobileBridge",
+            dependencies: ["KonnextMobileBridgeFFI"],
             path: "Sources/KonnextMobileBridge",
-            exclude: ["README.md"]
+            exclude: ["README.md"],
+            linkerSettings: [
+                .unsafeFlags([
+                    "-L\(rustTargetDir)",
+                    "-lkonnext_mobile_bridge",
+                    "-Xlinker", "-rpath",
+                    "-Xlinker", rustTargetDir,
+                ])
+            ]
         ),
         .target(
             name: "KonnextIos",

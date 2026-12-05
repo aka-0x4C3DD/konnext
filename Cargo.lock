@@ -4801,6 +4801,7 @@ dependencies = [
  "konnext-net",
  "konnext-platform",
  "konnext-proto",
+ "png 0.18.1",
  "serde",
  "serde_json",
  "tempfile",

@@ -5,31 +5,34 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::future::Future;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::process::Command;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use konnext_net::phonenet::{PhoneNetExitForwarder, PhoneNetLocalProxy, PhoneNetSsrfPolicy};
+use konnext_net::usb_adb::{AdbClient, AdbDeviceEntry, UsbKeyboardPassthrough, verify_apk_blake3};
 use konnext_platform::audio_media::{control_now_playing, list_now_playing};
 use konnext_platform::shared_root::SharedRoot;
 use konnext_proto::identity::CertFingerprint;
 use konnext_proto::media::{MprisAction, MprisControlCommand, MprisNowPlaying};
-use konnext_proto::message::{DEFAULT_AUTO_ACCEPT_CAP_BYTES, Envelope, PeerOs};
+use konnext_proto::message::{Envelope, PeerOs};
 use konnext_proto::mobile::{
     ApkPushOffer, CallActionCommand, CallLogEntry, CallState, CallStateEvent,
     LaunchPhoneAppCommand, MAX_CALL_LOG_ENTRIES, MAX_PHONE_APPS, MAX_PHONENET_TUNNELS,
     MAX_PHOTO_GALLERY_ITEMS, MAX_SMS_MESSAGES_PER_PAGE, MAX_SMS_THREADS_PER_PAGE,
     MessagingAppReply, MobileApkFlavor, MobilePeerProfile, PhoneAppInfo, PhoneNetClose,
-    PhoneNetData, PhoneNetOpen, PhoneNetStatus, PhoneStorageSummary, PhoneTouchEvent,
-    PhotoBackupDeltaRequest, PhotoBackupManifest, PhotoGalleryPage, PhotoItemMeta,
-    PhotoThumbnailChunk, SendSmsCommand, SmsMessageEntry, SmsThreadSummary, UsbKeyboardHidEvent,
-    WirelessDebugPairSpec,
+    PhoneNetOpen, PhoneNetStatus, PhoneStorageSummary, PhoneTouchEvent, PhotoBackupDeltaRequest,
+    PhotoBackupManifest, PhotoGalleryPage, PhotoItemMeta, PhotoThumbnailChunk, SendSmsCommand,
+    SmsMessageEntry, SmsThreadSummary, UsbKeyboardHidEvent, WirelessDebugPairSpec,
 };
 use konnext_proto::{Capability, CapabilitySet};
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use crate::engine::{EngineEvent, PeerSession};
 use crate::error::CoreError;
 
 pub const PHONE_SCREEN_MIN_ZOOM: f32 = 1.0;
@@ -52,11 +55,7 @@ pub const fn is_phone_os(os: PeerOs) -> bool {
 /// Validates and normalizes an ISO keyboard layout tag (`"US"`, `"DE"`, etc.).
 #[must_use]
 pub fn is_supported_usb_iso_layout(layout: &str) -> bool {
-    !layout.is_empty()
-        && layout.len() <= konnext_proto::mobile::MAX_ISO_LAYOUT_BYTES
-        && layout
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    UsbKeyboardPassthrough::validate_iso_layout(layout).is_ok()
 }
 
 fn is_safe_segment(s: &str) -> bool {
@@ -508,6 +507,8 @@ impl CallMediaDriver for DefaultCallMediaDriver {
     }
 }
 
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
 pub trait PhoneNetDriver: Send + Sync {
     fn authorize_open(
         &self,
@@ -536,16 +537,62 @@ pub trait PhoneNetDriver: Send + Sync {
 
     fn status(&self, peer_fp: CertFingerprint) -> PhoneNetStatus;
 
+    fn proxy_addr(&self, peer_fp: CertFingerprint) -> Option<SocketAddr>;
+
     fn teardown_peer(&self, peer_fp: CertFingerprint);
+
+    fn start_local_proxy(
+        &self,
+        peer_fp: CertFingerprint,
+        sess: PeerSession,
+        ev_tx: mpsc::UnboundedSender<EngineEvent>,
+    ) -> BoxFuture<'_, Result<(SocketAddr, PhoneNetStatus), CoreError>>;
+
+    fn route_inbound(
+        &self,
+        peer_fp: CertFingerprint,
+        granted: CapabilitySet,
+        cellular_connected: bool,
+        env: Envelope,
+        sess: PeerSession,
+        ev_tx: mpsc::UnboundedSender<EngineEvent>,
+    ) -> BoxFuture<'_, Result<Option<PhoneNetStatus>, CoreError>>;
+
+    fn sync_caps_async(
+        &self,
+        peer_fp: CertFingerprint,
+        caps: CapabilitySet,
+    ) -> BoxFuture<'_, PhoneNetStatus>;
+
+    fn teardown_peer_async(&self, peer_fp: CertFingerprint) -> BoxFuture<'_, PhoneNetStatus>;
 }
 
-#[derive(Debug, Default)]
+struct ProxyRuntimeHandle {
+    local_addr: SocketAddr,
+    inbound_tx: mpsc::Sender<Envelope>,
+    proxy: Option<PhoneNetLocalProxy>,
+    pump_task: JoinHandle<()>,
+}
+
+struct ExitRuntimeHandle {
+    caps: Arc<RwLock<CapabilitySet>>,
+    inbound_tx: mpsc::Sender<Envelope>,
+    outbound_tx: mpsc::Sender<Envelope>,
+    forwarder: Option<PhoneNetExitForwarder>,
+    pump_task: JoinHandle<()>,
+}
+
+#[derive(Default)]
 struct PeerNetTunnelBook {
     active: bool,
     cellular_connected: bool,
     streams: HashSet<Uuid>,
+    proxy_streams: HashSet<Uuid>,
+    exit_streams: HashSet<Uuid>,
     bytes_tx: u64,
     bytes_rx: u64,
+    proxy: Option<ProxyRuntimeHandle>,
+    exit: Option<ExitRuntimeHandle>,
 }
 
 impl PeerNetTunnelBook {
@@ -558,67 +605,232 @@ impl PeerNetTunnelBook {
             bytes_rx: self.bytes_rx,
         }
     }
-}
 
-#[derive(Debug, Default)]
-pub struct DefaultPhoneNetDriver {
-    peers: Mutex<HashMap<CertFingerprint, PeerNetTunnelBook>>,
-}
-
-impl DefaultPhoneNetDriver {
-    fn lock_peers(&self) -> std::sync::MutexGuard<'_, HashMap<CertFingerprint, PeerNetTunnelBook>> {
-        self.peers.lock().unwrap_or_else(PoisonError::into_inner)
+    fn take_runtimes(&mut self) -> (Option<ProxyRuntimeHandle>, Option<ExitRuntimeHandle>) {
+        (self.proxy.take(), self.exit.take())
     }
 }
 
-fn is_forbidden_ssrf_v4(v4: std::net::Ipv4Addr) -> bool {
-    v4.is_loopback()
-        || v4.is_private()
-        || v4.is_link_local()
-        || v4.is_unspecified()
-        || v4.is_broadcast()
-        || v4.is_multicast()
-        || v4.octets()[0] == 0
+#[derive(Debug, Clone)]
+pub struct DefaultPhoneNetDriver {
+    ssrf_policy: PhoneNetSsrfPolicy,
+    peers: Arc<Mutex<HashMap<CertFingerprint, PeerNetTunnelBook>>>,
 }
 
-fn is_forbidden_ssrf_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_forbidden_ssrf_v4(v4),
-        IpAddr::V6(v6) => {
-            if v6.to_ipv4_mapped().is_some_and(is_forbidden_ssrf_v4)
-                || v6.to_ipv4().is_some_and(is_forbidden_ssrf_v4)
-            {
-                return true;
+impl std::fmt::Debug for PeerNetTunnelBook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PeerNetTunnelBook")
+            .field("active", &self.active)
+            .field("cellular_connected", &self.cellular_connected)
+            .field("streams", &self.streams.len())
+            .field("bytes_tx", &self.bytes_tx)
+            .field("bytes_rx", &self.bytes_rx)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for DefaultPhoneNetDriver {
+    fn default() -> Self {
+        Self::with_ssrf_policy(PhoneNetSsrfPolicy::strict())
+    }
+}
+
+impl DefaultPhoneNetDriver {
+    #[must_use]
+    pub fn with_ssrf_policy(ssrf_policy: PhoneNetSsrfPolicy) -> Self {
+        Self {
+            ssrf_policy,
+            peers: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn lock_peers(&self) -> std::sync::MutexGuard<'_, HashMap<CertFingerprint, PeerNetTunnelBook>> {
+        self.peers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn record_outbound_proxy_frame(
+        peers: &Arc<Mutex<HashMap<CertFingerprint, PeerNetTunnelBook>>>,
+        peer_fp: CertFingerprint,
+        env: &Envelope,
+    ) -> PhoneNetStatus {
+        let mut guard = peers.lock().unwrap_or_else(PoisonError::into_inner);
+        let book = guard.entry(peer_fp).or_default();
+        match env {
+            Envelope::PhoneNetOpen(open) => {
+                if book.streams.len() < usize::from(MAX_PHONENET_TUNNELS) {
+                    book.proxy_streams.insert(open.stream_id);
+                    book.streams.insert(open.stream_id);
+                }
+                book.active = true;
             }
-            let seg0 = v6.segments()[0];
-            v6.is_loopback()
-                || v6.is_unspecified()
-                || v6.is_multicast()
-                || (seg0 & 0xffc0) == 0xfe80
-                || (seg0 & 0xfec0) == 0xfec0
-                || (seg0 & 0xfe00) == 0xfc00
+            Envelope::PhoneNetData(data) => {
+                book.bytes_tx = book
+                    .bytes_tx
+                    .saturating_add(u64::try_from(data.data.len()).unwrap_or(0));
+            }
+            Envelope::PhoneNetClose(close) => {
+                book.proxy_streams.remove(&close.stream_id);
+                book.streams.remove(&close.stream_id);
+            }
+            _ => {}
+        }
+        book.to_status()
+    }
+
+    fn record_outbound_exit_frame(
+        peers: &Arc<Mutex<HashMap<CertFingerprint, PeerNetTunnelBook>>>,
+        peer_fp: CertFingerprint,
+        env: &Envelope,
+    ) -> PhoneNetStatus {
+        let mut guard = peers.lock().unwrap_or_else(PoisonError::into_inner);
+        let book = guard.entry(peer_fp).or_default();
+        match env {
+            Envelope::PhoneNetData(data) => {
+                book.bytes_rx = book
+                    .bytes_rx
+                    .saturating_add(u64::try_from(data.data.len()).unwrap_or(0));
+            }
+            Envelope::PhoneNetClose(close) => {
+                book.exit_streams.remove(&close.stream_id);
+                book.streams.remove(&close.stream_id);
+            }
+            Envelope::PhoneNetStatus(st) => {
+                book.active = st.active;
+                book.cellular_connected = st.cellular_connected;
+            }
+            _ => {}
+        }
+        book.to_status()
+    }
+
+    async fn shutdown_runtimes(
+        proxy_opt: Option<ProxyRuntimeHandle>,
+        exit_opt: Option<ExitRuntimeHandle>,
+    ) {
+        if let Some(mut p) = proxy_opt {
+            p.pump_task.abort();
+            let _ = p.pump_task.await;
+            if let Some(proxy) = p.proxy.take() {
+                proxy.shutdown().await;
+            }
+        }
+        if let Some(mut e) = exit_opt {
+            if let Some(fwd) = e.forwarder.as_ref() {
+                fwd.enforce_capabilities(&e.outbound_tx).await;
+            }
+            e.pump_task.abort();
+            let _ = e.pump_task.await;
+            if let Some(fwd) = e.forwarder.take() {
+                fwd.shutdown().await;
+            }
         }
     }
 }
 
-fn is_forbidden_ssrf_host(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    let unbracketed = trimmed
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(trimmed);
-    let host_lc = unbracketed.trim_end_matches('.').to_ascii_lowercase();
-    if matches!(
-        host_lc.as_str(),
-        "localhost" | "localhost.localdomain" | "ip6-localhost" | "ip6-loopback"
-    ) || host_lc.ends_with(".localhost")
-        || host_lc.ends_with(".localhost.localdomain")
-    {
-        return true;
+enum PhoneNetRouteTarget {
+    Proxy(mpsc::Sender<Envelope>, PhoneNetStatus),
+    ExitOpen(PhoneNetOpen),
+    ExitForward(Option<mpsc::Sender<Envelope>>, PhoneNetStatus),
+    StatusOnly(Option<mpsc::Sender<Envelope>>, PhoneNetStatus),
+    Ignored,
+}
+
+fn classify_inbound_phonenet(book: &mut PeerNetTunnelBook, env: &Envelope) -> PhoneNetRouteTarget {
+    match env {
+        Envelope::PhoneNetStatus(st) => {
+            book.cellular_connected = st.cellular_connected;
+            if book.proxy.is_none() && book.exit.is_none() {
+                book.active = st.active;
+            }
+            let proxy_tx = book.proxy.as_ref().map(|p| p.inbound_tx.clone());
+            PhoneNetRouteTarget::StatusOnly(proxy_tx, book.to_status())
+        }
+        Envelope::PhoneNetData(data) => {
+            let to_proxy = book.proxy_streams.contains(&data.stream_id)
+                || (book.proxy.is_some() && !book.exit_streams.contains(&data.stream_id));
+            if to_proxy && let Some(proxy) = book.proxy.as_ref() {
+                book.bytes_rx = book
+                    .bytes_rx
+                    .saturating_add(u64::try_from(data.data.len()).unwrap_or(0));
+                PhoneNetRouteTarget::Proxy(proxy.inbound_tx.clone(), book.to_status())
+            } else {
+                book.bytes_tx = book
+                    .bytes_tx
+                    .saturating_add(u64::try_from(data.data.len()).unwrap_or(0));
+                let exit_tx = book.exit.as_ref().map(|e| e.inbound_tx.clone());
+                PhoneNetRouteTarget::ExitForward(exit_tx, book.to_status())
+            }
+        }
+        Envelope::PhoneNetClose(close) => {
+            let to_proxy = book.proxy_streams.contains(&close.stream_id)
+                || (book.proxy.is_some() && !book.exit_streams.contains(&close.stream_id));
+            if to_proxy && let Some(proxy) = book.proxy.as_ref() {
+                book.proxy_streams.remove(&close.stream_id);
+                book.streams.remove(&close.stream_id);
+                PhoneNetRouteTarget::Proxy(proxy.inbound_tx.clone(), book.to_status())
+            } else {
+                book.exit_streams.remove(&close.stream_id);
+                book.streams.remove(&close.stream_id);
+                let exit_tx = book.exit.as_ref().map(|e| e.inbound_tx.clone());
+                PhoneNetRouteTarget::ExitForward(exit_tx, book.to_status())
+            }
+        }
+        Envelope::PhoneNetOpen(open) => {
+            book.active = true;
+            book.exit_streams.insert(open.stream_id);
+            book.streams.insert(open.stream_id);
+            PhoneNetRouteTarget::ExitOpen(open.clone())
+        }
+        _ => PhoneNetRouteTarget::Ignored,
     }
-    unbracketed
-        .parse::<IpAddr>()
-        .is_ok_and(is_forbidden_ssrf_ip)
+}
+
+fn open_or_reuse_exit_forwarder(
+    peers: &Arc<Mutex<HashMap<CertFingerprint, PeerNetTunnelBook>>>,
+    peer_fp: CertFingerprint,
+    granted: CapabilitySet,
+    policy: PhoneNetSsrfPolicy,
+    cellular_connected: bool,
+    sess: PeerSession,
+    ev_tx: mpsc::UnboundedSender<EngineEvent>,
+) -> (mpsc::Sender<Envelope>, PhoneNetStatus) {
+    let mut guard = peers.lock().unwrap_or_else(PoisonError::into_inner);
+    let book = guard.entry(peer_fp).or_default();
+    if let Some(exit) = book.exit.as_ref() {
+        if let Ok(mut w) = exit.caps.write() {
+            *w = granted;
+        }
+        return (exit.inbound_tx.clone(), book.to_status());
+    }
+    let caps_lock = Arc::new(RwLock::new(granted));
+    let (exit_in_tx, exit_in_rx) = mpsc::channel::<Envelope>(128);
+    let (exit_out_tx, mut exit_out_rx) = mpsc::channel::<Envelope>(128);
+    let forwarder = PhoneNetExitForwarder::spawn(
+        Arc::clone(&caps_lock),
+        policy,
+        cellular_connected,
+        exit_in_rx,
+        exit_out_tx.clone(),
+    );
+    let peers_pump = Arc::clone(peers);
+    let pump_task = tokio::spawn(async move {
+        while let Some(out_env) = exit_out_rx.recv().await {
+            let status =
+                DefaultPhoneNetDriver::record_outbound_exit_frame(&peers_pump, peer_fp, &out_env);
+            let _ = ev_tx.send(EngineEvent::PhoneNetStatusUpdated { peer_fp, status });
+            if sess.send_control(&out_env).await.is_err() {
+                break;
+            }
+        }
+    });
+    book.exit = Some(ExitRuntimeHandle {
+        caps: caps_lock,
+        inbound_tx: exit_in_tx.clone(),
+        outbound_tx: exit_out_tx,
+        forwarder: Some(forwarder),
+        pump_task,
+    });
+    (exit_in_tx, book.to_status())
 }
 
 impl PhoneNetDriver for DefaultPhoneNetDriver {
@@ -630,15 +842,14 @@ impl PhoneNetDriver for DefaultPhoneNetDriver {
     ) -> Result<(), CoreError> {
         granted.require(Capability::PhoneNet)?;
         open.validate()?;
-        if is_forbidden_ssrf_host(&open.target_host) {
-            return Err(CoreError::Io(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!(
-                    "PhoneNet SSRF guard rejected target host {}",
-                    open.target_host
-                ),
-            )));
-        }
+        self.ssrf_policy
+            .check_host_literal(&open.target_host, open.target_port)
+            .map_err(|e| {
+                CoreError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    e.to_string(),
+                ))
+            })?;
         let guard = self.lock_peers();
         if let Some(book) = guard.get(&peer_fp)
             && !book.streams.contains(&open.stream_id)
@@ -699,17 +910,32 @@ impl PhoneNetDriver for DefaultPhoneNetDriver {
         let mut guard = self.lock_peers();
         let book = guard.entry(peer_fp).or_default();
         book.streams.remove(&stream_id);
+        book.proxy_streams.remove(&stream_id);
+        book.exit_streams.remove(&stream_id);
         book.to_status()
     }
 
     fn set_enabled(&self, peer_fp: CertFingerprint, enabled: bool) -> PhoneNetStatus {
-        let mut guard = self.lock_peers();
-        let book = guard.entry(peer_fp).or_default();
-        book.active = enabled;
-        if !enabled {
-            book.streams.clear();
+        let (st, to_stop) = {
+            let mut guard = self.lock_peers();
+            let book = guard.entry(peer_fp).or_default();
+            book.active = enabled;
+            let to_stop = if enabled {
+                (None, None)
+            } else {
+                book.streams.clear();
+                book.proxy_streams.clear();
+                book.exit_streams.clear();
+                book.take_runtimes()
+            };
+            (book.to_status(), to_stop)
+        };
+        if (to_stop.0.is_some() || to_stop.1.is_some())
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn(Self::shutdown_runtimes(to_stop.0, to_stop.1));
         }
-        book.to_status()
+        st
     }
 
     fn status(&self, peer_fp: CertFingerprint) -> PhoneNetStatus {
@@ -725,8 +951,201 @@ impl PhoneNetDriver for DefaultPhoneNetDriver {
         )
     }
 
+    fn proxy_addr(&self, peer_fp: CertFingerprint) -> Option<SocketAddr> {
+        self.lock_peers()
+            .get(&peer_fp)
+            .and_then(|b| b.proxy.as_ref().map(|p| p.local_addr))
+    }
+
     fn teardown_peer(&self, peer_fp: CertFingerprint) {
-        self.lock_peers().remove(&peer_fp);
+        let taken = self
+            .lock_peers()
+            .remove(&peer_fp)
+            .map(|mut b| b.take_runtimes());
+        if let Some((p, e)) = taken
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn(Self::shutdown_runtimes(p, e));
+        }
+    }
+
+    fn start_local_proxy(
+        &self,
+        peer_fp: CertFingerprint,
+        sess: PeerSession,
+        ev_tx: mpsc::UnboundedSender<EngineEvent>,
+    ) -> BoxFuture<'_, Result<(SocketAddr, PhoneNetStatus), CoreError>> {
+        let peers = Arc::clone(&self.peers);
+        Box::pin(async move {
+            let prev_proxy = {
+                let mut guard = peers.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.get_mut(&peer_fp).and_then(|b| b.proxy.take())
+            };
+            Self::shutdown_runtimes(prev_proxy, None).await;
+
+            let (proxy_out_tx, mut proxy_out_rx) = mpsc::channel::<Envelope>(128);
+            let (proxy_in_tx, proxy_in_rx) = mpsc::channel::<Envelope>(128);
+            let proxy = PhoneNetLocalProxy::spawn(
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+                proxy_out_tx,
+                proxy_in_rx,
+            )
+            .await
+            .map_err(|e| CoreError::Io(io::Error::other(e.to_string())))?;
+            let local_addr = proxy.local_addr();
+
+            let peers_pump = Arc::clone(&peers);
+            let pump_task = tokio::spawn(async move {
+                while let Some(env) = proxy_out_rx.recv().await {
+                    let status = Self::record_outbound_proxy_frame(&peers_pump, peer_fp, &env);
+                    let _ = ev_tx.send(EngineEvent::PhoneNetStatusUpdated { peer_fp, status });
+                    if sess.send_control(&env).await.is_err() {
+                        break;
+                    }
+                }
+            });
+
+            let status = {
+                let mut guard = peers.lock().unwrap_or_else(PoisonError::into_inner);
+                let book = guard.entry(peer_fp).or_default();
+                book.active = true;
+                book.proxy = Some(ProxyRuntimeHandle {
+                    local_addr,
+                    inbound_tx: proxy_in_tx,
+                    proxy: Some(proxy),
+                    pump_task,
+                });
+                book.to_status()
+            };
+            Ok((local_addr, status))
+        })
+    }
+
+    fn route_inbound(
+        &self,
+        peer_fp: CertFingerprint,
+        granted: CapabilitySet,
+        cellular_connected: bool,
+        env: Envelope,
+        sess: PeerSession,
+        ev_tx: mpsc::UnboundedSender<EngineEvent>,
+    ) -> BoxFuture<'_, Result<Option<PhoneNetStatus>, CoreError>> {
+        let peers = Arc::clone(&self.peers);
+        let policy = self.ssrf_policy.clone();
+        Box::pin(async move {
+            if let Envelope::PhoneNetOpen(ref open) = env {
+                if let Err(err) = self.authorize_open(peer_fp, granted, open) {
+                    let _ = sess
+                        .send_control(&Envelope::PhoneNetClose(PhoneNetClose {
+                            stream_id: open.stream_id,
+                            reason: Some(err.to_string()),
+                        }))
+                        .await;
+                    return Err(err);
+                }
+            } else {
+                granted.require(Capability::PhoneNet)?;
+            }
+
+            let target = {
+                let mut guard = peers.lock().unwrap_or_else(PoisonError::into_inner);
+                let book = guard.entry(peer_fp).or_default();
+                classify_inbound_phonenet(book, &env)
+            };
+
+            match target {
+                PhoneNetRouteTarget::Ignored => Ok(None),
+                PhoneNetRouteTarget::StatusOnly(proxy_tx, st) => {
+                    if let Some(tx) = proxy_tx {
+                        let _ = tx.send(env).await;
+                    }
+                    Ok(Some(st))
+                }
+                PhoneNetRouteTarget::Proxy(tx, st)
+                | PhoneNetRouteTarget::ExitForward(Some(tx), st) => {
+                    let _ = tx.send(env).await;
+                    Ok(Some(st))
+                }
+                PhoneNetRouteTarget::ExitForward(None, _) => Err(CoreError::Io(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "unsolicited PhoneNet frame for unknown exit stream",
+                ))),
+                PhoneNetRouteTarget::ExitOpen(open) => {
+                    let (exit_tx, st) = open_or_reuse_exit_forwarder(
+                        &peers,
+                        peer_fp,
+                        granted,
+                        policy,
+                        cellular_connected,
+                        sess,
+                        ev_tx,
+                    );
+                    let _ = exit_tx.send(Envelope::PhoneNetOpen(open)).await;
+                    Ok(Some(st))
+                }
+            }
+        })
+    }
+
+    fn sync_caps_async(
+        &self,
+        peer_fp: CertFingerprint,
+        caps: CapabilitySet,
+    ) -> BoxFuture<'_, PhoneNetStatus> {
+        let peers = Arc::clone(&self.peers);
+        Box::pin(async move {
+            let (taken, st) = {
+                let mut guard = peers.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(book) = guard.get_mut(&peer_fp) else {
+                    return PhoneNetStatus {
+                        active: false,
+                        cellular_connected: false,
+                        active_tunnels: 0,
+                        bytes_tx: 0,
+                        bytes_rx: 0,
+                    };
+                };
+                if let Some(exit) = book.exit.as_ref()
+                    && let Ok(mut w) = exit.caps.write()
+                {
+                    *w = caps;
+                }
+                if caps.contains(Capability::PhoneNet) {
+                    (None, book.to_status())
+                } else {
+                    book.active = false;
+                    book.streams.clear();
+                    book.proxy_streams.clear();
+                    book.exit_streams.clear();
+                    let runtimes = book.take_runtimes();
+                    (Some(runtimes), book.to_status())
+                }
+            };
+            if let Some((proxy_opt, exit_opt)) = taken {
+                Self::shutdown_runtimes(proxy_opt, exit_opt).await;
+            }
+            st
+        })
+    }
+
+    fn teardown_peer_async(&self, peer_fp: CertFingerprint) -> BoxFuture<'_, PhoneNetStatus> {
+        let peers = Arc::clone(&self.peers);
+        Box::pin(async move {
+            let taken = {
+                let mut guard = peers.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.remove(&peer_fp).map(|mut b| b.take_runtimes())
+            };
+            if let Some((proxy_opt, exit_opt)) = taken {
+                Self::shutdown_runtimes(proxy_opt, exit_opt).await;
+            }
+            PhoneNetStatus {
+                active: false,
+                cellular_connected: false,
+                active_tunnels: 0,
+                bytes_tx: 0,
+                bytes_rx: 0,
+            }
+        })
     }
 }
 
@@ -743,6 +1162,10 @@ pub trait UsbAdbDriver: Send + Sync {
         port: u16,
     ) -> Pin<Box<dyn Future<Output = Result<String, CoreError>> + Send + '_>>;
 
+    fn devices(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<AdbDeviceEntry>, CoreError>> + Send + '_>>;
+
     fn stage_apk_offer(
         &self,
         apk_path: &Path,
@@ -751,48 +1174,23 @@ pub trait UsbAdbDriver: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<ApkPushOffer, CoreError>> + Send + '_>>;
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct DefaultUsbAdbDriver {
-    adb_bin: String,
-}
-
-impl Default for DefaultUsbAdbDriver {
-    fn default() -> Self {
-        Self {
-            adb_bin: "adb".to_string(),
-        }
-    }
+    client: AdbClient,
 }
 
 impl DefaultUsbAdbDriver {
     #[must_use]
     pub fn with_adb_binary(adb_bin: impl Into<String>) -> Self {
         Self {
-            adb_bin: adb_bin.into(),
+            client: AdbClient::default().with_adb_bin(PathBuf::from(adb_bin.into())),
         }
     }
-}
 
-fn validate_pairing_code(code: &str) -> Result<&str, CoreError> {
-    let trimmed = code.trim();
-    if trimmed.len() != 6 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(CoreError::Io(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Android wireless debugging pairing code must be 6 digits",
-        )));
+    #[must_use]
+    pub fn with_client(client: AdbClient) -> Self {
+        Self { client }
     }
-    Ok(trimmed)
-}
-
-fn validate_host_port_for_adb(host: &str, port: u16) -> Result<String, CoreError> {
-    let spec = WirelessDebugPairSpec {
-        host: host.trim().to_string(),
-        port,
-        pairing_port: None,
-        service_name: "adb".to_string(),
-    };
-    spec.validate()?;
-    Ok(format!("{}:{}", spec.host, spec.port))
 }
 
 impl UsbAdbDriver for DefaultUsbAdbDriver {
@@ -802,37 +1200,21 @@ impl UsbAdbDriver for DefaultUsbAdbDriver {
         pairing_code: &str,
     ) -> Pin<Box<dyn Future<Output = Result<String, CoreError>> + Send + '_>> {
         let spec = spec.clone();
-        let code = pairing_code.to_string();
-        let bin = self.adb_bin.clone();
+        let code = pairing_code.trim().to_string();
+        let client = self.client.clone();
         Box::pin(async move {
             spec.validate()?;
             let pair_port = spec.pairing_port.unwrap_or(spec.port);
-            let target = validate_host_port_for_adb(&spec.host, pair_port)?;
-            let code = validate_pairing_code(&code)?.to_string();
-            tokio::task::spawn_blocking(move || {
-                let out = Command::new(&bin)
-                    .arg("pair")
-                    .arg(&target)
-                    .arg(&code)
-                    .output()
-                    .map_err(CoreError::Io)?;
-                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                if out.status.success() {
-                    Ok(if stdout.is_empty() {
-                        format!("Paired with {target}")
-                    } else {
-                        stdout
-                    })
-                } else {
-                    let msg = if stderr.is_empty() { stdout } else { stderr };
-                    Err(CoreError::Io(io::Error::other(format!(
-                        "adb pair failed: {msg}"
-                    ))))
-                }
+            let out = client
+                .pair(spec.host.trim(), pair_port, &code)
+                .await
+                .map_err(|e| CoreError::Io(io::Error::other(e.to_string())))?;
+            let trimmed = out.trim();
+            Ok(if trimmed.is_empty() {
+                format!("Paired with {}:{pair_port}", spec.host.trim())
+            } else {
+                trimmed.to_string()
             })
-            .await
-            .map_err(|e| CoreError::Io(io::Error::other(e.to_string())))?
         })
     }
 
@@ -841,33 +1223,36 @@ impl UsbAdbDriver for DefaultUsbAdbDriver {
         host: &str,
         port: u16,
     ) -> Pin<Box<dyn Future<Output = Result<String, CoreError>> + Send + '_>> {
-        let host = host.to_string();
-        let bin = self.adb_bin.clone();
+        let host = host.trim().to_string();
+        let client = self.client.clone();
         Box::pin(async move {
-            let target = validate_host_port_for_adb(&host, port)?;
-            tokio::task::spawn_blocking(move || {
-                let out = Command::new(&bin)
-                    .arg("connect")
-                    .arg(&target)
-                    .output()
-                    .map_err(CoreError::Io)?;
-                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                if out.status.success() && !stdout.to_ascii_lowercase().contains("cannot connect") {
-                    Ok(if stdout.is_empty() {
-                        format!("Connected to {target}")
-                    } else {
-                        stdout
-                    })
-                } else {
-                    let msg = if stderr.is_empty() { stdout } else { stderr };
-                    Err(CoreError::Io(io::Error::other(format!(
-                        "adb connect failed: {msg}"
-                    ))))
-                }
+            let out = client
+                .connect(&host, port)
+                .await
+                .map_err(|e| CoreError::Io(io::Error::other(e.to_string())))?;
+            let trimmed = out.trim();
+            if trimmed.to_ascii_lowercase().contains("cannot connect") {
+                return Err(CoreError::Io(io::Error::other(format!(
+                    "adb connect failed: {trimmed}"
+                ))));
+            }
+            Ok(if trimmed.is_empty() {
+                format!("Connected to {host}:{port}")
+            } else {
+                trimmed.to_string()
             })
-            .await
-            .map_err(|e| CoreError::Io(io::Error::other(e.to_string())))?
+        })
+    }
+
+    fn devices(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<AdbDeviceEntry>, CoreError>> + Send + '_>> {
+        let client = self.client.clone();
+        Box::pin(async move {
+            client
+                .devices_l()
+                .await
+                .map_err(|e| CoreError::Io(io::Error::other(e.to_string())))
         })
     }
 
@@ -882,32 +1267,10 @@ impl UsbAdbDriver for DefaultUsbAdbDriver {
         let ver = version_name.to_string();
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
-                let canonical = fs::canonicalize(&path)?;
-                let meta = fs::metadata(&canonical)?;
-                if !meta.is_file() {
-                    return Err(CoreError::Io(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "selected APK path is not a regular file",
-                    )));
-                }
-                let ext_ok = canonical
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("apk"));
-                if !ext_ok {
-                    return Err(CoreError::Io(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "selected package file must have a .apk extension",
-                    )));
-                }
-                let size = meta.len();
-                if size == 0 || size > DEFAULT_AUTO_ACCEPT_CAP_BYTES {
-                    return Err(CoreError::Io(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "APK size is empty or exceeds transfer cap",
-                    )));
-                }
-                let blake3_hash = hash_file(&canonical)?;
+                let (_canonical, size, blake3_hash) =
+                    verify_apk_blake3(&path, None).map_err(|e| {
+                        CoreError::Io(io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))
+                    })?;
                 let offer = ApkPushOffer {
                     package_name: pkg,
                     version_name: ver,
@@ -1038,6 +1401,7 @@ pub struct PhoneSessionState {
     pub staged_apk: Option<ApkPushOffer>,
     pub wireless_debug: WirelessDebugWizardState,
     pub phonenet_status: PhoneNetStatus,
+    pub phonenet_proxy_addr: Option<SocketAddr>,
     pub usb_iso_layout: String,
 }
 
@@ -1072,6 +1436,7 @@ impl Default for PhoneSessionState {
                 bytes_tx: 0,
                 bytes_rx: 0,
             },
+            phonenet_proxy_addr: None,
             usb_iso_layout: "US".to_string(),
         }
     }
@@ -1102,6 +1467,7 @@ impl PhoneSessionState {
                 bytes_tx: 0,
                 bytes_rx: 0,
             };
+            self.phonenet_proxy_addr = None;
         }
         if !caps.contains(Capability::Files) {
             self.photos.clear();
@@ -1272,9 +1638,7 @@ impl PhoneManager {
         phonenet: &dyn PhoneNetDriver,
         call_media: &dyn CallMediaDriver,
     ) {
-        if !caps.contains(Capability::PhoneNet) {
-            phonenet.teardown_peer(peer_fp);
-        }
+        let _ = phonenet.sync_caps_async(peer_fp, caps).await;
         if !caps.contains(Capability::Telephony) {
             self.call_media
                 .resume_peer_if_paused(peer_fp, call_media)
@@ -1291,33 +1655,21 @@ impl PhoneManager {
         phonenet: &dyn PhoneNetDriver,
         call_media: &dyn CallMediaDriver,
     ) {
-        phonenet.teardown_peer(peer_fp);
+        let _ = phonenet.teardown_peer_async(peer_fp).await;
         self.call_media
             .resume_peer_if_paused(peer_fp, call_media)
             .await;
         self.sessions.remove(&peer_fp);
     }
 
-    pub(crate) fn apply_phonenet_close(
-        &mut self,
-        peer_fp: CertFingerprint,
-        close: &PhoneNetClose,
-        phonenet: &dyn PhoneNetDriver,
-    ) -> PhoneNetStatus {
-        let st = phonenet.close_tunnel(peer_fp, close.stream_id);
-        self.session_mut(peer_fp).phonenet_status = st;
-        st
-    }
-
-    pub(crate) fn apply_phonenet_data(
-        &mut self,
-        peer_fp: CertFingerprint,
-        data: &PhoneNetData,
-        phonenet: &dyn PhoneNetDriver,
-    ) -> Result<PhoneNetStatus, CoreError> {
-        let st = phonenet.record_traffic(peer_fp, data.stream_id, 0, data.data.len() as u64)?;
-        self.session_mut(peer_fp).phonenet_status = st;
-        Ok(st)
+    pub(crate) fn encode_usb_key(
+        scancode: u32,
+        modifiers: u8,
+        pressed: bool,
+        iso_layout: &str,
+    ) -> Result<UsbKeyboardHidEvent, CoreError> {
+        UsbKeyboardPassthrough::encode_event(scancode, modifiers, pressed, iso_layout)
+            .map_err(|e| CoreError::Io(io::Error::new(io::ErrorKind::InvalidInput, e.to_string())))
     }
 
     pub(crate) fn sanitize_call_action(cmd: &CallActionCommand) -> Result<(), CoreError> {
@@ -1337,6 +1689,8 @@ impl PhoneManager {
     }
 
     pub(crate) fn sanitize_usb_hid(ev: &UsbKeyboardHidEvent) -> Result<(), CoreError> {
-        ev.validate().map_err(CoreError::from)
+        ev.validate()?;
+        UsbKeyboardPassthrough::validate_iso_layout(&ev.iso_layout)
+            .map_err(|e| CoreError::Io(io::Error::new(io::ErrorKind::InvalidInput, e.to_string())))
     }
 }

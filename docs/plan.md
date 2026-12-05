@@ -1,6 +1,6 @@
 # Konnext — Master Architecture & Phased Plan
 
-**Current Status:** Phases 0–2.5 (`feat/phase-1-desktop-core`, `feat/phase-2-media-virtual`, `feat/phase-2.5-desktop-deep-parity`) **complete & verified** across 20 desktop modules, 7-language `i18n`, H.264/hardware video codecs, BLE GATT + Wi-Fi Direct off-network transports, Windows/macOS virtual drivers, encrypted persistent clipboard, shell/SSH hooks, and 4-tier real CI; ready for **Phase 3 (`feat/phase-3-mobile-slint`: Mobile & TV Slint apps)**.
+**Current Status:** Phases 0–3 (`feat/phase-1-desktop-core`, `feat/phase-2-media-virtual`, `feat/phase-2.5-desktop-deep-parity`, `feat/phase-3-mobile-slint`) **complete & verified** across 26 desktop/phone modules, Slint 1.19 adaptive Mobile (`Material 3` / `Cupertino`) & 10-foot Android TV apps, Android Kotlin/JNI (`standard`/`full`/`tv` + F-Droid) & iOS Swift/UniFFI bridges, `PhoneNet` SOCKS5/HTTP CONNECT tunnel with SSRF guards, USB ADB/HID, 7-language `i18n`, and 4-tier + Android/iOS CI; ready for **Phase 4 (`feat/phase-4-mesh-pro-extras`)**.
 
 ---
 
@@ -133,11 +133,11 @@ flowchart TD
      - `Mouse` & `Keyboard`: `v3.3.2` portal return-modifier (`Going there / Coming back / Both`), Shake-mouse-to-find-pointer, trackpad gestures (Swipes/Pinch/Show Desktop) + brightness/media key forwarding, Emergency Return global shortcut (`Ctrl+Alt+Cmd+Esc`), 2–4 key per-device Jump recorder.
      - `Files`, `Clipboard` & `Notifications`: drag files/windows across screen edge (`Right Ctrl`/`Right Cmd`), `Ctrl+Alt+C/V` selected-file copy/paste, Finder/Explorer/Nautilus/Dolphin `"Send with Konnext"` menu hooks, end-to-end PNG clipboard image sync + encrypted Keyring-sealed persistent clipboard history (`1d–1y` TTL), inline notification Reply/Action/Progress popups.
      - `Terminal`, `Debug` & `i18n`: optional `ssh konnext` `~/.ssh/config` setup helper, `Debug` global page (`Engines in use` + redacted peer diagnostics), and all 7 TwinDesk languages (`en`, `de`, `es`, `pt-BR`, `ru`, `tr`, `zh-CN`) with OS locale auto-detect + `General › Language`.
-- **Phase 3 (`feat/phase-3-mobile-slint` — Next):**
+- **Phase 3 (`feat/phase-3-mobile-slint` — Complete ✓):**
   - `konnext-mobile` (`slint 1.19` Android 10+ Material 3 bottom tabs / tablet split & iOS/iPadOS 16+ Cupertino) & `konnext-tv` (Android TV D-pad viewer/files/cursor).
   - Desktop Phone-scoped pages (`Messages` SMS/MMS/RCS + WhatsApp/Instagram/Telegram reply, `Calls` + incoming call popup & Bluetooth HFP headset & media auto-pause, `Photos` gallery + v3.3 album Photo Backup, `Phone Files` + quiet auto-mount, `Phone Screen` mirror/extend + v3.3.2 pinch-zoom touchpad, `Phone Apps` standalone windows + APK push + Wireless Debugging wizard + Standard vs Full APK split).
   - Kotlin/JNI Android bridge & Swift/UniFFI iOS bridge: **PhoneNet** (phone internet sharing without hotspot/root), **Phone-to-Phone** mode, BLE GATT iOS background wake + Android BT HID gamepad, USB keyboard layout passthrough, Android/iOS Share Sheets & Shortcuts/Back Tap, Android Quick Settings tiles, Slint 7-language `i18n`, and F-Droid reproducible build.
-- **Phase 4 (`feat/phase-4-mesh-pro-extras`):**
+- **Phase 4 (`feat/phase-4-mesh-pro-extras` — Next):**
   - `Multi-device` (`Mesh` up to 10 peers, `(origin, seq)` pooled clipboard/notification dedup, v3.3 **Share Screen Map** drag-screen-to-any-monitor, **Who Shares What** matrix, `Notifications › Across devices`, **Mesh Managers** power/WoL + fingerprint approval).
   - `Deck` (Media/Dev/Gaming/Streaming presets, customizable tile/blur look, window layout spaces, plus v3.3 coding-agent status, usage quota timers, GitHub Actions CI status, OBS control, brightness & mixer).
   - `ReZume` (AT-SPI/UIA/AppleEvents browser tab/YouTube timestamp/document handoff with Preview, TLS-WebDAV Live Edit, and Window Chooser).

@@ -133,6 +133,11 @@ impl PhoneNetSsrfPolicy {
                 if let Some(mapped) = v6.to_ipv4_mapped() {
                     return self.check_ip(IpAddr::V4(mapped), port);
                 }
+                let octets = v6.octets();
+                if octets[..12] == [0; 12] && !v6.is_loopback() && !v6.is_unspecified() {
+                    let compat = Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]);
+                    return self.check_ip(IpAddr::V4(compat), port);
+                }
                 let seg0 = v6.segments()[0];
                 let is_ula = (seg0 & 0xfe00) == 0xfc00;
                 let is_link_local = (seg0 & 0xffc0) == 0xfe80;
@@ -156,22 +161,31 @@ impl PhoneNetSsrfPolicy {
 
     /// Validate a target host literal (IP or hostname) and port prior to DNS resolution.
     pub fn check_host_literal(&self, host: &str, port: u16) -> Result<(), NetError> {
+        let trimmed = host.trim();
         if port == 0
-            || host.is_empty()
-            || host.len() > MAX_PHONENET_HOST_BYTES
-            || host.chars().any(|c| c.is_control() || c.is_whitespace())
+            || trimmed.is_empty()
+            || trimmed.len() > MAX_PHONENET_HOST_BYTES
+            || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
         {
             return Err(NetError::PhoneNet(
                 "invalid destination host or port".into(),
             ));
         }
 
-        if let Ok(ip) = host.parse::<IpAddr>() {
+        let unbracketed = trimmed
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(trimmed);
+        if let Ok(ip) = unbracketed.parse::<IpAddr>() {
             return self.check_ip(ip, port);
         }
 
-        let lower = host.to_ascii_lowercase();
-        if lower == "localhost" || lower.ends_with(".localhost") || lower == "localhost.localdomain"
+        let lower = unbracketed.trim_end_matches('.').to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "localhost" | "localhost.localdomain" | "ip6-localhost" | "ip6-loopback"
+        ) || lower.ends_with(".localhost")
+            || lower.ends_with(".localhost.localdomain")
         {
             if self.loopback_port_allowed(port) {
                 return Ok(());
@@ -181,10 +195,10 @@ impl PhoneNetSsrfPolicy {
             )));
         }
 
-        if host.starts_with('.')
-            || host.ends_with('.')
-            || host.contains("..")
-            || !host
+        if unbracketed.starts_with('.')
+            || unbracketed.ends_with('.')
+            || unbracketed.contains("..")
+            || !unbracketed
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
         {

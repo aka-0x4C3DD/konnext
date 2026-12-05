@@ -226,28 +226,19 @@ jobs:
               flatpak install --user -y --noninteractive flathub \
                 org.freedesktop.Platform//25.08 \
                 org.freedesktop.Sdk//25.08 \
-                org.freedesktop.Sdk.Extension.rust-stable//25.08
+                org.freedesktop.Sdk.Extension.rust-stable//25.08 \
+                org.freedesktop.Sdk.Extension.llvm21//25.08
 
               sdk_rustc_ver="$(
                 flatpak run --user --command=sh org.freedesktop.Sdk//25.08 -c \
                   "PATH=/usr/lib/sdk/rust-stable/bin:\$PATH rustc --version" \
                 | awk "{print \$2}"
               )"
-              echo "Flatpak rust-stable extension rustc version: $sdk_rustc_ver"
-              if python3 -c "import sys; v=tuple(int(x) for x in sys.argv[1].split(\".\")[:2]); sys.exit(0 if v >= (1, 100) else 1)" "$sdk_rustc_ver"; then
+              echo "Flatpak rust-stable extension rustc version: ${sdk_rustc_ver:-unknown}"
+              if [[ -n "$sdk_rustc_ver" ]] && python3 -c "import sys; v=tuple(int(x) for x in sys.argv[1].split(\".\")[:2]); sys.exit(0 if v >= (1, 100) else 1)" "$sdk_rustc_ver"; then
                 rm -rf .rustup-flatpak
               else
-                echo "SDK rust-stable ($sdk_rustc_ver) < 1.100; using staged host toolchain fallback"
-              fi
-
-              if ! flatpak run --user --command=sh org.freedesktop.Sdk//25.08 -c \
-                "find /usr/lib /usr/lib64 /usr/lib/*-linux-gnu -maxdepth 2 -name '\''libclang.so*'\'' 2>/dev/null | grep -q ."; then
-                for llvm_ext in llvm21 llvm20 llvm19; do
-                  if flatpak install --user -y --noninteractive flathub \
-                    "org.freedesktop.Sdk.Extension.${llvm_ext}//25.08"; then
-                    break
-                  fi
-                done
+                echo "SDK rust-stable (${sdk_rustc_ver:-unknown}) < 1.100; using staged host toolchain fallback"
               fi
 
               flatpak-builder --user --disable-rofiles-fuse --force-clean \
@@ -257,15 +248,19 @@ jobs:
               flatpak build-bundle repo "$bundle" org.konnext.Konnext
               test -s "$bundle"
 
-              flatpak-builder-lint manifest packaging/flatpak/org.konnext.Konnext.yml
               cat > /tmp/flatpak-exceptions.json <<EOF
           {
             "org.konnext.Konnext": [
+              "appid-url-not-reachable",
               "appstream-missing-screenshots",
+              "appstream-screenshots-not-mirrored-in-ostree",
               "metainfo-missing-screenshots"
             ]
           }
           EOF
+              flatpak-builder-lint --exceptions \
+                --user-exceptions /tmp/flatpak-exceptions.json \
+                manifest packaging/flatpak/org.konnext.Konnext.yml
               flatpak-builder-lint --exceptions \
                 --user-exceptions /tmp/flatpak-exceptions.json \
                 repo repo

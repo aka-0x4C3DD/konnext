@@ -252,6 +252,11 @@ impl ViewerSessions {
         self.video_streams.remove(&stream_id);
     }
 
+    #[must_use]
+    pub fn stream_ids(&self) -> Vec<Uuid> {
+        self.mirroring.keys().copied().collect()
+    }
+
     pub fn end_apps(&mut self) {
         self.apps_open = false;
         self.requested_windows.clear();

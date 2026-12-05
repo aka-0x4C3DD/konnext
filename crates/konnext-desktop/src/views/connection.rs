@@ -25,19 +25,14 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
     let term_card = view_terminal_policy_card(app, tokens);
     let doctor_card = view_troubleshooter(app, tokens);
 
-    scrollable(
-        column![
-            header,
-            host_card,
-            join_card,
-            peers_card,
-            term_card,
-            doctor_card
-        ]
-        .spacing(14),
-    )
-    .height(Fill)
-    .into()
+    let mut col = column![header, host_card, join_card, peers_card].spacing(14);
+    if let Some(phone_card) = crate::views::phone_screen::phone_quick_controls_section(app, tokens)
+    {
+        col = col.push(phone_card);
+    }
+    scrollable(col.push(term_card).push(doctor_card))
+        .height(Fill)
+        .into()
 }
 
 fn view_terminal_policy_card(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
@@ -107,23 +102,8 @@ fn view_host_card(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message>
     card(tokens, body)
 }
 
-fn view_join_card(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
-    let discovered_rows: Vec<Element<'_, Message>> = app
-        .discovered
-        .iter()
-        .map(|d| {
-            let d_clone = d.clone();
-            row![
-                text(format!("{} ({})", d.device_name, d.addr)).size(13),
-                iced::widget::Space::new().width(Fill),
-                secondary_btn(tokens, "Select", Some(Message::UseDiscoveredPeer(d_clone))),
-            ]
-            .align_y(Alignment::Center)
-            .into()
-        })
-        .collect();
-
-    let caps_row = column![
+fn join_caps_checkboxes(app: &KonnextApp) -> Element<'_, Message> {
+    column![
         row![
             cap_box(
                 "KVM",
@@ -168,10 +148,40 @@ fn view_join_card(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message>
                 Capability::Power,
                 app.join_caps.contains(Capability::Power)
             ),
+            cap_box(
+                "Telephony",
+                Capability::Telephony,
+                app.join_caps.contains(Capability::Telephony)
+            ),
+            cap_box(
+                "PhoneNet",
+                Capability::PhoneNet,
+                app.join_caps.contains(Capability::PhoneNet)
+            ),
         ]
         .spacing(12),
     ]
-    .spacing(6);
+    .spacing(6)
+    .into()
+}
+
+fn view_join_card(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    let discovered_rows: Vec<Element<'_, Message>> = app
+        .discovered
+        .iter()
+        .map(|d| {
+            let d_clone = d.clone();
+            row![
+                text(format!("{} ({})", d.device_name, d.addr)).size(13),
+                iced::widget::Space::new().width(Fill),
+                secondary_btn(tokens, "Select", Some(Message::UseDiscoveredPeer(d_clone))),
+            ]
+            .align_y(Alignment::Center)
+            .into()
+        })
+        .collect();
+
+    let caps_row = join_caps_checkboxes(app);
 
     let err_line: Element<'_, Message> = match &app.join_error {
         Some(err) => text(err.as_str()).size(12).color(tokens.danger).into(),
@@ -282,6 +292,16 @@ fn view_paired_peers(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Messa
                         checkbox(peer.granted_caps.contains(Capability::Power))
                             .label("Power")
                             .on_toggle(move |v| Message::TogglePeerCap(fp, Capability::Power, v)),
+                        checkbox(peer.granted_caps.contains(Capability::Telephony))
+                            .label("Telephony")
+                            .on_toggle(move |v| {
+                                Message::TogglePeerCap(fp, Capability::Telephony, v)
+                            }),
+                        checkbox(peer.granted_caps.contains(Capability::PhoneNet))
+                            .label("PhoneNet")
+                            .on_toggle(move |v| {
+                                Message::TogglePeerCap(fp, Capability::PhoneNet, v)
+                            }),
                         checkbox(peer.auto_accept_files)
                             .label("Auto-accept files (<= 2 GiB)")
                             .on_toggle(move |v| Message::TogglePeerAutoAccept(fp, v)),

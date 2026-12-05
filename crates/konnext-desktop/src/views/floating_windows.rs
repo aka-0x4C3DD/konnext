@@ -99,6 +99,59 @@ pub fn view_remote_app_window<'a>(
 }
 
 #[must_use]
+pub fn view_phone_app_window<'a>(
+    app: &'a KonnextApp,
+    tokens: ThemeTokens,
+    win_id: window::Id,
+    app_id: &'a str,
+    title: &'a str,
+) -> Element<'a, Message> {
+    let locale = app.locale();
+    let phone_peer = app
+        .active_peer()
+        .filter(|p| konnext_core::phone_modules::is_phone_os(p.os));
+    let version = phone_peer
+        .and_then(|p| app.phone.session(p.fingerprint))
+        .and_then(|s| s.apps.iter().find(|a| a.package_name == app_id))
+        .map_or("1.0", |a| a.version_name.as_str());
+
+    let top_bar = row![
+        text(title).size(18).color(tokens.text_primary).width(Fill),
+        badge(tokens, t(locale, TextKey::NavPhoneApps), tokens.accent),
+        secondary_btn(
+            tokens,
+            t(locale, TextKey::DockBackWindow),
+            Some(Message::CloseFloatingWindow(win_id)),
+        ),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+
+    let info_card = card(
+        tokens,
+        column![
+            text(format!("{title} ({app_id})"))
+                .size(15)
+                .color(tokens.text_primary),
+            text(format!("v{version}"))
+                .size(12)
+                .color(tokens.text_muted),
+        ]
+        .spacing(6),
+    );
+
+    let phone_surface = views_phone_screen_embed(app, tokens);
+    wrap_window(
+        tokens,
+        column![top_bar, info_card, phone_surface].spacing(12),
+    )
+}
+
+fn views_phone_screen_embed(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    crate::views::phone_screen::view(app, tokens)
+}
+
+#[must_use]
 pub fn view_floating_file_shelf(
     app: &KonnextApp,
     tokens: ThemeTokens,

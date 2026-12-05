@@ -32,6 +32,7 @@ tempfile.workspace = true
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 trash.workspace = true
 x11rb = "0.14"
+zbus = "6.6"
 
 [lints]
 workspace = true

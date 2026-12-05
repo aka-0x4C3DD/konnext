@@ -19,6 +19,7 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
     );
 
     let peer_card = peer_card_view(app, tokens);
+    let phone_controls = crate::views::phone_screen::phone_quick_controls_section(app, tokens);
     let quick_power_card = quick_power_view(app, tokens);
     let summary_section = section_card(
         tokens,
@@ -90,7 +91,11 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
         ],
     );
 
-    scrollable(column![header, peer_card, quick_power_card, summary_section].spacing(14))
+    let mut page_col = column![header, peer_card].spacing(14);
+    if let Some(phone_card) = phone_controls {
+        page_col = page_col.push(phone_card);
+    }
+    scrollable(page_col.push(quick_power_card).push(summary_section))
         .height(Fill)
         .into()
 }
@@ -217,6 +222,8 @@ fn peer_card_view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message>
         (Capability::Audio, "Audio"),
         (Capability::Camera, "Camera"),
         (Capability::Power, "Power"),
+        (Capability::Telephony, "Telephony"),
+        (Capability::PhoneNet, "PhoneNet"),
     ] {
         if peer.granted_caps.contains(cap) {
             caps_row = caps_row.push(badge(tokens, name, tokens.accent));

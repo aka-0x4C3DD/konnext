@@ -103,8 +103,8 @@ fn i18n_covers_all_seven_locales_without_missing_keys_and_detects_os_locale() {
 }
 
 #[test]
-fn modules_include_debug_16_total_and_persist_language_in_app_config() {
-    assert_eq!(ToggleableModule::ALL.len(), 16);
+fn modules_include_debug_22_total_and_persist_language_in_app_config() {
+    assert_eq!(ToggleableModule::ALL.len(), 22);
     assert!(ToggleableModule::ALL.contains(&ToggleableModule::Debug));
     assert_eq!(
         ToggleableModule::Debug.localized_label(Locale::De),

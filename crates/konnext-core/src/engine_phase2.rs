@@ -164,6 +164,17 @@ impl EnginePhase2 {
         if !caps.contains(Capability::Screen) {
             self.share_stop_monitor(peer_fp);
             self.stop_video_hosts_for_peer(&peer_fp);
+            if let Some(vs) = self.viewer_sessions.remove(&peer_fp) {
+                let ids: Vec<Uuid> = vs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .stream_ids();
+                for id in ids {
+                    if let Some(tx) = self.viewer_readers.remove(&id) {
+                        let _ = tx.send(true);
+                    }
+                }
+            }
             if let Some(mut sh) = self.screen_hosts.remove(&peer_fp) {
                 for id in sh.revoke_or_disconnect().await {
                     if let Some(tx) = self.stream_stops.remove(&id) {

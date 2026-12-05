@@ -2,6 +2,7 @@ pub mod about;
 pub mod activity;
 pub mod apps;
 pub mod audio;
+pub mod calls;
 pub mod camera_controller;
 pub mod clipboard;
 pub mod connection;
@@ -12,11 +13,16 @@ pub mod files;
 pub mod floating_windows;
 pub mod general;
 pub mod keyboard;
+pub mod messages;
 pub mod mirroring;
 pub mod mount;
 pub mod mouse;
 pub mod notifications;
 pub mod overview;
+pub mod phone_apps;
+pub mod phone_files;
+pub mod phone_screen;
+pub mod photos;
 pub mod remote;
 pub mod search;
 pub mod share_screen;
@@ -208,6 +214,14 @@ pub fn sidebar_view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Messag
         &[Page::Mouse, Page::Keyboard, Page::Remote],
         &[Page::Mirroring, Page::ShareScreen, Page::Apps],
         &[
+            Page::Messages,
+            Page::Calls,
+            Page::Photos,
+            Page::PhoneFiles,
+            Page::PhoneScreen,
+            Page::PhoneApps,
+        ],
+        &[
             Page::Activity,
             Page::Clipboard,
             Page::Notifications,
@@ -318,6 +332,20 @@ fn nav_button(
             tokens,
             app.notifications.len().to_string(),
             tokens.accent,
+        ));
+    } else if page == Page::Messages
+        && let Some(peer) = app.active_peer()
+        && let Some(st) = app.phone.session(peer.fingerprint)
+    {
+        let unread: u32 = st.sms_threads.iter().map(|t| t.unread_count).sum();
+        if unread > 0 {
+            content = content.push(badge(tokens, unread.to_string(), tokens.accent));
+        }
+    } else if page == Page::Calls && crate::app_phone::active_ringing_call(app).is_some() {
+        content = content.push(badge(
+            tokens,
+            t(locale, TextKey::CallRinging),
+            tokens.warning,
         ));
     }
 

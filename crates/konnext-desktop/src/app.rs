@@ -183,6 +183,9 @@ pub fn window_title(app: &KonnextApp, id: window::Id) -> String {
         Some(WindowKind::RemoteApp { title, .. }) => {
             format!("{} — {}", title, t(locale, TextKey::RemoteAppTitle))
         }
+        Some(WindowKind::PhoneApp { title, .. }) => {
+            format!("{} — {}", title, t(locale, TextKey::NavPhoneApps))
+        }
         Some(WindowKind::FloatingFileShelf) => t(locale, TextKey::FloatingShelfTitle).to_string(),
     }
 }
@@ -314,6 +317,13 @@ fn cleanup_closed_window(app: &mut KonnextApp, id: window::Id) -> Task<Message> 
             }
             WindowKind::RemoteApp { window_id, .. } => {
                 app.phase2.apps.popped_windows.remove(&window_id);
+            }
+            WindowKind::PhoneApp { app_id, .. } => {
+                if let Some(peer_fp) = app.active_peer().map(|p| p.fingerprint)
+                    && let Some(st) = app.phone.sessions.get_mut(&peer_fp)
+                {
+                    st.launched_app_windows.remove(&app_id);
+                }
             }
             WindowKind::FloatingFileShelf => {}
         }
@@ -519,6 +529,9 @@ fn handle_user_action(app: &mut KonnextApp, msg: Message) -> Task<Message> {
         || handle_comms_action(app, &msg)
     {
         return Task::none();
+    }
+    if let Message::Phone(phone_msg) = msg {
+        return crate::app_phone::handle_phone_message(app, phone_msg);
     }
     if let Some(task) = update_phase2(app, msg.clone()) {
         return task;
@@ -1475,8 +1488,9 @@ fn drain_background(app: &mut KonnextApp) -> Task<Message> {
             events.push(ev);
         }
     }
+    let mut event_tasks = Vec::new();
     for ev in events {
-        apply_engine_event(app, ev);
+        event_tasks.push(apply_engine_event(app, ev));
     }
 
     let mut tray_cmds = Vec::new();
@@ -1486,14 +1500,18 @@ fn drain_background(app: &mut KonnextApp) -> Task<Message> {
         }
     }
     if let Some(cmd) = tray_cmds.into_iter().next() {
-        return handle_tray_cmd(app, cmd);
+        event_tasks.push(handle_tray_cmd(app, cmd));
+        return Task::batch(event_tasks);
     }
 
     if let Some(guard) = &mut app.single_instance_guard
         && let Some(signal) = guard.try_recv_wakeup()
     {
         match signal {
-            InstanceSignal::RaiseWindow => return raise_main_window(app),
+            InstanceSignal::RaiseWindow => {
+                event_tasks.push(raise_main_window(app));
+                return Task::batch(event_tasks);
+            }
             InstanceSignal::Notify { title, body } => {
                 send_notification(&title, &body);
                 let _ = app.engine.send(EngineCommand::SendNotification {
@@ -1560,13 +1578,13 @@ fn drain_background(app: &mut KonnextApp) -> Task<Message> {
                 format!("Staged {count} file(s) from CLI --send onto File Shelf."),
             ));
         }
-        return raise_main_window(app);
+        return Task::batch(std::iter::once(raise_main_window(app)).chain(event_tasks));
     }
 
-    Task::none()
+    Task::batch(event_tasks)
 }
 
-fn apply_engine_event(app: &mut KonnextApp, ev: EngineEvent) {
+fn apply_engine_event(app: &mut KonnextApp, ev: EngineEvent) -> Task<Message> {
     match ev {
         EngineEvent::PairingHostReady { sas_code, qr_uri } => {
             app.host_sas = Some(sas_code);
@@ -1605,7 +1623,13 @@ fn apply_engine_event(app: &mut KonnextApp, ev: EngineEvent) {
                 app.phase2.shared_monitor_peer = None;
                 app.phase2.share_screen.active_shared_monitor = None;
             }
+            app.phone
+                .session_mut(fp)
+                .teardown_caps(konnext_proto::CapabilitySet::empty());
             sync_phase2_peer_context(app);
+            if app.active_peer().is_some_and(|p| p.fingerprint == fp) {
+                return close_matching_windows(app, |k| matches!(k, WindowKind::PhoneApp { .. }));
+            }
         }
         EngineEvent::ClipboardUpdated(entry) => apply_remote_clipboard(app, entry),
         EngineEvent::NotificationReceived(notif) => {
@@ -1646,10 +1670,14 @@ fn apply_engine_event(app: &mut KonnextApp, ev: EngineEvent) {
         }
         EngineEvent::Notice(msg) => app.banner = Some((false, msg)),
         EngineEvent::Error(msg) => app.banner = Some((true, msg)),
-        other => {
-            let _ = apply_phase2_engine_event(app, other);
-        }
+        other => match crate::app_phone::apply_phone_engine_event(app, other) {
+            Ok(task) => return task,
+            Err(rem) => {
+                let _ = apply_phase2_engine_event(app, *rem);
+            }
+        },
     }
+    Task::none()
 }
 
 fn record_paired_peer_event(app: &mut KonnextApp, peer: &konnext_core::store::PairedPeer) {
@@ -1756,6 +1784,9 @@ pub fn view_window(app: &KonnextApp, id: window::Id) -> Element<'_, Message> {
         Some(WindowKind::RemoteApp { window_id, title }) => {
             views::floating_windows::view_remote_app_window(app, tokens, id, *window_id, title)
         }
+        Some(WindowKind::PhoneApp { app_id, title }) => {
+            views::floating_windows::view_phone_app_window(app, tokens, id, app_id, title)
+        }
         Some(WindowKind::FloatingFileShelf) => {
             views::floating_windows::view_floating_file_shelf(app, tokens, id)
         }
@@ -1779,6 +1810,12 @@ pub fn view_root(app: &KonnextApp) -> Element<'_, Message> {
             .view(tokens)
             .map(Message::ShareScreen),
         Page::Apps => app.phase2.apps.view(tokens).map(Message::Apps),
+        Page::Messages => views::messages::view(app, tokens),
+        Page::Calls => views::calls::view(app, tokens),
+        Page::Photos => views::photos::view(app, tokens),
+        Page::PhoneFiles => views::phone_files::view(app, tokens),
+        Page::PhoneScreen => views::phone_screen::view(app, tokens),
+        Page::PhoneApps => views::phone_apps::view(app, tokens),
         Page::Activity => views::activity::view(app, tokens),
         Page::Clipboard => views::clipboard::view(app, tokens),
         Page::Notifications => views::notifications::view(app, tokens),
@@ -1819,11 +1856,15 @@ pub fn view_root(app: &KonnextApp) -> Element<'_, Message> {
         iced::widget::Space::new().height(0).into()
     };
 
-    let content_col = if app.search_open {
-        column![banner, views::search::view(app, tokens), page_body].spacing(12)
-    } else {
-        column![banner, page_body].spacing(12)
-    };
+    let call_banner = crate::app_phone::incoming_call_banner(app, tokens);
+    let mut stack = column![banner].spacing(12);
+    if let Some(cb) = call_banner {
+        stack = stack.push(cb);
+    }
+    if app.search_open {
+        stack = stack.push(views::search::view(app, tokens));
+    }
+    let content_col = stack.push(page_body);
 
     let main_area = container(content_col).padding(20).width(Fill).height(Fill);
 

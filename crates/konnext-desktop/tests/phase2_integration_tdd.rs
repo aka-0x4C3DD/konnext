@@ -19,9 +19,9 @@ use konnext_proto::{Capability, CapabilitySet};
 use tempfile::TempDir;
 
 #[test]
-fn page_enum_covers_all_16_modules_and_labels() {
-    assert_eq!(Page::ALL.len(), 20);
-    assert_eq!(ToggleableModule::ALL.len(), 16);
+fn page_enum_covers_all_22_modules_and_labels() {
+    assert_eq!(Page::ALL.len(), 26);
+    assert_eq!(ToggleableModule::ALL.len(), 22);
     for module in ToggleableModule::ALL {
         let matched = Page::ALL
             .iter()
@@ -77,7 +77,11 @@ async fn sidebar_module_toggles_and_computer_scoping_filter_pages() {
     );
 
     for page in Page::ALL {
-        assert!(app.is_page_enabled(page));
+        if page.scope() == PageScope::Phone {
+            assert!(!app.is_page_enabled(page));
+        } else {
+            assert!(app.is_page_enabled(page));
+        }
     }
 
     app.page = Page::CameraController;

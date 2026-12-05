@@ -19,6 +19,10 @@ const fn default_true() -> bool {
     true
 }
 
+fn default_usb_iso_layout() -> String {
+    "US".to_string()
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemePreference {
     #[default]
@@ -82,6 +86,10 @@ pub struct AppConfig {
     pub clipboard_ttl: ClipboardHistoryTtl,
     #[serde(default)]
     pub send_context_hook_enabled: bool,
+    #[serde(default)]
+    pub photo_backup_dir: Option<PathBuf>,
+    #[serde(default = "default_usb_iso_layout")]
+    pub usb_keyboard_iso_layout: String,
 }
 
 impl AppConfig {
@@ -117,6 +125,8 @@ impl AppConfig {
             persistent_clipboard_enabled: true,
             clipboard_ttl: ClipboardHistoryTtl::ThirtyDays,
             send_context_hook_enabled: false,
+            photo_backup_dir: None,
+            usb_keyboard_iso_layout: default_usb_iso_layout(),
         }
     }
 }

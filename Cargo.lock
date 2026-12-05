@@ -4787,6 +4787,7 @@ dependencies = [
  "trash",
  "uuid",
  "x11rb 0.14.0",
+ "zbus 6.6.0",
  "zeroize",
 ]
 

@@ -18,6 +18,7 @@ use konnext_core::kvm_deep::{
 use konnext_core::modmap::{EdgeDragKey, EdgeGateModifier, LogicalMod};
 use konnext_core::modules::ToggleableModule;
 use konnext_core::notifications::{AppRuleMode, MirroredNotification};
+use konnext_core::phone_modules::PhoneSessionState;
 use konnext_core::shelf::{FileShelfState, TransferRecord};
 use konnext_core::store::{AppConfig, ColorModePreference, PairedPeer, ThemePreference};
 use konnext_platform::camera_gamepad::{
@@ -58,6 +59,7 @@ pub enum WindowKind {
     Main,
     MirrorViewer,
     RemoteApp { window_id: u64, title: String },
+    PhoneApp { app_id: String, title: String },
     FloatingFileShelf,
 }
 
@@ -65,6 +67,7 @@ pub enum WindowKind {
 pub enum PageScope {
     Global,
     Computer,
+    Phone,
 }
 
 #[must_use]
@@ -82,6 +85,12 @@ pub enum Page {
     Mirroring,
     ShareScreen,
     Apps,
+    Messages,
+    Calls,
+    Photos,
+    PhoneFiles,
+    PhoneScreen,
+    PhoneApps,
     Activity,
     Clipboard,
     Notifications,
@@ -97,7 +106,7 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 26] = [
         Self::Overview,
         Self::Connection,
         Self::Mouse,
@@ -106,6 +115,12 @@ impl Page {
         Self::Mirroring,
         Self::ShareScreen,
         Self::Apps,
+        Self::Messages,
+        Self::Calls,
+        Self::Photos,
+        Self::PhoneFiles,
+        Self::PhoneScreen,
+        Self::PhoneApps,
         Self::Activity,
         Self::Clipboard,
         Self::Notifications,
@@ -136,6 +151,12 @@ impl Page {
             Self::Mirroring => t(locale, TextKey::NavMirroring),
             Self::ShareScreen => t(locale, TextKey::NavShareScreen),
             Self::Apps => t(locale, TextKey::NavApps),
+            Self::Messages => t(locale, TextKey::NavMessages),
+            Self::Calls => t(locale, TextKey::NavCalls),
+            Self::Photos => t(locale, TextKey::NavPhotos),
+            Self::PhoneFiles => t(locale, TextKey::NavPhoneFiles),
+            Self::PhoneScreen => t(locale, TextKey::NavPhoneScreen),
+            Self::PhoneApps => t(locale, TextKey::NavPhoneApps),
             Self::Activity => t(locale, TextKey::NavActivity),
             Self::Clipboard => t(locale, TextKey::NavClipboard),
             Self::Notifications => t(locale, TextKey::NavNotifications),
@@ -160,6 +181,12 @@ impl Page {
             Self::Mirroring => Some(ToggleableModule::Mirroring),
             Self::ShareScreen => Some(ToggleableModule::ShareScreen),
             Self::Apps => Some(ToggleableModule::Apps),
+            Self::Messages => Some(ToggleableModule::Messages),
+            Self::Calls => Some(ToggleableModule::Calls),
+            Self::Photos => Some(ToggleableModule::Photos),
+            Self::PhoneFiles => Some(ToggleableModule::PhoneFiles),
+            Self::PhoneScreen => Some(ToggleableModule::PhoneScreen),
+            Self::PhoneApps => Some(ToggleableModule::PhoneApps),
             Self::Activity => Some(ToggleableModule::Activity),
             Self::Clipboard => Some(ToggleableModule::Clipboard),
             Self::Notifications => Some(ToggleableModule::Notifications),
@@ -197,6 +224,12 @@ impl Page {
             | Self::Audio
             | Self::CameraController
             | Self::Terminal => PageScope::Computer,
+            Self::Messages
+            | Self::Calls
+            | Self::Photos
+            | Self::PhoneFiles
+            | Self::PhoneScreen
+            | Self::PhoneApps => PageScope::Phone,
         }
     }
 }
@@ -382,6 +415,138 @@ pub enum Message {
     SendNotifReply(Uuid),
     InvokeNotifAction(Uuid, String),
     Debug(DebugMsg),
+    Phone(PhoneMsg),
+}
+
+#[derive(Debug, Clone)]
+pub enum PhoneMsg {
+    SelectSmsThread(String),
+    SmsRecipientChanged(String),
+    SmsBodyChanged(String),
+    SendSms,
+    MsgReplyPkgChanged(String),
+    MsgReplyKeyChanged(String),
+    MsgReplyBodyChanged(String),
+    SendMessagingReply,
+    DialNumberChanged(String),
+    DialCall,
+    AnswerCall {
+        peer_fp: CertFingerprint,
+        call_id: String,
+    },
+    DeclineCall {
+        peer_fp: CertFingerprint,
+        call_id: String,
+    },
+    HangupCall {
+        peer_fp: CertFingerprint,
+        call_id: String,
+    },
+    ToggleBluetoothHfp(bool),
+    SelectPhotoAlbum(Option<String>),
+    BackupAlbumChanged(String),
+    PickPhotoBackupDir,
+    PhotoBackupDirPicked(Option<PathBuf>),
+    StartPhotoBackup,
+    ToggleQuietAutoMount(bool),
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
+    TouchTap {
+        x_norm: f32,
+        y_norm: f32,
+    },
+    TouchPan {
+        dx_norm: f32,
+        dy_norm: f32,
+    },
+    TouchLongPress {
+        x_norm: f32,
+        y_norm: f32,
+    },
+    ToggleScreenStream(bool),
+    LaunchApp {
+        package_name: String,
+        display_name: String,
+        pop_out: bool,
+    },
+    PickApkFile,
+    ApkFilesPicked(Vec<PathBuf>),
+    ApkPathChanged(String),
+    ApkPkgChanged(String),
+    ApkVerChanged(String),
+    PushApk,
+    AdbHostChanged(String),
+    AdbPairPortChanged(String),
+    AdbConnectPortChanged(String),
+    AdbPairCodeChanged(String),
+    PairWirelessDebug,
+    ConnectWirelessDebug,
+    TogglePhoneNet(bool),
+    SelectUsbIsoLayout(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct PhoneDesktopState {
+    pub sessions: HashMap<CertFingerprint, PhoneSessionState>,
+    pub photo_backup_dir: Option<PathBuf>,
+    pub photo_backup_synced: usize,
+    pub photo_backup_pending: usize,
+    pub photo_backup_album: String,
+    pub selected_sms_thread: Option<String>,
+    pub sms_recipient_draft: String,
+    pub sms_body_draft: String,
+    pub msg_reply_pkg_draft: String,
+    pub msg_reply_key_draft: String,
+    pub msg_reply_body_draft: String,
+    pub dial_number_draft: String,
+    pub selected_photo_album: Option<String>,
+    pub apk_path_draft: String,
+    pub apk_pkg_draft: String,
+    pub apk_ver_draft: String,
+    pub adb_host_draft: String,
+    pub adb_pair_port_draft: String,
+    pub adb_connect_port_draft: String,
+    pub adb_pair_code_draft: String,
+    pub screen_stream_id: Option<Uuid>,
+}
+
+impl PhoneDesktopState {
+    #[must_use]
+    pub fn from_snapshot(snap: &EngineSnapshot) -> Self {
+        Self {
+            sessions: HashMap::new(),
+            photo_backup_dir: snap.photo_backup_dir.clone(),
+            photo_backup_synced: snap.photo_backup_synced,
+            photo_backup_pending: 0,
+            photo_backup_album: "Camera".to_string(),
+            selected_sms_thread: None,
+            sms_recipient_draft: String::new(),
+            sms_body_draft: String::new(),
+            msg_reply_pkg_draft: "com.whatsapp".to_string(),
+            msg_reply_key_draft: String::new(),
+            msg_reply_body_draft: String::new(),
+            dial_number_draft: String::new(),
+            selected_photo_album: None,
+            apk_path_draft: String::new(),
+            apk_pkg_draft: String::new(),
+            apk_ver_draft: "1.0.0".to_string(),
+            adb_host_draft: String::new(),
+            adb_pair_port_draft: "37111".to_string(),
+            adb_connect_port_draft: "5555".to_string(),
+            adb_pair_code_draft: String::new(),
+            screen_stream_id: None,
+        }
+    }
+
+    #[must_use]
+    pub fn session(&self, peer_fp: CertFingerprint) -> Option<&PhoneSessionState> {
+        self.sessions.get(&peer_fp)
+    }
+
+    pub fn session_mut(&mut self, peer_fp: CertFingerprint) -> &mut PhoneSessionState {
+        self.sessions.entry(peer_fp).or_default()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -861,6 +1026,7 @@ pub struct KonnextApp {
 
     // Phase 2 Modules
     pub phase2: Phase2DesktopState,
+    pub phone: PhoneDesktopState,
 
     // General, About & Search
     pub device_name_draft: String,
@@ -870,6 +1036,13 @@ pub struct KonnextApp {
     pub search_open: bool,
     pub search_query: String,
     pub banner: Option<(bool, String)>,
+}
+
+fn init_phase2_and_phone(snap: &EngineSnapshot) -> (Phase2DesktopState, PhoneDesktopState) {
+    (
+        init_phase2_for_bootstrap(snap),
+        PhoneDesktopState::from_snapshot(snap),
+    )
 }
 
 fn init_phase2_for_bootstrap(snap: &EngineSnapshot) -> Phase2DesktopState {
@@ -890,6 +1063,24 @@ fn format_milli(milli: u16) -> String {
     format!("{:.2}", f32::from(milli) / 1000.0)
 }
 
+fn build_host_drivers(
+    config_dir: &std::path::Path,
+) -> (
+    Arc<dyn ShellHookDriver>,
+    ShellHookStatus,
+    Arc<dyn SshConfigDriver>,
+) {
+    let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("konnext"));
+    let shell_hook_driver: Arc<dyn ShellHookDriver> = Arc::new(PlatformShellHookDriver::sandboxed(
+        config_dir.join("shell-hooks"),
+        exe_path,
+    ));
+    let shell_hook_status = shell_hook_driver.status();
+    let ssh_config_driver: Arc<dyn SshConfigDriver> =
+        Arc::new(PlatformSshConfigDriver::new(config_dir.join("ssh_config")));
+    (shell_hook_driver, shell_hook_status, ssh_config_driver)
+}
+
 impl KonnextApp {
     #[must_use]
     pub fn from_bootstrap(
@@ -903,20 +1094,14 @@ impl KonnextApp {
         detected_theme: DetectedTheme,
         snap: EngineSnapshot,
     ) -> Self {
-        let mut phase2 = init_phase2_for_bootstrap(&snap);
+        let (mut phase2, phone) = init_phase2_and_phone(&snap);
         let main_id = window::Id::unique();
         let jump_device_target = snap
             .peers
             .first()
             .map_or_else(|| "default".to_string(), |p| p.device_id.clone());
-        let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("konnext"));
-        let shell_hook_driver: Arc<dyn ShellHookDriver> = Arc::new(
-            PlatformShellHookDriver::sandboxed(snap.config_dir.join("shell-hooks"), exe_path),
-        );
-        let shell_hook_status = shell_hook_driver.status();
-        let ssh_config_driver: Arc<dyn SshConfigDriver> = Arc::new(PlatformSshConfigDriver::new(
-            snap.config_dir.join("ssh_config"),
-        ));
+        let (shell_hook_driver, shell_hook_status, ssh_config_driver) =
+            build_host_drivers(&snap.config_dir);
         phase2.terminal.ssh_installed = ssh_config_driver.status().installed;
 
         Self {
@@ -997,6 +1182,7 @@ impl KonnextApp {
             drop_draft: String::new(),
             drop_scope: DropTargetScope::AllPeers,
             phase2,
+            phone,
             update_state: UpdateCheckState::Idle,
             update_status: "Not checked yet".to_string(),
             latest_release_url: None,
@@ -1060,6 +1246,9 @@ impl KonnextApp {
         let scope_ok = match page.scope() {
             PageScope::Global => true,
             PageScope::Computer => self.active_peer().is_none_or(|p| is_computer_os(p.os)),
+            PageScope::Phone => self
+                .active_peer()
+                .is_some_and(|p| konnext_core::phone_modules::is_phone_os(p.os)),
         };
         module_ok && scope_ok
     }

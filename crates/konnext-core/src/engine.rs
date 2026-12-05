@@ -30,6 +30,12 @@ use konnext_proto::media::{
 use konnext_proto::message::{
     Envelope, FileEntryMeta, KvmDatagram, KvmReliableEvent, PeerOs, ScreenEdge, StylusSample,
 };
+use konnext_proto::mobile::{
+    ApkPushOffer, CallActionCommand, CallLogEntry, CallStateEvent, LaunchPhoneAppCommand,
+    MessagingAppReply, MobilePeerProfile, PhoneAppInfo, PhoneNetStatus, PhoneStorageSummary,
+    PhoneTouchEvent, PhotoGalleryPage, SendSmsCommand, SmsMessageEntry, SmsThreadSummary,
+    UsbKeyboardHidEvent, WirelessDebugPairSpec,
+};
 use konnext_proto::offnet::TransportKind;
 use konnext_proto::pairing::{PairQrPayload, generate_sas_code};
 use konnext_proto::screen::{
@@ -63,6 +69,10 @@ use crate::notifications::{
     MirroredNotification, NotifDelivery, current_minute_of_day, evaluate_notification,
 };
 use crate::otp::extract_otp;
+use crate::phone_modules::{
+    CallMediaDriver, DefaultCallMediaDriver, DefaultPhoneNetDriver, DefaultUsbAdbDriver,
+    PhoneManager, PhoneNetDriver, UsbAdbDriver,
+};
 use crate::screen_apps::ReceivedFrame;
 use crate::shelf::{
     OfferDisposition, PendingFileOffer, TransferRecord, TransferStatus, evaluate_incoming_offer,
@@ -169,6 +179,9 @@ pub struct EngineDrivers {
     pub deep_actions: Arc<dyn DeepActionDriver>,
     pub transport_probe: Arc<dyn TransportProbe>,
     pub clipboard_key_provider: Option<Arc<dyn ClipboardKeyProvider>>,
+    pub call_media: Arc<dyn CallMediaDriver>,
+    pub phonenet: Arc<dyn PhoneNetDriver>,
+    pub usb_adb: Arc<dyn UsbAdbDriver>,
 }
 
 impl Default for EngineDrivers {
@@ -178,6 +191,9 @@ impl Default for EngineDrivers {
             deep_actions: Arc::new(DefaultDeepActionDriver::default()),
             transport_probe: Arc::new(DefaultTransportProbe),
             clipboard_key_provider: None,
+            call_media: Arc::new(DefaultCallMediaDriver),
+            phonenet: Arc::new(DefaultPhoneNetDriver::default()),
+            usb_adb: Arc::new(DefaultUsbAdbDriver::default()),
         }
     }
 }
@@ -198,6 +214,8 @@ pub struct EngineSnapshot {
     pub clipboard_history: Vec<ClipboardEntry>,
     pub engines_status: EnginesStatus,
     pub local_battery: Option<PeerBatteryStatus>,
+    pub photo_backup_dir: Option<PathBuf>,
+    pub photo_backup_synced: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -431,6 +449,64 @@ pub enum EngineCommand {
         peer_fp: CertFingerprint,
         stream_id: Uuid,
     },
+    SendSms {
+        peer_fp: CertFingerprint,
+        cmd: SendSmsCommand,
+    },
+    SendMessagingAppReply {
+        peer_fp: CertFingerprint,
+        reply: MessagingAppReply,
+    },
+    SendCallAction {
+        peer_fp: CertFingerprint,
+        action: CallActionCommand,
+    },
+    SetPhotoBackupDir {
+        path: PathBuf,
+    },
+    SetPhotoBackupAlbums {
+        albums: Vec<String>,
+    },
+    StartPhotoBackup {
+        peer_fp: CertFingerprint,
+        album: String,
+    },
+    PhoneScreenTouch {
+        peer_fp: CertFingerprint,
+        event: PhoneTouchEvent,
+    },
+    LaunchPhoneApp {
+        peer_fp: CertFingerprint,
+        cmd: LaunchPhoneAppCommand,
+    },
+    StageAndPushApk {
+        peer_fp: CertFingerprint,
+        apk_path: PathBuf,
+        package_name: String,
+        version_name: String,
+    },
+    WirelessDebugPair {
+        peer_fp: CertFingerprint,
+        spec: WirelessDebugPairSpec,
+        pairing_code: String,
+    },
+    WirelessDebugConnect {
+        peer_fp: CertFingerprint,
+        host: String,
+        port: u16,
+    },
+    SetPhoneNetEnabled {
+        peer_fp: CertFingerprint,
+        enabled: bool,
+    },
+    SendUsbKeyboardHid {
+        peer_fp: CertFingerprint,
+        event: UsbKeyboardHidEvent,
+    },
+    SetPhoneQuietAutoMount {
+        peer_fp: CertFingerprint,
+        enabled: bool,
+    },
     BroadcastDiscovery,
     Shutdown,
 }
@@ -544,6 +620,84 @@ pub enum EngineEvent {
         peer_fp: CertFingerprint,
         snapshot: DebugTelemetrySnapshot,
     },
+    MobileProfileUpdated {
+        peer_fp: CertFingerprint,
+        profile: MobilePeerProfile,
+    },
+    SmsThreadsUpdated {
+        peer_fp: CertFingerprint,
+        threads: Vec<SmsThreadSummary>,
+    },
+    SmsMessagesUpdated {
+        peer_fp: CertFingerprint,
+        messages: Vec<SmsMessageEntry>,
+    },
+    MessagingAppReplyQueued {
+        peer_fp: CertFingerprint,
+        reply: MessagingAppReply,
+    },
+    CallLogsUpdated {
+        peer_fp: CertFingerprint,
+        logs: Vec<CallLogEntry>,
+    },
+    PhoneCallStateUpdated {
+        peer_fp: CertFingerprint,
+        event: CallStateEvent,
+        media_auto_paused: bool,
+    },
+    PhotoGalleryUpdated {
+        peer_fp: CertFingerprint,
+        page: PhotoGalleryPage,
+    },
+    PhotoThumbnailReady {
+        peer_fp: CertFingerprint,
+        photo_id: String,
+        bytes: Vec<u8>,
+    },
+    PhotoBackupUpdated {
+        peer_fp: Option<CertFingerprint>,
+        root: Option<PathBuf>,
+        synced_count: usize,
+        pending_count: usize,
+    },
+    PhoneStorageUpdated {
+        peer_fp: CertFingerprint,
+        summary: PhoneStorageSummary,
+    },
+    PhoneTouchSent {
+        peer_fp: CertFingerprint,
+        event: PhoneTouchEvent,
+    },
+    PhoneAppsUpdated {
+        peer_fp: CertFingerprint,
+        apps: Vec<PhoneAppInfo>,
+    },
+    PhoneAppLaunched {
+        peer_fp: CertFingerprint,
+        cmd: LaunchPhoneAppCommand,
+    },
+    ApkPushStaged {
+        peer_fp: CertFingerprint,
+        offer: ApkPushOffer,
+    },
+    WirelessDebugUpdated {
+        peer_fp: CertFingerprint,
+        status: String,
+        paired: bool,
+        connected: bool,
+    },
+    PhoneNetStatusUpdated {
+        peer_fp: CertFingerprint,
+        status: PhoneNetStatus,
+    },
+    PhoneQuietAutoMountUpdated {
+        peer_fp: CertFingerprint,
+        enabled: bool,
+    },
+    PhonePeerTeardown {
+        peer_fp: CertFingerprint,
+        revoked_caps: CapabilitySet,
+    },
     EnginesStatusUpdated(EnginesStatus),
     Notice(String),
     Error(String),
@@ -615,7 +769,9 @@ struct EngineRuntime {
     mod_mapper: StatefulModifierMapper,
     pending_outgoing: HashMap<Uuid, PendingOutgoing>,
     pending_incoming: HashMap<Uuid, PendingFileOffer>,
+    discovered_os: HashMap<CertFingerprint, PeerOs>,
     phase2: EnginePhase2,
+    phone: PhoneManager,
     ev_tx: mpsc::UnboundedSender<EngineEvent>,
     int_tx: mpsc::UnboundedSender<InternalEvent>,
 }
@@ -667,52 +823,18 @@ impl KonnextEngine {
             key_provider,
             store.config.clipboard_ttl,
         )?;
-        let clipboard_history = if store.config.persistent_clipboard_enabled {
-            persistent_clipboard.to_clipboard_entries()
-        } else {
-            Vec::new()
-        };
-        let device_id = identity.device_id();
-        let drive_mgr =
-            DriveManager::load_or_init(&config_dir, &device_id, &store.config.device_name)
-                .map_err(|e| CoreError::Io(std::io::Error::other(e.to_string())))?;
-        let allow_term = store.config.allow_incoming_terminal.is_enabled();
-        let phase2 = EnginePhase2::new(drive_mgr, allow_term);
-        let (drive_folders, drive_conflicts) = phase2.drive_snapshot();
-        let quic_addr = endpoint.local_addr()?;
-        let (ble_gatt, wifi_direct) = drivers.transport_probe.probe_offnet_async().await;
-        let (video_codec, video_backend) = drivers.transport_probe.active_video_backend();
-        let engines_status = EnginesStatus {
-            quic_active: true,
-            quic_port: quic_addr.port(),
-            mdns_active: mdns.is_some(),
-            ble_gatt,
-            wifi_direct,
-            video_codec,
-            video_backend,
-            ..EnginesStatus::default()
-        };
-        let local_battery_val = drivers.host_control.read_battery();
-        let local_battery = Some(local_battery_val);
-        let local_monitors = enumerate_monitors();
-        let primary_rect = primary_monitor_rect(&local_monitors);
-
-        let snapshot = EngineSnapshot {
-            identity_fp: identity.fingerprint(),
-            device_id,
-            quic_addr,
-            config_dir,
-            config: store.config.clone(),
-            allow_incoming_terminal: phase2.terminal_host.allow_incoming(),
-            peers: store.peers(),
-            local_monitors,
-            drop_items: drop_room.items().to_vec(),
-            drive_folders,
-            drive_conflicts,
-            clipboard_history,
-            engines_status: engines_status.clone(),
-            local_battery,
-        };
+        let (snapshot, engines_status, phase2, phone, local_battery_val, primary_rect) =
+            build_runtime_parts(
+                &config_dir,
+                &store,
+                &identity,
+                &endpoint,
+                &drivers,
+                &drop_room,
+                &persistent_clipboard,
+                mdns.as_ref(),
+            )
+            .await?;
 
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
@@ -740,14 +862,94 @@ impl KonnextEngine {
             mod_mapper: StatefulModifierMapper::default(),
             pending_outgoing: HashMap::new(),
             pending_incoming: HashMap::new(),
+            discovered_os: HashMap::new(),
             phase2,
+            phone,
             ev_tx,
             int_tx,
         };
-
         tokio::spawn(runtime.run(cmd_rx, int_rx));
         Ok((EngineHandle { cmd_tx }, ev_rx, snapshot))
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_runtime_parts(
+    config_dir: &Path,
+    store: &CoreStore,
+    identity: &DeviceIdentity,
+    endpoint: &KonnextEndpoint,
+    drivers: &EngineDrivers,
+    drop_room: &DropRoom,
+    persistent_clipboard: &PersistentClipboardStore,
+    mdns: Option<&MdnsAdvertiser>,
+) -> Result<
+    (
+        EngineSnapshot,
+        EnginesStatus,
+        EnginePhase2,
+        PhoneManager,
+        PeerBatteryStatus,
+        MonitorRect,
+    ),
+    CoreError,
+> {
+    let clipboard_history = if store.config.persistent_clipboard_enabled {
+        persistent_clipboard.to_clipboard_entries()
+    } else {
+        Vec::new()
+    };
+    let device_id = identity.device_id();
+    let drive_mgr = DriveManager::load_or_init(config_dir, &device_id, &store.config.device_name)
+        .map_err(|e| CoreError::Io(std::io::Error::other(e.to_string())))?;
+    let allow_term = store.config.allow_incoming_terminal.is_enabled();
+    let phase2 = EnginePhase2::new(drive_mgr, allow_term);
+    let phone = PhoneManager::load_or_init(config_dir, store.config.photo_backup_dir.as_deref())?;
+    let photo_backup_dir = phone.photo_backup.backup_root().map(Path::to_path_buf);
+    let photo_backup_synced = phone.photo_backup.synced_count();
+    let (drive_folders, drive_conflicts) = phase2.drive_snapshot();
+    let quic_addr = endpoint.local_addr()?;
+    let (ble_gatt, wifi_direct) = drivers.transport_probe.probe_offnet_async().await;
+    let (video_codec, video_backend) = drivers.transport_probe.active_video_backend();
+    let engines_status = EnginesStatus {
+        quic_active: true,
+        quic_port: quic_addr.port(),
+        mdns_active: mdns.is_some(),
+        ble_gatt,
+        wifi_direct,
+        video_codec,
+        video_backend,
+        ..EnginesStatus::default()
+    };
+    let local_battery_val = drivers.host_control.read_battery();
+    let local_monitors = enumerate_monitors();
+    let primary_rect = primary_monitor_rect(&local_monitors);
+    let snapshot = EngineSnapshot {
+        identity_fp: identity.fingerprint(),
+        device_id,
+        quic_addr,
+        config_dir: config_dir.to_path_buf(),
+        config: store.config.clone(),
+        allow_incoming_terminal: phase2.terminal_host.allow_incoming(),
+        peers: store.peers(),
+        local_monitors,
+        drop_items: drop_room.items().to_vec(),
+        drive_folders,
+        drive_conflicts,
+        clipboard_history,
+        engines_status: engines_status.clone(),
+        local_battery: Some(local_battery_val),
+        photo_backup_dir,
+        photo_backup_synced,
+    };
+    Ok((
+        snapshot,
+        engines_status,
+        phase2,
+        phone,
+        local_battery_val,
+        primary_rect,
+    ))
 }
 
 async fn init_network(
@@ -917,6 +1119,7 @@ impl EngineRuntime {
                 }
                 Ok((ann, from)) = recv_discovery(self.discovery.as_ref()) => {
                     if ann.fingerprint != self.identity.fingerprint() {
+                        self.discovered_os.insert(ann.fingerprint, ann.os);
                         let _ = self.ev_tx.send(EngineEvent::PeerDiscovered(DiscoveredPeer {
                             device_id: ann.device_id,
                             device_name: ann.device_name,
@@ -1496,7 +1699,16 @@ impl EngineRuntime {
                         .await;
                 }
             }
-            _ => {}
+            other => {
+                let mut ctx = crate::engine_phase3::PhoneDispatchCtx {
+                    store: &mut self.store,
+                    phone: &mut self.phone,
+                    drivers: &self.drivers,
+                    sessions: &self.sessions,
+                    ev_tx: &self.ev_tx,
+                };
+                crate::engine_phase3::handle_command(&mut ctx, other).await;
+            }
         }
     }
 
@@ -1535,6 +1747,16 @@ impl EngineRuntime {
     async fn teardown_disconnected_peer(&mut self, peer_fp: CertFingerprint) {
         self.sessions.remove(&peer_fp);
         self.phase2.on_peer_disconnected(peer_fp).await;
+        {
+            let mut ctx = crate::engine_phase3::PhoneDispatchCtx {
+                store: &mut self.store,
+                phone: &mut self.phone,
+                drivers: &self.drivers,
+                sessions: &self.sessions,
+                ev_tx: &self.ev_tx,
+            };
+            crate::engine_phase3::on_disconnected(&mut ctx, peer_fp).await;
+        }
         self.drivers.deep_actions.revoke_or_disconnect_stylus();
         self.refresh_engines_status(false).await;
     }
@@ -1583,6 +1805,10 @@ impl EngineRuntime {
     }
 
     async fn update_peer_caps(&mut self, peer_fp: CertFingerprint, caps: CapabilitySet) {
+        let prev_caps = self
+            .store
+            .peer(&peer_fp)
+            .map_or_else(CapabilitySet::empty, |p| p.granted_caps);
         if let Some(peer) = self.store.peer_mut(&peer_fp) {
             peer.granted_caps = caps;
             let _ = self.store.save();
@@ -1596,6 +1822,16 @@ impl EngineRuntime {
         self.phase2
             .on_peer_caps_updated(peer_fp, caps, &self.ev_tx)
             .await;
+        {
+            let mut ctx = crate::engine_phase3::PhoneDispatchCtx {
+                store: &mut self.store,
+                phone: &mut self.phone,
+                drivers: &self.drivers,
+                sessions: &self.sessions,
+                ev_tx: &self.ev_tx,
+            };
+            crate::engine_phase3::on_caps_updated(&mut ctx, peer_fp, prev_caps, caps).await;
+        }
         if let Some(sess) = self.sessions.get(&peer_fp) {
             let _ = sess
                 .send_control(&Envelope::CapabilityUpdate {
@@ -1929,28 +2165,44 @@ impl EngineRuntime {
                         .send(EngineEvent::DropUpdated(self.drop_room.items().to_vec()));
                 }
             }
-            other => {
-                if let Some(remaining) = self.dispatch_inbound_phase25(peer_fp, other) {
-                    let granted = self
-                        .store
-                        .peer(&peer_fp)
-                        .map_or_else(CapabilitySet::empty, |p| p.granted_caps);
-                    let paired_set = self.store.pinned_fingerprint_set();
-                    let sess = self.sessions.get(&peer_fp).cloned();
-                    self.phase2
-                        .dispatch_inbound(
-                            peer_fp,
-                            granted,
-                            &paired_set,
-                            remaining,
-                            sess,
-                            &self.int_tx,
-                            &self.ev_tx,
-                        )
-                        .await;
-                }
-            }
+            other => self.dispatch_remaining_inbound(peer_fp, other).await,
         }
+    }
+
+    async fn dispatch_remaining_inbound(&mut self, peer_fp: CertFingerprint, other: Envelope) {
+        let Some(remaining) = self.dispatch_inbound_phase25(peer_fp, other) else {
+            return;
+        };
+        let after_phone = {
+            let mut ctx = crate::engine_phase3::PhoneDispatchCtx {
+                store: &mut self.store,
+                phone: &mut self.phone,
+                drivers: &self.drivers,
+                sessions: &self.sessions,
+                ev_tx: &self.ev_tx,
+            };
+            crate::engine_phase3::dispatch_inbound(&mut ctx, peer_fp, remaining).await
+        };
+        let Some(rem) = after_phone else {
+            return;
+        };
+        let granted = self
+            .store
+            .peer(&peer_fp)
+            .map_or_else(CapabilitySet::empty, |p| p.granted_caps);
+        let paired_set = self.store.pinned_fingerprint_set();
+        let sess = self.sessions.get(&peer_fp).cloned();
+        self.phase2
+            .dispatch_inbound(
+                peer_fp,
+                granted,
+                &paired_set,
+                rem,
+                sess,
+                &self.int_tx,
+                &self.ev_tx,
+            )
+            .await;
     }
 
     fn handle_inbound_clipboard_text(
@@ -2528,7 +2780,11 @@ impl EngineRuntime {
             device_name: existing
                 .as_ref()
                 .map_or_else(|| fp.device_id(), |p| p.device_name.clone()),
-            os: existing.as_ref().map_or(PeerOs::Linux, |p| p.os),
+            os: existing
+                .as_ref()
+                .map(|p| p.os)
+                .or_else(|| self.discovered_os.get(&fp).copied())
+                .unwrap_or(PeerOs::Linux),
             last_addr: addr.or_else(|| existing.and_then(|p| p.last_addr)),
             granted_caps,
             auto_accept_files: false,

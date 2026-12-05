@@ -20,10 +20,16 @@ pub enum ToggleableModule {
     CameraController,
     Terminal,
     Debug,
+    Messages,
+    Calls,
+    Photos,
+    PhoneFiles,
+    PhoneScreen,
+    PhoneApps,
 }
 
 impl ToggleableModule {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 22] = [
         Self::Mouse,
         Self::Keyboard,
         Self::Remote,
@@ -40,7 +46,26 @@ impl ToggleableModule {
         Self::CameraController,
         Self::Terminal,
         Self::Debug,
+        Self::Messages,
+        Self::Calls,
+        Self::Photos,
+        Self::PhoneFiles,
+        Self::PhoneScreen,
+        Self::PhoneApps,
     ];
+
+    #[must_use]
+    pub const fn is_phone_scoped(self) -> bool {
+        matches!(
+            self,
+            Self::Messages
+                | Self::Calls
+                | Self::Photos
+                | Self::PhoneFiles
+                | Self::PhoneScreen
+                | Self::PhoneApps
+        )
+    }
 
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -73,6 +98,12 @@ impl ToggleableModule {
                 Self::CameraController => TextKey::NavCameraController,
                 Self::Terminal => TextKey::NavTerminal,
                 Self::Debug => TextKey::NavDebug,
+                Self::Messages => TextKey::NavMessages,
+                Self::Calls => TextKey::NavCalls,
+                Self::Photos => TextKey::NavPhotos,
+                Self::PhoneFiles => TextKey::NavPhoneFiles,
+                Self::PhoneScreen => TextKey::NavPhoneScreen,
+                Self::PhoneApps => TextKey::NavPhoneApps,
             },
         )
     }
@@ -98,6 +129,12 @@ impl ToggleableModule {
                 Self::CameraController => TextKey::ModDescCameraController,
                 Self::Terminal => TextKey::ModDescTerminal,
                 Self::Debug => TextKey::ModDescDebug,
+                Self::Messages => TextKey::ModDescMessages,
+                Self::Calls => TextKey::ModDescCalls,
+                Self::Photos => TextKey::ModDescPhotos,
+                Self::PhoneFiles => TextKey::ModDescPhoneFiles,
+                Self::PhoneScreen => TextKey::ModDescPhoneScreen,
+                Self::PhoneApps => TextKey::ModDescPhoneApps,
             },
         )
     }

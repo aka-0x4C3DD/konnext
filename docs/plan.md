@@ -1,6 +1,6 @@
 # Konnext — Master Architecture & Phased Plan
 
-**Current Status:** Phases 0–3 (`feat/phase-1-desktop-core`, `feat/phase-2-media-virtual`, `feat/phase-2.5-desktop-deep-parity`, `feat/phase-3-mobile-slint`) **complete & verified** across 26 desktop/phone modules, Slint 1.19 adaptive Mobile (`Material 3` / `Cupertino`) & 10-foot Android TV apps, Android Kotlin/JNI (`standard`/`full`/`tv` + F-Droid) & iOS Swift/UniFFI bridges, `PhoneNet` SOCKS5/HTTP CONNECT tunnel with SSRF guards, USB ADB/HID, 7-language `i18n`, and 4-tier + Android/iOS CI; ready for **Phase 4 (`feat/phase-4-mesh-pro-extras`)**.
+**Current Status:** Phases 0–3 (`feat/phase-1-desktop-core`, `feat/phase-2-media-virtual`, `feat/phase-2.5-desktop-deep-parity`, `feat/phase-3-mobile-slint`) **complete & verified**, and **CI/CD & multi-platform release hardening (`fix/ci-cd-hardening`) verified** across 26 desktop/phone modules, Slint 1.19 adaptive Mobile (`Material 3` / `Cupertino`) & 10-foot Android TV apps, Android Kotlin/JNI (`standard`/`full`/`tv` + F-Droid) & iOS Swift/UniFFI bridges, `PhoneNet` SOCKS5/HTTP CONNECT tunnel with SSRF guards, USB ADB/HID, 7-language `i18n`, 4-tier CI (enforcing `BLOCKED / NOT EXECUTED` Tier 4 gate), and multi-arch Linux/Flatpak/Windows/macOS/Android/iOS release packaging; ready for **Phase 4 (`feat/phase-4-mesh-pro-extras`)**.
 
 ---
 
@@ -47,7 +47,7 @@ The features are declared in `crates/konnext-platform/Cargo.toml`; a tier job ru
 | `cpal` | 0.18 | Cross-platform audio capture/playback; Apache-2.0. **Linux needs `libasound2-dev` in CI.** |
 | `gilrs` | 0.11 | Gamepad input for `Camera & Controller`; Apache-2.0/MIT. **Linux needs `libudev-dev` in CI.** |
 | `fuser` | 0.19, `default-features = false` | Pure-Rust FUSE client/server (Linux/macOS only → author puts it under `[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]`). Without `libfuse`/`libfuse3` features it needs **no `libfuse3-dev`/pkg-config**, so plain CI builds stay green; mounting uses `fusermount3` at runtime (Tier 2); MIT. |
-| `russh` 0.65 + `russh-sftp` 4.0 | `default-features = false, features = ["ring","flate2"]` | Pure-Rust SSH/SFTP server for `Mount`. `ring` matches the rest of the stack (no `aws-lc` cmake/NASM on Windows) and the `rsa` feature is left off (RUSTSEC-2023-0071); Ed25519 only; Apache-2.0. |
+| `russh` 0.66 + `russh-sftp` 4.0 | `default-features = false, features = ["ring","flate2","cipher-aes-gcm","cipher-aes-ctr","kex-ecdh"]` | Pure-Rust SSH/SFTP server for `Mount`. `ring` matches the rest of the stack (no `aws-lc` cmake/NASM on Windows) and `key-rsa` is left off (RUSTSEC-2023-0071); Ed25519 + AES/ChaCha20-Poly1305; Apache-2.0. |
 | `dav-server` 0.12 | `default-features = false` | WebDAV protocol engine (PROPFIND/PUT/MOVE/…); the author implements `DavFileSystem` over the sandboxed share root so the built-in `localfs` (which would `unlink`) is off; Apache-2.0. |
 | `hyper` 1.13 + `hyper-util` 0.1 + `http-body-util` 0.1 | `server, http1` / `tokio` | HTTP/1 transport that serves `dav-server` on a loopback/LAN TCP listener; MIT. |
 | `time` 0.3 | `formatting` | UTC `YYYY-MM-DD HHMM` stamp in Drive conflict-copy names (already in the lockfile transitively); MIT/Apache-2.0. |

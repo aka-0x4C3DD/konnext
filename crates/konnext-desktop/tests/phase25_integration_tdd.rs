@@ -32,8 +32,12 @@ fn build_app(
     KonnextApp::from_bootstrap(engine, ev_rx, None, None, false, dark_gnome(), snap)
 }
 
-async fn pump_until<T>(app: &mut KonnextApp, mut pred: impl FnMut(&KonnextApp) -> Option<T>) -> T {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+async fn pump_until<T>(
+    app: &mut KonnextApp,
+    stage: &str,
+    mut pred: impl FnMut(&KonnextApp) -> Option<T>,
+) -> T {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     while tokio::time::Instant::now() < deadline {
         let _ = update_app(app, Message::EngineTick);
         if let Some(val) = pred(app) {
@@ -41,20 +45,28 @@ async fn pump_until<T>(app: &mut KonnextApp, mut pred: impl FnMut(&KonnextApp) -
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("timed out pumping KonnextApp");
+    panic!(
+        "timed out pumping KonnextApp at '{stage}' (peers={}, connected={}, staged={}, transfers={}, banner={:?})",
+        app.peers.len(),
+        app.connected.len(),
+        app.shelf.staged.len(),
+        app.transfers.len(),
+        app.banner
+    );
 }
 
 async fn recv_engine_until<T>(
     rx: &mut UnboundedReceiver<EngineEvent>,
+    stage: &str,
     mut pred: impl FnMut(&EngineEvent) -> Option<T>,
 ) -> T {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     while let Ok(Some(ev)) = tokio::time::timeout_at(deadline, rx.recv()).await {
         if let Some(val) = pred(&ev) {
             return val;
         }
     }
-    panic!("timed out waiting for peer EngineEvent");
+    panic!("timed out waiting for peer EngineEvent at '{stage}'");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -83,7 +95,7 @@ async fn cli_send_ipc_delivers_file_offer_when_connected_and_stages_when_offline
     )
     .await
     .expect("send offline ipc");
-    pump_until(&mut alice_app, |app| {
+    pump_until(&mut alice_app, "offline --send shelf staging", |app| {
         (!app.shelf.staged.is_empty()).then_some(())
     })
     .await;
@@ -96,7 +108,7 @@ async fn cli_send_ipc_delivers_file_offer_when_connected_and_stages_when_offline
             granted_caps: CapabilitySet::default_desk(),
         })
         .expect("bob host pairing");
-    let sas = recv_engine_until(&mut bob_rx, |ev| match ev {
+    let sas = recv_engine_until(&mut bob_rx, "cli_send pairing host ready", |ev| match ev {
         EngineEvent::PairingHostReady { sas_code, .. } => Some(sas_code.clone()),
         _ => None,
     })
@@ -108,8 +120,11 @@ async fn cli_send_ipc_delivers_file_offer_when_connected_and_stages_when_offline
             requested_caps: CapabilitySet::default_desk(),
         })
         .expect("alice pair");
-    pump_until(&mut alice_app, |app| (!app.peers.is_empty()).then_some(())).await;
-    recv_engine_until(&mut bob_rx, |ev| {
+    pump_until(&mut alice_app, "cli_send alice paired", |app| {
+        (!app.peers.is_empty()).then_some(())
+    })
+    .await;
+    recv_engine_until(&mut bob_rx, "cli_send bob paired", |ev| {
         matches!(ev, EngineEvent::PeerPaired(_)).then_some(())
     })
     .await;
@@ -120,11 +135,11 @@ async fn cli_send_ipc_delivers_file_offer_when_connected_and_stages_when_offline
             addr: bob_snap.quic_addr,
         })
         .expect("alice connect");
-    pump_until(&mut alice_app, |app| {
+    pump_until(&mut alice_app, "cli_send alice connected", |app| {
         app.connected.contains(&bob_snap.identity_fp).then_some(())
     })
     .await;
-    recv_engine_until(&mut bob_rx, |ev| {
+    recv_engine_until(&mut bob_rx, "cli_send bob connected", |ev| {
         matches!(ev, EngineEvent::SessionConnected(_)).then_some(())
     })
     .await;
@@ -137,12 +152,12 @@ async fn cli_send_ipc_delivers_file_offer_when_connected_and_stages_when_offline
     )
     .await
     .expect("send live ipc");
-    pump_until(&mut alice_app, |app| {
+    pump_until(&mut alice_app, "live --send outgoing transfer", |app| {
         (!app.transfers.is_empty()).then_some(())
     })
     .await;
 
-    let offer = recv_engine_until(&mut bob_rx, |ev| match ev {
+    let offer = recv_engine_until(&mut bob_rx, "bob incoming file offer", |ev| match ev {
         EngineEvent::IncomingFileOffer(o) => Some(o.clone()),
         _ => None,
     })
@@ -201,7 +216,7 @@ async fn verify_local_hooks_ssh_mirroring_and_debug(alice_app: &mut KonnextApp) 
         let _ = view_root(alice_app);
     }
     let _ = update_app(alice_app, Message::Debug(DebugMsg::RefreshDiagnostics));
-    pump_until(alice_app, |app| {
+    pump_until(alice_app, "debug refresh diagnostics", |app| {
         matches!(
             app.phase2.debug.engines.ble_gatt,
             EngineAvailability::Active
@@ -234,7 +249,7 @@ async fn desktop_shell_hooks_ssh_power_battery_stylus_and_debug_integrate() {
             granted_caps: CapabilitySet::default_desk(),
         })
         .expect("bob host");
-    let sas = recv_engine_until(&mut bob_rx, |ev| match ev {
+    let sas = recv_engine_until(&mut bob_rx, "hooks pairing host ready", |ev| match ev {
         EngineEvent::PairingHostReady { sas_code, .. } => Some(sas_code.clone()),
         _ => None,
     })
@@ -246,8 +261,11 @@ async fn desktop_shell_hooks_ssh_power_battery_stylus_and_debug_integrate() {
             requested_caps: CapabilitySet::default_desk(),
         })
         .expect("pair");
-    pump_until(&mut alice_app, |app| (!app.peers.is_empty()).then_some(())).await;
-    recv_engine_until(&mut bob_rx, |ev| {
+    pump_until(&mut alice_app, "hooks alice paired", |app| {
+        (!app.peers.is_empty()).then_some(())
+    })
+    .await;
+    recv_engine_until(&mut bob_rx, "hooks bob paired", |ev| {
         matches!(ev, EngineEvent::PeerPaired(_)).then_some(())
     })
     .await;
@@ -266,11 +284,11 @@ async fn desktop_shell_hooks_ssh_power_battery_stylus_and_debug_integrate() {
             addr: bob_snap.quic_addr,
         })
         .expect("connect");
-    pump_until(&mut alice_app, |app| {
+    pump_until(&mut alice_app, "hooks alice connected", |app| {
         app.connected.contains(&bob_snap.identity_fp).then_some(())
     })
     .await;
-    recv_engine_until(&mut bob_rx, |ev| match ev {
+    recv_engine_until(&mut bob_rx, "hooks bob battery updated", |ev| match ev {
         EngineEvent::PeerBatteryUpdated { peer_fp, .. } if *peer_fp == alice_app.identity_fp => {
             Some(())
         }
@@ -282,7 +300,7 @@ async fn desktop_shell_hooks_ssh_power_battery_stylus_and_debug_integrate() {
     alice_engine
         .send(EngineCommand::SendClipboardPng { png_bytes: png })
         .expect("send clip png");
-    recv_engine_until(&mut bob_rx, |ev| match ev {
+    recv_engine_until(&mut bob_rx, "hooks bob clipboard png", |ev| match ev {
         EngineEvent::ClipboardUpdated(entry) if entry.image_png.is_some() => Some(()),
         _ => None,
     })

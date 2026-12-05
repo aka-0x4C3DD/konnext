@@ -201,10 +201,8 @@ impl SendIpcServer {
             let listener = tokio::net::UnixListener::bind(&sock_path)?;
             let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
             let task = tokio::spawn(async move {
-                while let Ok((mut stream, _)) = listener.accept().await {
-                    if let Ok(req) = read_validated_request(&mut stream).await {
-                        let _ = tx.send(req);
-                    }
+                while let Ok((stream, _)) = listener.accept().await {
+                    handle_ipc_stream(stream, &tx).await;
                 }
             });
             Ok(Self {
@@ -223,10 +221,8 @@ impl SendIpcServer {
             let port = listener.local_addr()?.port();
             std::fs::write(&port_file, port.to_string())?;
             let task = tokio::spawn(async move {
-                while let Ok((mut stream, _)) = listener.accept().await {
-                    if let Ok(req) = read_validated_request(&mut stream).await {
-                        let _ = tx.send(req);
-                    }
+                while let Ok((stream, _)) = listener.accept().await {
+                    handle_ipc_stream(stream, &tx).await;
                 }
             });
             Ok(Self {
@@ -244,6 +240,44 @@ impl SendIpcServer {
     pub fn try_recv(&mut self) -> Option<SendIpcRequest> {
         self.rx.try_recv().ok()
     }
+}
+
+async fn handle_ipc_stream<S>(mut stream: S, tx: &mpsc::UnboundedSender<SendIpcRequest>)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    if let Ok(req) = read_validated_request(&mut stream).await
+        && tx.send(req).is_ok()
+    {
+        let _ = stream.write_all(&[1u8]).await;
+        let _ = stream.flush().await;
+    }
+    let _ = stream.shutdown().await;
+}
+
+async fn write_ipc_request<S>(mut stream: S, bytes: &[u8]) -> Result<(), String>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    stream
+        .write_all(bytes)
+        .await
+        .map_err(|e| format!("failed writing send IPC payload: {e}"))?;
+    stream
+        .flush()
+        .await
+        .map_err(|e| format!("failed flushing send IPC payload: {e}"))?;
+    stream
+        .shutdown()
+        .await
+        .map_err(|e| format!("failed closing send IPC stream: {e}"))?;
+    let mut ack = [0u8; 1];
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        stream.read_exact(&mut ack),
+    )
+    .await;
+    Ok(())
 }
 
 async fn read_validated_request<R: tokio::io::AsyncRead + Unpin>(
@@ -276,18 +310,10 @@ pub async fn send_over_ipc(config_dir: &Path, req: &SendIpcRequest) -> Result<()
     #[cfg(unix)]
     {
         let sock_path = config_dir.join("konnext-send.sock");
-        let mut stream = tokio::net::UnixStream::connect(&sock_path)
+        let stream = tokio::net::UnixStream::connect(&sock_path)
             .await
             .map_err(|e| format!("Konnext send socket unavailable ({e})"))?;
-        stream
-            .write_all(&bytes)
-            .await
-            .map_err(|e| format!("failed writing send IPC payload: {e}"))?;
-        stream
-            .shutdown()
-            .await
-            .map_err(|e| format!("failed closing send IPC stream: {e}"))?;
-        Ok(())
+        write_ipc_request(stream, &bytes).await
     }
 
     #[cfg(not(unix))]
@@ -299,17 +325,9 @@ pub async fn send_over_ipc(config_dir: &Path, req: &SendIpcRequest) -> Result<()
             .trim()
             .parse()
             .map_err(|_| "corrupt Konnext send port file".to_string())?;
-        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .map_err(|e| format!("Konnext send IPC connect failed ({e})"))?;
-        stream
-            .write_all(&bytes)
-            .await
-            .map_err(|e| format!("failed writing send IPC payload: {e}"))?;
-        stream
-            .shutdown()
-            .await
-            .map_err(|e| format!("failed closing send IPC stream: {e}"))?;
-        Ok(())
+        write_ipc_request(stream, &bytes).await
     }
 }

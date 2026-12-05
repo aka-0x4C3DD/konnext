@@ -345,6 +345,31 @@ for idx, build in enumerate(builds):
     if not gradle_ok:
         fail(f"Builds[{idx}].gradle must be enabled (e.g. ['yes'] or ['standard']), found {gradle!r}")
 
+    prebuild = build.get("prebuild")
+    if isinstance(prebuild, str):
+        prebuild_cmds = [line.strip() for line in prebuild.splitlines() if line.strip()]
+    elif isinstance(prebuild, list) and prebuild and all(isinstance(cmd, str) and cmd.strip() for cmd in prebuild):
+        prebuild_cmds = [cmd.strip() for cmd in prebuild]
+    else:
+        fail(f"Builds[{idx}].prebuild must be a non-empty list of command strings")
+
+    ndk_lines = [cmd for cmd in prebuild_cmds if "cargo ndk" in cmd or "cargo-ndk" in cmd]
+    if not ndk_lines:
+        fail(f"Builds[{idx}].prebuild must invoke cargo ndk to build JNI libraries")
+
+    ndk_text = " ".join(ndk_lines)
+    if not re.search(r"--features(?:=|\s+)(?:[^\s]*,)?proto-wire\b", ndk_text):
+        fail(f"Builds[{idx}].prebuild cargo ndk invocation must enable '--features proto-wire'")
+
+    required_abis = ("arm64-v8a", "armeabi-v7a", "x86_64")
+    missing_abis = [
+        abi
+        for abi in required_abis
+        if not re.search(rf"(?:-t|--target)(?:=|\s+){re.escape(abi)}\b", ndk_text)
+    ]
+    if missing_abis:
+        fail(f"Builds[{idx}].prebuild cargo ndk invocation missing ABI(s): {', '.join(missing_abis)}")
+
     parsed_builds.append((vname.strip(), vcode))
 
 current_version = data.get("CurrentVersion")

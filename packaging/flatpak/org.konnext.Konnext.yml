@@ -1,6 +1,6 @@
 id: org.konnext.Konnext
 runtime: org.freedesktop.Platform
-runtime-version: '24.08'
+runtime-version: '25.08'
 sdk: org.freedesktop.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
@@ -11,22 +11,38 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
-  - --talk-name=org.freedesktop.portal.Desktop
-  - --talk-name=org.freedesktop.Notifications
+  # Portals (org.freedesktop.portal.Desktop and Notifications) are implicitly
+  # allowed in Flatpak; explicit portal talk-names fail flatpak-builder-lint.
   - --talk-name=org.freedesktop.secrets
   - --talk-name=org.kde.StatusNotifierWatcher
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin
   env:
     CARGO_HOME: /run/build/konnext/cargo
+    CARGO_NET_OFFLINE: "true"
 modules:
   - name: konnext
     buildsystem: simple
     build-commands:
-      - cargo build --release --offline -p konnext-desktop
+      - |
+        if [ -d /run/build/konnext/.rustup-flatpak/bin ]; then
+          export PATH="/run/build/konnext/.rustup-flatpak/bin:$PATH"
+        fi
+        if [ -z "${LIBCLANG_PATH:-}" ]; then
+          for candidate in /usr/lib/sdk/llvm*/lib /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu /usr/lib64 /usr/lib; do
+            if [ -d "$candidate" ] && find "$candidate" -maxdepth 1 -name 'libclang.so*' | grep -q .; then
+              export LIBCLANG_PATH="$candidate"
+              break
+            fi
+          done
+        fi
+        cargo build --release --offline --locked -p konnext-desktop
       - install -Dm755 target/release/konnext /app/bin/konnext
       - install -Dm644 packaging/linux/org.konnext.Konnext.desktop /app/share/applications/org.konnext.Konnext.desktop
       - install -Dm644 packaging/linux/org.konnext.Konnext.metainfo.xml /app/share/metainfo/org.konnext.Konnext.metainfo.xml
+      - install -Dm644 packaging/icons/org.konnext.Konnext.svg /app/share/icons/hicolor/scalable/apps/org.konnext.Konnext.svg
+      - install -Dm644 packaging/icons/org.konnext.Konnext-256.png /app/share/icons/hicolor/256x256/apps/org.konnext.Konnext.png
+      - install -Dm644 packaging/icons/org.konnext.Konnext-512.png /app/share/icons/hicolor/512x512/apps/org.konnext.Konnext.png
     sources:
       - type: dir
         path: ../..

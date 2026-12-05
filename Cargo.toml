@@ -60,7 +60,7 @@ trash = "5.4"
 cpal = "0.18"
 gilrs = "0.11"
 fuser = { version = "0.19", default-features = false }
-russh = { version = "0.65", default-features = false, features = ["ring", "flate2"] }
+russh = { version = "0.66", default-features = false, features = ["ring", "flate2", "cipher-aes-gcm", "cipher-aes-ctr", "kex-ecdh"] }
 russh-sftp = "4.0"
 dav-server = { version = "0.12", default-features = false }
 hyper = { version = "1.13", features = ["server", "http1"] }

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="konnext-bg" x1="64" y1="48" x2="448" y2="464" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B57D0"/>
+      <stop offset="55%" stop-color="#1C71D8"/>
+      <stop offset="100%" stop-color="#0E3F99"/>
+    </linearGradient>
+    <radialGradient id="konnext-glow" cx="176" cy="128" r="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60CDFF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#0B57D0" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#konnext-bg)"/>
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#konnext-glow)"/>
+  <rect x="25.5" y="25.5" width="461" height="461" rx="106.5" fill="none" stroke="#78AEED" stroke-opacity="0.32" stroke-width="3"/>
+  <rect x="130" y="130" width="52" height="252" rx="26" fill="#FFFFFF"/>
+  <path d="M 334 150 L 220 256 L 334 362" fill="none" stroke="#FFFFFF" stroke-width="50" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="356" cy="256" r="26" fill="#60CDFF"/>
+</svg>

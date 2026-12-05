@@ -33,10 +33,14 @@ window-vibrancy.workspace = true
 maintainer = "Konnext Contributors <maintainers@konnext.org>"
 section = "net"
 priority = "optional"
+depends = "$auto"
 assets = [
     ["target/release/konnext", "usr/bin/", "755"],
     ["../../packaging/linux/org.konnext.Konnext.desktop", "usr/share/applications/", "644"],
     ["../../packaging/linux/org.konnext.Konnext.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["../../packaging/icons/org.konnext.Konnext.svg", "usr/share/icons/hicolor/scalable/apps/org.konnext.Konnext.svg", "644"],
+    ["../../packaging/icons/org.konnext.Konnext-256.png", "usr/share/icons/hicolor/256x256/apps/org.konnext.Konnext.png", "644"],
+    ["../../packaging/icons/org.konnext.Konnext-512.png", "usr/share/icons/hicolor/512x512/apps/org.konnext.Konnext.png", "644"],
 ]
 
 [package.metadata.generate-rpm]
@@ -44,6 +48,9 @@ assets = [
     { source = "target/release/konnext", dest = "/usr/bin/konnext", mode = "755" },
     { source = "packaging/linux/org.konnext.Konnext.desktop", dest = "/usr/share/applications/org.konnext.Konnext.desktop", mode = "644" },
     { source = "packaging/linux/org.konnext.Konnext.metainfo.xml", dest = "/usr/share/metainfo/org.konnext.Konnext.metainfo.xml", mode = "644" },
+    { source = "packaging/icons/org.konnext.Konnext.svg", dest = "/usr/share/icons/hicolor/scalable/apps/org.konnext.Konnext.svg", mode = "644" },
+    { source = "packaging/icons/org.konnext.Konnext-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/org.konnext.Konnext.png", mode = "644" },
+    { source = "packaging/icons/org.konnext.Konnext-512.png", dest = "/usr/share/icons/hicolor/512x512/apps/org.konnext.Konnext.png", mode = "644" },
 ]
 
 [dev-dependencies]

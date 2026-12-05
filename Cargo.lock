@@ -4823,8 +4823,20 @@ dependencies = [
 name = "konnext-mobile-bridge"
 version = "0.1.0"
 dependencies = [
+ "blake3",
+ "chacha20poly1305",
  "jni",
+ "konnext-net",
+ "konnext-proto",
+ "serde",
+ "serde_json",
+ "spake2",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
  "uniffi",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]

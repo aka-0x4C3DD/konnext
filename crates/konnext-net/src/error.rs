@@ -33,4 +33,8 @@ pub enum NetError {
     Authentication(String),
     #[error("off-net transport unavailable: {0}")]
     Unavailable(String),
+    #[error("phonenet error: {0}")]
+    PhoneNet(String),
+    #[error("usb/adb error: {0}")]
+    UsbAdb(String),
 }

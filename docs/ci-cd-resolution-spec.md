@@ -191,7 +191,7 @@
 
 ### 3.1 `.github/workflows/ci.yml`
 - **Lines 200–205 (`hil` silent skip):** `if: vars.KONNEXT_HIL_RUNNER_AVAILABLE == 'true'` causes `Tier 4` to skip when no HIL runner exists (`GEMINI.md` requires `BLOCKED / NOT EXECUTED` failure).
-- **Lines 37–43, 59–66, 81–89, 127–139, 185–196 (5x duplicated Linux `apt-get` lists + missing `adb`):** Header duplication already caused `47462237273` (`libfontconfig1-dev` missing). `adb` (`adb` / `android-sdk-platform-tools`) is not installed before `cargo test` in `test` (Tier 1 tests currently use loopback `AdbClient::with_server_addr` in `phonenet_usb_tdd.rs:417-540`, so CLI `adb` absence is unverified in Tier 1).
+- **Lines 37–43, 59–66, 81–89, 127–139, 185–196 (5x duplicated Linux `apt-get` lists + missing `adb`):** Header duplication already caused `47462237273` (`libfontconfig1-dev` missing). `adb` (`adb` / `android-sdk-platform-tools`) is not installed before `cargo test` in `test` (Tier 1 tests currently use loopback `AdbClient::with_server_addr` in `crates/konnext-net/tests/phonenet_usb_tdd.rs:417-540`, so CLI `adb` absence is unverified in Tier 1).
 - **Lines 159 & 165 (`privileged`):** `dkms status || true` and `ls -la ... || true` are inside error branches immediately followed by `exit 1` (diagnostic only, not masking).
 - **Lines 219 & 223 (`android-apk` `cargo-ndk` pin mismatch):** Cache key `cargo-ndk-${{ runner.os }}-4.1.2` hardcodes `4.1.2` while `cargo install --locked cargo-ndk` omits `--version 4.1.2`.
 - **Lines 266–270 (`android-apk` vs F-Droid mismatch):** `ci.yml:266` builds only `arm64-v8a` and `x86_64` with `--features proto-wire`; `packaging/fdroid/org.konnext.Konnext.yml:33-34` builds `arm64-v8a`, `armeabi-v7a`, `x86_64` and omits `--features proto-wire` (`konnext-mobile-bridge/Cargo.toml:25-38` requires `proto-wire` for Android `konnext-proto`/`konnext-net`!). Also `ci.yml:270` omits `--features proto-wire` on `x86_64-linux-android` check.
@@ -206,7 +206,7 @@
 ### 3.3 `.github/workflows/release.yml`
 - **Lines 22–24 (`hil-gate`):** Unconditionally calls `./.github/workflows/hil.yml`; hangs forever in `queued` when no self-hosted HIL runner exists instead of failing immediately with `BLOCKED / NOT EXECUTED`.
 - **Line 55 (`|| true` mask #1 + missing `libfontconfig1-dev` + unpinned tools):** `sudo apt-get install -y ... || true` silently masks apt failures AND omits `libfontconfig1-dev` (guaranteed build failure on line 59). Line 56 runs uncached, unpinned `cargo install --locked cargo-deb cargo-generate-rpm`.
-- **Lines 72–76 & `crates/konnext-desktop/Cargo.toml:32-47`:** `.deb` (`package.metadata.deb` uses `../../packaging/...`) and `.rpm` (`package.metadata.generate-rpm` uses `packaging/...`) omit desktop icon installation and runtime shared library `depends`/`requires`.
+- **Lines 72–76 & `crates/konnext-desktop/Cargo.toml:32-47`:** `.deb` (`[package.metadata.deb]` resolves `assets` crate-relative `../../packaging/...` and uses `depends = "$auto"`) and `.rpm` (`[package.metadata.generate-rpm]` resolves `assets` workspace-relative `packaging/...` and uses `[package.metadata.generate-rpm.requires]` + `auto-req`, not `depends`) omit desktop icon installation and runtime shared library dependencies.
 - **Line 94 (`|| true` mask #2 + guaranteed AppImage failure):** `appimagetool ... || true` suppresses exit failure; because `packaging/linux/org.konnext.Konnext.desktop:7` sets `Icon=org.konnext.Konnext` and zero icons exist in the repo (`AppDir/` has no `.DirIcon` or `org.konnext.Konnext.{png,svg}`), `appimagetool` fails and `linux-*` uploads silently without `.AppImage`. Lines 87–90 fetch unverified `/download/continuous/`.
 - **Lines 100–119 (`flatpak`):** Builds `x86_64` (`ubuntu-24.04`) only (no `aarch64` on `ubuntu-24.04-arm`); uses `:freedesktop-24.08` (vs `25.08`); fails offline inside `flatpak-builder` due to missing Cargo sources (`packaging/flatpak/org.konnext.Konnext.yml` §3.5).
 - **Lines 120–158 (`windows` `|| true` masks #3 & #4 + `aarch64` + WiX `-arch`):**
@@ -230,18 +230,18 @@
 - **`packaging/flatpak/org.konnext.Konnext.yml` (lines 1–32):**
   1. Line 26 runs `cargo build --release --offline -p konnext-desktop` inside networkless `flatpak-builder`, but lines 30–32 only supply `- type: dir; path: ../..` with **no `cargo-sources.json` or vendored crates**.
   2. Installs no icon to `/app/share/icons/hicolor/{scalable,256x256,512x512}/apps/`.
-  3. Targets `runtime-version: '24.08'` instead of `'25.08'`, lacks `CARGO_NET_OFFLINE: "true"`, and needs verification of Rust `1.100+` + `libudev` (`gilrs` -> `libudev-sys`) inside the Freedesktop SDK (`--device=all` or `udev` build check; runtime `--device=dri` already set, `--talk-name` portals set).
+  3. Targets `runtime-version: '24.08'` instead of `'25.08'`, lacks `CARGO_NET_OFFLINE: "true"`, and needs verification of Rust `1.100+`, `libclang.so` (because `pipewire-sys 0.10.1` and `libspa-sys 0.10.1` both invoke `bindgen 0.72.1` / `clang-sys` + `system-deps 7.0.8` at build time), and native headers (`libpipewire-0.3`, `libspa-0.2`, `libudev`, `libxtst`, `libxi`, `fontconfig`) inside the Freedesktop SDK (`--device=dri` and `--talk-name` portals already set).
   4. Built for `x86_64` only in `release.yml` (`aarch64` missing).
 - **`packaging/windows/main.wxs` (lines 1–23):** Line 11 uses `<StandardDirectory Id="ProgramFiles64Folder">` which fails or mis-targets `x86` when `wix build` is invoked without `-arch x64` / `-arch arm64`. No icon (`<Icon Id="icon.ico" .../>` + `ARPPRODUCTICON`).
 - **`packaging/macos/Info.plist` (lines 1–32):** Has `LSMinimumSystemVersion` `13.0` (`21-22`), missing `CFBundleIconFile` (`Konnext.icns`).
 - **`packaging/rpm/konnext.spec` (lines 1–40):**
-  1. Line 2 hardcodes `Version: 0.1.0` (breaks `rpmbuild -bs` in `copr-publish` for any tag `!= v0.1.0`).
+  1. Line 2 hardcodes `Version: 0.1.0` (breaks `rpmbuild -bs` in `copr-publish` and OBS builds for any tag `!= v0.1.0`).
   2. Lines 9–11 list only `cargo`, `rust >= 1.100`, `desktop-file-utils` — missing all 12 native C dependencies (`pkgconfig(dbus-1)`, `pkgconfig(wayland-client)`, `pkgconfig(xkbcommon)`, `pkgconfig(x11)`, `pkgconfig(xtst)`, `pkgconfig(xi)`, `pkgconfig(alsa)`, `pkgconfig(libudev)`, `pkgconfig(libpipewire-0.3)`, `pkgconfig(fontconfig)`, `clang-devel` / `llvm-devel`, `openssl-devel` if needed).
-  3. Line 22 runs `cargo build --release --locked -p konnext-desktop` without `--offline` or `Source1: vendor.tar.zst` + `.cargo/config.toml` (fails in offline COPR/OBS mock chroots).
+  3. Line 19 runs `%autosetup -n %{name}-%{version}` (extracts `Source0` only, ignoring any `Source1: vendor.tar.zst`) and line 22 runs `cargo build --release --locked -p konnext-desktop` without `--offline` or `Source1: vendor.tar.zst` + `.cargo/config.toml` (fails in offline COPR/OBS mock chroots).
   4. `%install` / `%files` omit icon files.
-- **`packaging/obs/_service` (lines 1–16):** Lines 2, 9, 13 set `mode="manual"` and line 5 hardcodes `<param name="revision">main</param>`, while `release.yml:210-215` never updates `revision` or runs `osc service manualrun`.
+- **`packaging/obs/_service` (lines 1–16):** Lines 2, 9, 13 set `mode="manual"` and line 5 hardcodes `<param name="revision">main</param>`, has no `<service name="set_version" mode="manual"/>` (leaving `konnext.spec` `Version:` stuck at `0.1.0` on OBS), and uses `obs-service-cargo_vendor` (producing `vendor.tar.zst` + optional `cargo_config`), while `release.yml:210-215` never updates `revision` or runs `osc service manualrun`.
 - **`packaging/fdroid/org.konnext.Konnext.yml` (lines 1–41):** Line 34 omits `--features proto-wire` (unlike `ci.yml:268`, leaving Android bridge without `konnext-proto`/`konnext-net` wire framing); line 26 references `commit: v0.1.0` (no tag exists yet); `mobile/android/app/src/main/AndroidManifest.xml:30-34` lacks `android:icon` / `mipmap-*` launcher icon.
-- **`Cargo.toml:63`:** `russh = { version = "0.65", ... }` -> **`0.66.0`** is latest stable (`crates.io` verified `2026-12-05`).
+- **`Cargo.toml:63`:** `russh = { version = "0.65", default-features = false, features = ["ring", "flate2"] }` -> **`0.66.0`** is latest stable (`crates.io` verified `2026-12-05`; `0.66.0` fixes `GHSA-x27v-4rm5-89m6` & `GHSA-x28r-6p66-v6mv`, removes `tokio/rt-multi-thread`, and feature-gates `cipher-aes-*`, `kex-dh`, `kex-ecdh`, `key-rsa`, `key-encryption` out of `default-features = false`).
 
 ---
 
@@ -277,23 +277,46 @@ Create `.github/actions/setup-linux-deps/action.yml`:
        exit 1
        ```
 2. **In `.github/workflows/release.yml`:**
-   - Replace `hil-gate` (`lines 22-24`) with the same `hil-gate` (`if: vars.KONNEXT_HIL_RUNNER_AVAILABLE == 'true'`) + `hil-gate-blocked` (`if: vars.KONNEXT_HIL_RUNNER_AVAILABLE != 'true'`, failing `BLOCKED / NOT EXECUTED` on `ubuntu-latest`) — **with one explicit `workflow_dispatch` dry-run control**: when `github.event_name == 'workflow_dispatch' && inputs.dry_run == true`, packaging/build jobs still run for non-public verification while `publish-release` / `obs-publish` / `copr-publish` never run; on **all** `push` tag (`v*`) releases, `hil-gate` must succeed (no bypass!).
-3. **In `.github/workflows/hil.yml`:**
-   - Add `workflow_call` input `runner_labels` / `os` (supporting `linux` `[self-hosted, linux, hil]`, plus optional `windows` `[self-hosted, windows, hil]` and `macos` `[self-hosted, macos, hil]`).
-   - On Linux HIL runners: invoke `./.github/actions/setup-linux-deps` (`install-tools: headless`, which includes `libfontconfig1-dev` and `adb`).
-   - Fix `hil.yml:28-37`: require **both** `dbus-run-session` and `xvfb-run` (or Wayland display) explicitly:
-     ```bash
-     if ! command -v dbus-run-session >/dev/null 2>&1; then
-       printf 'BLOCKED / NOT EXECUTED: dbus-run-session missing on HIL runner\n' >&2
-       exit 1
-     fi
-     if command -v xvfb-run >/dev/null 2>&1; then
-       xvfb-run -a dbus-run-session -- cargo test --workspace --features konnext-platform/tier-hil
-     else
-       dbus-run-session -- cargo test --workspace --features konnext-platform/tier-hil
-     fi
+   - Replace `hil-gate` (`lines 22-24`) with two mutually exclusive gate jobs:
+     - `hil-gate`: `if: vars.KONNEXT_HIL_RUNNER_AVAILABLE == 'true'`, calling `./.github/workflows/hil.yml` (with `{ os: linux }`).
+     - `hil-gate-blocked`: `if: vars.KONNEXT_HIL_RUNNER_AVAILABLE != 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)`, running on `ubuntu-latest` and failing immediately with `BLOCKED / NOT EXECUTED` (`exit 1`). Thus `push` tags (`refs/tags/v*`) and `workflow_dispatch` with `dry_run=false` strictly fail when no HIL runner is online, while `workflow_dispatch` with `dry_run=true` skips `hil-gate-blocked` so `gh run watch --exit-status` reflects packaging job results cleanly.
+   - Downstream build/packaging jobs (`linux`, `flatpak`, `windows`, `macos`, `android-release`, `ios-release`) must declare `needs: [hil-gate, hil-gate-blocked]` and:
+     ```yaml
+     if: ${{ !cancelled() && (needs.hil-gate.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.dry_run && needs.hil-gate.result == 'skipped' && needs.hil-gate-blocked.result == 'skipped')) }}
      ```
-   - Add an `adb version` diagnostic check before `cargo test` so `adb` availability is explicitly logged.
+     (Explicit `!cancelled()` prevents GitHub Actions' implicit `success()` from skipping packaging jobs when `hil-gate` is skipped during `dry_run=true`.)
+   - Downstream publishing jobs must require `hil-gate` `success` (never bypassing Tier 4):
+     - `publish-release`: `needs: [hil-gate, hil-gate-blocked, linux, flatpak, windows, macos, android-release, ios-release]` with:
+       ```yaml
+       if: ${{ (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) && needs.hil-gate.result == 'success' && needs.linux.result == 'success' && needs.flatpak.result == 'success' && needs.windows.result == 'success' && needs.macos.result == 'success' && needs.android-release.result == 'success' && needs.ios-release.result == 'success' }}
+       ```
+     - `obs-publish`: `needs: [hil-gate, hil-gate-blocked, linux]` with:
+       ```yaml
+       if: ${{ startsWith(github.ref, 'refs/tags/v') && vars.OBS_ENABLED == 'true' && vars.OBS_PROJECT != '' && needs.hil-gate.result == 'success' && needs.linux.result == 'success' }}
+       ```
+     - `copr-publish`: `needs: [hil-gate, hil-gate-blocked, linux]` with:
+       ```yaml
+       if: ${{ startsWith(github.ref, 'refs/tags/v') && vars.COPR_ENABLED == 'true' && vars.COPR_PROJECT != '' && needs.hil-gate.result == 'success' && needs.linux.result == 'success' }}
+       ```
+       (Checking `startsWith(github.ref, 'refs/tags/v')` ensures `workflow_dispatch` never publishes to OBS/COPR.)
+3. **In `.github/workflows/hil.yml`:**
+   - Declare identical `inputs` (`os` string default `'linux'`, `runner_labels` string/JSON default `'["self-hosted", "linux", "hil"]'`) on **both** `on.workflow_call.inputs` and `on.workflow_dispatch.inputs` (so manual `gh workflow run hil.yml` and `actionlint` never resolve `inputs.*` to empty/null; supports `[self-hosted, linux, hil]`, plus optional `[self-hosted, windows, hil]` and `[self-hosted, macos, hil]`).
+   - Gate Linux-only setup and session checks with `if: runner.os == 'Linux'`:
+     - Invoke `./.github/actions/setup-linux-deps` (`install-tools: headless`, which includes `libfontconfig1-dev` and `adb`).
+     - Log `adb version` before `cargo test` so `adb` availability is explicitly recorded.
+     - Require **both** `dbus-run-session` and `xvfb-run` (or Wayland display) explicitly:
+       ```bash
+       if ! command -v dbus-run-session >/dev/null 2>&1; then
+         printf 'BLOCKED / NOT EXECUTED: dbus-run-session missing on HIL runner\n' >&2
+         exit 1
+       fi
+       if command -v xvfb-run >/dev/null 2>&1; then
+         xvfb-run -a dbus-run-session -- cargo test --workspace --features konnext-platform/tier-hil
+       else
+         dbus-run-session -- cargo test --workspace --features konnext-platform/tier-hil
+       fi
+       ```
+   - Add a separate `if: runner.os != 'Linux'` step running `cargo test --workspace --features konnext-platform/tier-hil` directly on Windows/macOS HIL runners.
 
 ### 4.3 `ci.yml` Hardening, `adb`, `actionlint`, Android/F-Droid Alignment & macOS Queue Reduction
 1. **Install `adb` in Tier 1 (`test`):** Already covered by `setup-linux-deps` (`install-tools: headless`) on Ubuntu; add `adb version` check. On `windows-latest`/`macos-latest`, keep `cargo test --workspace` (and optionally check `--features proto-wire` in `test` or keep in `clippy --all-features` + `android-apk`/`ios-sim`).
@@ -305,10 +328,10 @@ Create `.github/actions/setup-linux-deps/action.yml`:
    - Align `packaging/fdroid/org.konnext.Konnext.yml:34` to include `--features proto-wire`, and extend `scripts/ci/validate-fdroid.sh` to assert `--features proto-wire` and the 3 ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64`) are present in `Builds[*].prebuild`.
 4. **Expand `packaging-lint` (`ci.yml:104-119`):**
    - Install/run `rhysd/actionlint@v1.7.12` (or via `taiki-e/install-action@v2` `tool: actionlint`) reading `.github/actionlint.yaml`.
-   - Validate `packaging/windows/main.wxs` (`xmllint --noout packaging/windows/main.wxs`).
+   - Validate `packaging/windows/main.wxs`, `packaging/obs/_service`, and `packaging/linux/org.konnext.Konnext.metainfo.xml` via `xmllint --noout`.
    - Validate `packaging/rpm/konnext.spec` (`rpmspec -P packaging/rpm/konnext.spec >/dev/null` via `rpm` package).
-   - Validate `packaging/flatpak/org.konnext.Konnext.yml` (`flatpak-builder-lint` or schema/icon check).
-   - Validate `packaging/icons/org.konnext.Konnext.{svg,png,ico,icns}` existence.
+   - Validate `packaging/flatpak/org.konnext.Konnext.yml` (`flatpak-builder-lint` is **not** in Ubuntu `apt`; run `flatpak-builder-lint manifest packaging/flatpak/org.konnext.Konnext.yml` inside `ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08` — or install via `pipx install git+https://github.com/flathub-infra/flatpak-builder-lint.git` with `flatpak`/`appstream` — and check desktop/icon references).
+   - Validate `packaging/icons/org.konnext.Konnext.{svg,ico}`, `org.konnext.Konnext-{256,512}.png`, and `Konnext.icns` existence.
 5. **Reduce macOS `arm64` Queue Contention (`ci.yml:46-76, 330-333`):**
    - Merge `Clippy (macos-latest)` and `Tier 1 - Standard CI (macos-latest)` into a single `macos-ci` job (or keep Ubuntu/Windows separate and run `Clippy` + `Tier 1` sequentially inside one `macos-latest` runner, sharing `Swatinem/rust-cache@v2` and `target/`). This drops concurrent `macos-latest` (`macos-26-arm64`) allocations per CI push from **3 -> 2** (reducing MacCloud acquisition timeouts like `47107725990`/`47188222472`).
 
@@ -323,38 +346,53 @@ Create genuine vector/raster icons (matching `org.konnext.Konnext` brand palette
 ### 4.5 Fix `release.yml` (Zero `|| true`, All Targets, Phase 3 Mobile, Checksums, Dry-Run)
 1. **Remove ALL 4 `|| true` masks (`release.yml:55, 94, 150, 153`):**
    - **Line 55 (`linux`):** Replace inline apt list with `./.github/actions/setup-linux-deps` (`install-tools: release`), which includes `libfontconfig1-dev` and fails loudly on error. Install `cargo-deb@3.8.0` and `cargo-generate-rpm@0.21.1` via `taiki-e/install-action@v2` (pinned + cached).
-   - **Line 94 (`Package AppImage`):** Remove `|| true`; copy `packaging/icons/org.konnext.Konnext.svg` and `-256.png` into `AppDir/org.konnext.Konnext.png` (and `AppDir/.DirIcon` + `AppDir/usr/share/icons/hicolor/scalable/apps/` + `256x256/apps/`). Pin `appimagetool` release (`1.9.1` with published SHA-256 verification) before running `appimagetool`, and assert `test -s dist/${{ env.BIN_NAME }}-linux-${{ matrix.arch }}.AppImage`.
-   - **`.deb` / `.rpm` metadata (`crates/konnext-desktop/Cargo.toml:32-47`):** Add icon assets (`usr/share/icons/hicolor/...`) and `depends = "$auto"` (`deb`) / runtime `requires` (`generate-rpm`) so `.deb`/`.rpm` declare runtime shared libraries cleanly.
-   - **Lines 150 & 153 (`windows` WiX):** Remove both `|| true` occurrences. Install WiX pinned (`dotnet tool install --global wix --version 5.0.2` or latest stable `5.x`/`6.x`), pass `-arch x64` (`x86_64`) or `-arch arm64` (`aarch64`), pass `-d IconPath=packaging/icons/org.konnext.Konnext.ico`, update `packaging/windows/main.wxs` with `<Icon Id="KonnextIcon" SourceFile="$(var.IconPath)" />` + `<Property Id="ARPPRODUCTICON" Value="KonnextIcon" />`, and assert `test -s $msi`.
+   - **Line 94 (`Package AppImage`):** Remove `|| true`; copy `packaging/icons/org.konnext.Konnext.svg` and `-256.png` into `AppDir/org.konnext.Konnext.png` (and `AppDir/.DirIcon` + `AppDir/usr/share/icons/hicolor/scalable/apps/` + `256x256/apps/`). Pin `appimagetool` release (`1.9.1` with published SHA-256 verification: `x86_64` `ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0`, `aarch64` `f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158`) before running `appimagetool`, and assert `test -s dist/${{ env.BIN_NAME }}-linux-${{ matrix.arch }}.AppImage`.
+   - **`.deb` / `.rpm` metadata (`crates/konnext-desktop/Cargo.toml:32-47`):** Respect the path-root difference when adding icon assets (`usr/share/icons/hicolor/...`) and runtime dependencies: `[package.metadata.deb]` resolves `assets` crate-relative (`../../packaging/...`) and uses `depends = "$auto"`, whereas `[package.metadata.generate-rpm]` resolves `assets` workspace-relative (`packaging/...`) and uses `[package.metadata.generate-rpm.requires]` + default `auto-req` (not `depends = "$auto"`).
+   - **Lines 150 & 153 (`windows` WiX):** Remove both `|| true` occurrences. Install latest stable WiX `7.0.1` (`dotnet tool install --global wix --version 7.0.1`) and explicitly accept the WiX v7 OSMF EULA in CI (`wix eula accept wix7`, or pass `-acceptEula wix7` to `wix build`, preventing error `WIX7015` under GPL-3.0-or-later OSS builds). Pass `-arch x64` (`x86_64`) or `-arch arm64` (`aarch64`), pass `-d IconPath=packaging/icons/org.konnext.Konnext.ico`, update `packaging/windows/main.wxs` (`xmlns="http://wixtoolset.org/schemas/v4/wxs"`) with `<Icon Id="KonnextIcon" SourceFile="$(var.IconPath)" />` + `<Property Id="ARPPRODUCTICON" Value="KonnextIcon" />`, verify schema compatibility under `wix 7.0.1`, and assert `test -s $msi`.
 2. **Windows `aarch64` `openh264-sys2` C++ Build (`release.yml:120-158`):**
    - Switch `aarch64-pc-windows-msvc` matrix entry to `runner: windows-11-arm` (preferred native ARM64 MSVC runner) **or** on `windows-latest` run `ilammy/msvc-dev-cmd@v1` with `arch: x64_arm64` (checking `cl.exe` ARM64 target availability) so `openh264-sys2` (`0.9.10`) C++ compilation links cleanly without missing ARM64 CRT/linker.
-3. **Flatpak `x86_64` + `aarch64` + Offline Cargo (`release.yml:100-119`, `packaging/flatpak/org.konnext.Konnext.yml`):**
+3. **Flatpak `x86_64` + `aarch64` + Offline Cargo + `bindgen`/`libclang` (`release.yml:100-119`, `packaging/flatpak/org.konnext.Konnext.yml`):**
    - Upgrade container image to `ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08` (and manifest `runtime-version: '25.08'`, verifying `org.freedesktop.Sdk.Extension.rust-stable` provides `rustc >= 1.100` — if `rust-stable` on `25.08` lags `1.100`, install/bundle rustup `1.100` or verify in CI before `flatpak-builder`).
+   - Account for `pipewire-sys 0.10.1` and `libspa-sys 0.10.1` invoking `bindgen 0.72.1` (`clang-sys` -> `libclang.so`) and `system-deps 7.0.8` at build time: verify `libclang.so`, `libpipewire-0.3`, `libspa-0.2`, `libudev`, `libxtst`, `libxi`, and `fontconfig` inside `org.freedesktop.Sdk//25.08`, and add the matching `org.freedesktop.Sdk.Extension.llvm*` (e.g., `org.freedesktop.Sdk.Extension.llvm21`) + `LIBCLANG_PATH` (`/usr/lib/sdk/llvm*/lib`) / `append-path` alongside `org.freedesktop.Sdk.Extension.rust-stable` in `packaging/flatpak/org.konnext.Konnext.yml` if `libclang.so` is absent from the base SDK.
    - Parameterize `flatpak` job matrix: `x86_64` on `ubuntu-24.04` and `aarch64` on `ubuntu-24.04-arm`.
    - Solve offline Cargo inside `flatpak-builder`: either commit `packaging/flatpak/cargo-sources.json` generated via `flatpak-cargo-generator.py Cargo.lock` (referenced in `sources:` + `CARGO_NET_OFFLINE: "true"` in `build-options.env`) **or** run `cargo vendor` + `.cargo/config.toml` in CI staging directory fed to `flatpak-builder` (`cargo-sources.json` preferred for Flathub compliance).
-   - Install `org.konnext.Konnext.svg` & `-256.png` into `/app/share/icons/hicolor/...` in `build-commands`, and run `flatpak-builder-lint` on manifest & `repo`.
+   - Install `org.konnext.Konnext.svg` & `-256.png` into `/app/share/icons/hicolor/...` in `build-commands`, and run `flatpak-builder-lint` on manifest & `repo` inside the `freedesktop-25.08` container.
 4. **macOS Universal (`release.yml:159-185`, `packaging/macos/Info.plist`):**
    - Export `MACOSX_DEPLOYMENT_TARGET=13.0` before `cargo build` on both `aarch64-apple-darwin` and `x86_64-apple-darwin`.
    - Copy `packaging/icons/Konnext.icns` into `stage/Konnext.app/Contents/Resources/Konnext.icns` and add `<key>CFBundleIconFile</key><string>Konnext</string>` to `packaging/macos/Info.plist`.
    - Sign without deprecated `--deep` (`codesign --force --sign - stage/Konnext.app`), verify `lipo -archs` contains `x86_64` and `arm64`, verify `codesign --verify --strict stage/Konnext.app`, and verify `hdiutil verify dist/konnext-macos-universal.dmg`.
 5. **RPM / OBS / COPR (`packaging/rpm/konnext.spec`, `packaging/obs/_service`, `release.yml:190-238`):**
    - **`packaging/rpm/konnext.spec`:**
-     - Allow dynamic version override: `Version: %{?_version}%{!?_version:0.1.0}` (and pass `--define "_version ${VERSION}"` from `copr-publish` / OBS).
-     - Add `Source1: vendor.tar.zst` (or tarball with `.cargo/config.toml` + `vendor/`) and change `%build` to `cargo build --release --offline --locked -p konnext-desktop`.
+     - Allow dynamic version override: `Version: %{?_version}%{!?_version:0.1.0}` (and pass `--define "_version ${VERSION}"` from `copr-publish` / `set_version` on OBS).
+     - Add `Source1: vendor.tar.zst` (containing `vendor/` and `.cargo/config.toml`, plus optional `Source2: cargo_config` if generated separately by `obs-service-cargo_vendor`), extract `Source1` in `%prep` via `%autosetup -n %{name}-%{version} -a 1` (and verify/create `.cargo/config.toml` pointing `crates-io` to `vendor/` in `%prep`), and change `%build` to `cargo build --release --offline --locked -p konnext-desktop`.
      - Add all 12 native C `BuildRequires`: `pkgconfig(dbus-1)`, `pkgconfig(wayland-client)`, `pkgconfig(xkbcommon)`, `pkgconfig(x11)`, `pkgconfig(xtst)`, `pkgconfig(xi)`, `pkgconfig(alsa)`, `pkgconfig(libudev)`, `pkgconfig(libpipewire-0.3)`, `pkgconfig(fontconfig)`, `clang-devel`, `gcc-c++`, plus `appstream` for `%check` (`appstreamcli validate --no-net`).
      - Install icons under `%{_datadir}/icons/hicolor/...` and list them in `%files`.
-   - **`release.yml` `obs-publish`:** Guard `if:` with `vars.OBS_ENABLED == 'true' && vars.OBS_PROJECT != ''`; rewrite `_service` `<param name="revision">` to `${GITHUB_REF_NAME}` and run `osc service manualrun` before `osc addremove && osc ci`.
-   - **`release.yml` `copr-publish`:** Guard `if:` with `vars.COPR_ENABLED == 'true' && vars.COPR_PROJECT != ''`; generate `vendor.tar.zst` + `.cargo/config.toml` (`cargo vendor --locked`) alongside `konnext-${VERSION}.tar.gz` before `rpmbuild -bs --define "_version ${VERSION}"`.
+   - **`packaging/obs/_service` & `release.yml` `obs-publish`:** Add `<service name="set_version" mode="manual"/>` to `packaging/obs/_service` (between `recompress` and `cargo_vendor`) so OBS updates `Version:` in `konnext.spec` to match the tag alongside `obs-service-cargo_vendor`'s `vendor.tar.zst` + `cargo_config` output (or rewrite `Version:` in `obs-publish` alongside `<param name="revision">` -> `${GITHUB_REF_NAME}`). Guard `obs-publish` `if:` per §4.2.2 (`startsWith(github.ref, 'refs/tags/v') && vars.OBS_ENABLED == 'true' && vars.OBS_PROJECT != '' && needs.hil-gate.result == 'success' && ...`) and run `osc service manualrun` before `osc addremove && osc ci`.
+   - **`release.yml` `copr-publish`:** Guard `if:` per §4.2.2 (`startsWith(github.ref, 'refs/tags/v') && vars.COPR_ENABLED == 'true' && vars.COPR_PROJECT != '' && needs.hil-gate.result == 'success' && ...`); generate `vendor.tar.zst` (packing `vendor/` + `.cargo/config.toml` from `cargo vendor --locked`) alongside `konnext-${VERSION}.tar.gz` before `rpmbuild -bs --define "_version ${VERSION}"`.
 6. **Add Phase 3 Android & iOS Release Jobs (`release.yml:187-188`):**
    - `android-release`: builds `standard`, `full`, and `tv` APKs (`assembleStandardRelease`, `assembleFullRelease`, `assembleTvRelease` — unsigned/debug-keystore-free or CI-keystore-signed when `ANDROID_KEYSTORE_BASE64` secret exists, clearly named `-unsigned.apk` otherwise), with `arm64-v8a`, `armeabi-v7a`, `x86_64` JNI libs compiled with `--features proto-wire`, plus `./scripts/ci/validate-fdroid.sh` check.
    - `ios-release` (`macos-latest`): builds `konnext-mobile-bridge` for `aarch64-apple-ios` & `aarch64-apple-ios-sim`, packages `KonnextMobileBridge.xcframework` (`xcodebuild -create-xcframework`) + SwiftPM source bundle (and unsigned `.ipa` if Xcode project/scheme is added, else documented `KonnextMobileBridge.xcframework.zip` + `KonnextIos-swiftpm.tar.gz`).
-   - Add `android-release` and `ios-release` to `publish-release` `needs:`.
+   - Add `android-release` and `ios-release` to `publish-release` `needs:` and `if:` per §4.2.2.
 7. **`publish-release` Checksums & Safe Dispatch (`release.yml:239-253`):**
    - Generate `SHA256SUMS` (and `BLAKE3SUMS`) across all downloaded `artifacts/**/*` before uploading via `softprops/action-gh-release@v3`.
    - Add `workflow_dispatch` inputs:
-     - `dry_run` (`boolean`, default `true`): runs all build/package/integrity checks without invoking `obs-publish`, `copr-publish`, or `publish-release`.
-     - `prerelease` (`boolean`, default `false`): when dispatching a tag or release test with `dry_run: false`, forces `draft: true` / `prerelease: true` on `softprops/action-gh-release@v3` so `/releases/latest` (queried by `crates/konnext-platform/src/updater.rs:15`) is never altered.
-8. **Update `Cargo.toml:63`:** Bump `russh = "0.65"` -> `"0.66"` (and `rcgen` lockfile via `cargo update -w`), verifying `cargo test --workspace` and `cargo deny check`.
+     - `dry_run` (`boolean`, default `true`): skips `hil-gate-blocked` (so `gh run watch --exit-status` reflects packaging job results) and runs all build/package/integrity checks without invoking `obs-publish`, `copr-publish`, or `publish-release`.
+     - `prerelease` (`boolean`, default `false`): marks non-dry-run dispatched or tag releases as pre-release (`draft: true` when `workflow_dispatch` or `-` tag) so `/releases/latest` (queried by `crates/konnext-platform/src/updater.rs:15`) is never altered.
+     - `test_tag` (`string`, default `''`): explicit tag name for `workflow_dispatch` non-dry-run draft pre-release tests (when HIL is online), preventing `softprops/action-gh-release@v3` from failing on a branch ref (`refs/heads/...`).
+   - Configure `softprops/action-gh-release@v3` parameters explicitly:
+     ```yaml
+     tag_name: ${{ inputs.test_tag != '' && inputs.test_tag || github.ref_name }}
+     draft: ${{ github.event_name == 'workflow_dispatch' || contains(github.ref_name, '-') }}
+     prerelease: ${{ inputs.prerelease || contains(github.ref_name, '-') }}
+     generate_release_notes: true
+     files: artifacts/**/*
+     ```
+8. **Update `Cargo.toml:63` (`russh 0.66.0` Feature Audit & `rcgen`):**
+   - Bump `russh = "0.65"` -> `"0.66"` (and `rcgen` `0.14.10` -> `0.14.11` via `cargo update -w`).
+   - Verified `russh 0.66.0` compatibility across `crates/konnext-net/src/mount_servers.rs` (`lines 937-943, 1519-1529`) and `crates/konnext-net/tests/mount_net_tdd.rs` (`lines 444-555`): `SftpServer` uses an Ed25519 host key (`Ed25519Keypair`) and `MethodKind::Password`, and `mount_net_tdd.rs` uses Ed25519 host-key pinning + `authenticate_password`. `russh 0.66.0` drops `tokio/rt-multi-thread` from `russh` (`Cargo.toml:46` already enables `rt-multi-thread` directly on `tokio`) and moves `cipher-aes-*`, `kex-dh`, `kex-ecdh`, `kex-mlkem*`, `key-ecdsa`, `key-mldsa`, `key-rsa`, `key-encryption`, and `hash-sha1` under default features:
+     - `russh = { version = "0.66", default-features = false, features = ["ring", "flate2"] }` provides Ed25519 + Curve25519 + ChaCha20-Poly1305.
+     - If broader interoperability with external `sshfs`/OpenSSH clients requiring AES-GCM/AES-CTR or NIST-P256 ECDH is desired, add `"cipher-aes-gcm"`, `"cipher-aes-ctr"`, `"kex-ecdh"` while keeping `key-rsa` disabled.
+   - Verify with `cargo test -p konnext-net` (including `mount_net_tdd`), `cargo test --workspace`, and `cargo deny check`.
 
 ---
 
@@ -368,15 +406,16 @@ Create genuine vector/raster icons (matching `org.konnext.Konnext` brand palette
    desktop-file-validate packaging/linux/org.konnext.Konnext.desktop
    appstreamcli validate --no-net packaging/linux/org.konnext.Konnext.metainfo.xml
    ./scripts/ci/validate-fdroid.sh packaging/fdroid/org.konnext.Konnext.yml
-   xmllint --noout packaging/windows/main.wxs
+   xmllint --noout packaging/windows/main.wxs packaging/obs/_service packaging/linux/org.konnext.Konnext.metainfo.xml
    rpmspec -P packaging/rpm/konnext.spec >/dev/null
+   # Run flatpak-builder-lint inside ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08 (or pipx install)
    cargo fmt --all -- --check
    cargo clippy --workspace --all-targets --all-features -- -D warnings
    cargo deny check
    ```
 2. **Remote CI verification:**
    - Push the `/swarm` topic branch and run `gh run watch <run-id> --exit-status`.
-   - Confirm `Format`, `Toolchain Floor (1.100)`, `Cargo Deny`, `Packaging Metadata Lint`, `Clippy` (`ubuntu`/`windows`), `Tier 1` (`ubuntu`/`windows`), `macos-ci` (`Clippy` + `Tier 1`), `Tier 2 - Privileged`, `Tier 3 - Desktop Session`, `Android APKs & F-Droid Lint` (3 ABIs + 3 lint flavors), and `iOS Simulator & UniFFI` all conclude `success` (max **2** concurrent `macos-latest` jobs).
+   - Confirm `Format`, `Toolchain Floor (1.100)`, `Cargo Deny`, `Packaging Metadata Lint` (incl. `actionlint`, `xmllint` on `main.wxs`/`_service`/`metainfo.xml`, `rpmspec`, `flatpak-builder-lint` in `freedesktop-25.08`), `Clippy` (`ubuntu`/`windows`), `Tier 1` (`ubuntu`/`windows`), `macos-ci` (`Clippy` + `Tier 1`), `Tier 2 - Privileged`, `Tier 3 - Desktop Session`, `Android APKs & F-Droid Lint` (3 ABIs + 3 lint flavors), and `iOS Simulator & UniFFI` all conclude `success` (max **2** concurrent `macos-latest` jobs).
    - Confirm `Tier 4` (`hil-blocked`) **executes and fails** with `BLOCKED / NOT EXECUTED` when `KONNEXT_HIL_RUNNER_AVAILABLE` is unset (never `skipped`).
 
 ### 5.2 Verify `release.yml` Safely (Non-Public `workflow_dispatch` & Optional Draft Pre-Release)
@@ -385,16 +424,16 @@ Create genuine vector/raster icons (matching `org.konnext.Konnext` brand palette
    gh workflow run release.yml --ref <swarm-topic-branch> -f dry_run=true
    gh run watch <run-id> --exit-status
    ```
-   - Verify `obs-publish`, `copr-publish`, and `publish-release` are skipped (`dry_run == true`), leaving public GitHub Releases untouched (`curl -fsSL https://api.github.com/repos/aka-0x4C3DD/konnext/releases/latest` unchanged).
+   - Verify `hil-gate` and `hil-gate-blocked` are both `skipped` (only permitted on `workflow_dispatch` with `dry_run=true` so `gh run watch --exit-status` reflects packaging results), all 6 packaging jobs (`linux`, `flatpak`, `windows`, `macos`, `android-release`, `ios-release`) execute and succeed, and `obs-publish`, `copr-publish`, and `publish-release` are `skipped`, leaving public GitHub Releases untouched (`curl -fsSL https://api.github.com/repos/aka-0x4C3DD/konnext/releases/latest` unchanged).
    - Inspect downloaded workflow artifacts:
      - `linux-x86_64` & `linux-aarch64`: non-empty `.tar.gz`, `.deb` (`dpkg-deb -I`), `.rpm` (`rpm -qpi`), `.AppImage` (`--appimage-extract` confirms desktop file + icon present).
      - `linux-flatpak-x86_64` & `linux-flatpak-aarch64`: non-empty `.flatpak` + `flatpak-builder-lint` pass.
-     - `windows-x86_64` & `windows-aarch64`: non-empty `.zip` & `.msi` (valid PE/ARM64 binary + WiX MSI metadata).
+     - `windows-x86_64` & `windows-aarch64`: non-empty `.zip` & `.msi` (valid PE/ARM64 binary + WiX `7.0.1` MSI metadata).
      - `macos-universal`: `lipo -archs` outputs `x86_64 arm64`, `otool -l` confirms `LC_BUILD_VERSION` minos `13.0`, `codesign --verify --strict` & `hdiutil verify` pass.
      - `android-release`: `standard`, `full`, and `tv` `.apk` files containing `arm64-v8a`, `armeabi-v7a`, and `x86_64` `libkonnext_mobile_bridge.so`.
      - `ios-release`: `KonnextMobileBridge.xcframework` + SwiftPM archive.
-2. **Optional non-public draft/pre-release verification:**
-   - Trigger `gh workflow run release.yml --ref <swarm-topic-branch> -f dry_run=false -f prerelease=true` (with `draft: true` when `workflow_dispatch` or `-rc` tag like `v0.1.0-rc.1`), verify `SHA256SUMS` + all assets on the draft/pre-release, confirm `/releases/latest` is unaffected, and delete the test draft release afterward.
+2. **Optional non-public draft/pre-release verification (requires live HIL runner):**
+   - Because `dry_run=false` never bypasses Tier 4 (`hil-gate-blocked` strictly fails if `KONNEXT_HIL_RUNNER_AVAILABLE != 'true'`), run `gh workflow run release.yml --ref <swarm-topic-branch> -f dry_run=false -f prerelease=true -f test_tag=v0.1.0-rc.1` (or push an annotated `-rc` tag like `v0.1.0-rc.1`) **only when a real self-hosted HIL runner is online** (`KONNEXT_HIL_RUNNER_AVAILABLE == 'true'`). Verify `hil-gate` passes, `obs-publish` and `copr-publish` remain skipped on `workflow_dispatch`, `publish-release` attaches `SHA256SUMS` + all assets to the `draft: true` / `prerelease: true` release, `/releases/latest` is unaffected, and delete the test draft release afterward.
 
 ### 5.3 Verify `hil.yml` Execution & `BLOCKED / NOT EXECUTED` Behavior
 1. **Hardware absent (mandatory failure gate):**
@@ -410,4 +449,4 @@ Create genuine vector/raster icons (matching `org.konnext.Konnext` brand palette
      gh workflow run hil.yml --ref <swarm-topic-branch>
      gh run watch <run-id> --exit-status
      ```
-   - Verify `setup-linux-deps` (`headless` incl. `libfontconfig1-dev` + `adb`) succeeds, `adb version` logs cleanly, `xvfb-run -a dbus-run-session -- cargo test --workspace --features konnext-platform/tier-hil` runs, and 100% of Tier 4 tests pass.
+   - Verify `setup-linux-deps` (`headless` incl. `libfontconfig1-dev` + `adb`) succeeds, `adb version` logs cleanly, `xvfb-run -a dbus-run-session -- cargo test --workspace --features konnext-platform/tier-hil` runs, and 100% of Tier 4 tests pass. (On Windows/macOS HIL runners, verify the `if: runner.os != 'Linux'` step runs `cargo test --workspace --features konnext-platform/tier-hil` directly without `dbus-run-session`/`xvfb-run`.)

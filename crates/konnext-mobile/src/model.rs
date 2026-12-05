@@ -447,7 +447,7 @@ impl MobileAppState {
             device_name: "Pixel 9 Pro".to_string(),
             device_os: "Android 15".to_string(),
             sas_code: "482 915".to_string(),
-            qr_payload: "konnext://pair/482915?fp=7ac4e1".to_string(),
+            qr_payload: "konnext://pair?v=1&id=pixel-9-pro-mobile&fp=7ac4e10982b144c3a5019ef281c309b4d12e88a1f03b771299a4c5e610293847&addr=192.168.1.42:47900&sas=482915&exp=1796512000".to_string(),
             phone_to_phone_enabled: false,
             peers: vec![
                 MobilePeerSummary {
@@ -693,7 +693,9 @@ impl MobileController {
                     % 900_000
                     + 100_000;
                 st.sas_code = format!("{:03} {:03}", next_num / 1000, next_num % 1000);
-                st.qr_payload = format!("konnext://pair/{next_num:06}?fp=7ac4e1");
+                st.qr_payload = format!(
+                    "konnext://pair?v=1&id=pixel-9-pro-mobile&fp=7ac4e10982b144c3a5019ef281c309b4d12e88a1f03b771299a4c5e610293847&addr=192.168.1.42:47900&sas={next_num:06}&exp=1796512000"
+                );
                 if let Some(win) = weak.upgrade() {
                     sync_state_to_window(&win, &config.borrow(), &st);
                 }
@@ -1119,7 +1121,7 @@ fn sync_overview_props(win: &KonnextMobileWindow, config: &MobileUiConfig, state
     win.set_device_os(format!("{} • {flavor_tag}", state.device_os).into());
     win.set_status_text(format!("{} • {flavor_tag}", state.device_name).into());
     win.set_sas_code(state.sas_code.as_str().into());
-    win.set_qr_image(render_qr_slint_image(&state.qr_payload, 4));
+    win.set_qr_image(render_qr_slint_image(&state.qr_payload, 3));
     win.set_phone_to_phone_enabled(state.phone_to_phone_enabled);
 
     let peers_model: Vec<MobilePeerItem> = state

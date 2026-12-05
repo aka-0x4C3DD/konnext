@@ -9,10 +9,13 @@ use konnext_mobile::model::{
     MobileTab, MobileThemeStyle, MobileUiConfig, UsbKeyboardLayout, blake3_digest_hex,
     redact_mobile_diagnostics,
 };
+use konnext_mobile::qr::{encode_qr, rs_ecc, rs_syndrome};
 use konnext_mobile::snapshot::render_mobile_snapshot_png;
 use konnext_mobile::theme::{MobileThemeTokens, wcag_contrast};
 use konnext_mobile::{MobileStrings, MobileTheme};
+use konnext_proto::identity::CertFingerprint;
 use konnext_proto::mobile::PhoneTouchEvent;
+use konnext_proto::pairing::PairQrPayload;
 use slint::ComponentHandle;
 
 use std::time::Duration;
@@ -383,4 +386,32 @@ fn render_mobile_snapshot_png_produces_distinct_valid_multicorlor_frames() {
         "Cupertino tablet snapshot must be multi-color, got {colors2}"
     );
     assert_ne!(m3_light, cupertino_dark_tablet);
+}
+
+#[test]
+fn real_pair_qr_payload_encodes_without_truncation_and_zero_rs_syndrome() {
+    let payload = PairQrPayload {
+        version: 1,
+        device_id: "pixel-9-pro-mobile".to_string(),
+        fingerprint: CertFingerprint([0x7A; 32]),
+        addr: "192.168.1.42:47900".parse().expect("valid SocketAddr"),
+        sas_code: "482915".to_string(),
+        expires_unix_secs: 1_796_512_000,
+    };
+    let uri = payload.to_uri();
+    assert!(uri.len() >= 150);
+    assert_eq!(
+        PairQrPayload::from_uri(&uri, 1_796_511_900).expect("valid PairQrPayload URI"),
+        payload
+    );
+
+    let qr = encode_qr(&uri).expect("encode full PairQrPayload URI");
+    assert!(qr.version >= 8);
+    let mut cw = uri.as_bytes()[..116].to_vec();
+    cw.extend_from_slice(&rs_ecc(&cw, 30));
+    assert!(rs_syndrome(&cw, 30).into_iter().all(|s| s == 0));
+
+    let sample = MobileAppState::sample();
+    assert!(PairQrPayload::from_uri(&sample.qr_payload, 1_796_511_900).is_ok());
+    assert!(encode_qr(&sample.qr_payload).is_ok());
 }

@@ -2,9 +2,12 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::io::Cursor;
 
+use konnext_proto::identity::CertFingerprint;
 use konnext_proto::mobile::PhoneTouchEvent;
+use konnext_proto::pairing::PairQrPayload;
 use konnext_tv::i18n::{TvLocale, TvTextKey, t};
 use konnext_tv::model::{TvAppState, TvController, TvSurface, TvUiConfig};
+use konnext_tv::qr::{encode_qr, rs_ecc, rs_syndrome};
 use konnext_tv::snapshot::render_tv_snapshot_png;
 use konnext_tv::theme::{TV_TOKENS, wcag_contrast};
 use konnext_tv::{TvStrings, tv_app_name};
@@ -172,4 +175,28 @@ fn render_tv_snapshot_png_produces_valid_1080p_frame() {
         colors >= 16,
         "TV snapshot must be multi-color, got {colors}"
     );
+}
+
+#[test]
+fn tv_real_pair_qr_payload_encodes_with_valid_rs_syndrome() {
+    let payload = PairQrPayload {
+        version: 1,
+        device_id: "tv-livingroom-android".to_string(),
+        fingerprint: CertFingerprint([0x3C; 32]),
+        addr: "192.168.1.99:47900".parse().expect("valid SocketAddr"),
+        sas_code: "619304".to_string(),
+        expires_unix_secs: 1_796_512_000,
+    };
+    let uri = payload.to_uri();
+    assert!(uri.len() >= 150);
+    let qr = encode_qr(&uri).expect("encode full TV PairQrPayload URI");
+    assert!(qr.version >= 8);
+
+    let mut cw = uri.as_bytes()[..116].to_vec();
+    cw.extend_from_slice(&rs_ecc(&cw, 30));
+    assert!(rs_syndrome(&cw, 30).into_iter().all(|s| s == 0));
+
+    let sample = TvAppState::sample();
+    assert!(PairQrPayload::from_uri(&sample.qr_payload, 1_796_511_900).is_ok());
+    assert!(encode_qr(&sample.qr_payload).is_ok());
 }

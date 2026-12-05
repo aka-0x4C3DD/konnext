@@ -133,7 +133,7 @@ impl TvAppState {
             cursor_speed: 2,
             last_click_count: 0,
             sas_code: "619 304".to_string(),
-            qr_payload: "konnext://pair/619304?tv=livingroom".to_string(),
+            qr_payload: "konnext://pair?v=1&id=tv-livingroom-android&fp=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&addr=192.168.1.99:47900&sas=619304&exp=1796512000".to_string(),
             paired_confirmed: false,
             dpad_history: Vec::new(),
         }
@@ -441,7 +441,9 @@ fn activate_content_item(state: &mut TvAppState, config: &mut TvUiConfig) {
                     % 900_000
                     + 100_000;
                 state.sas_code = format!("{:03} {:03}", next / 1000, next % 1000);
-                state.qr_payload = format!("konnext://pair/{next:06}?tv=livingroom");
+                state.qr_payload = format!(
+                    "konnext://pair?v=1&id=tv-livingroom-android&fp=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&addr=192.168.1.99:47900&sas={next:06}&exp=1796512000"
+                );
             }
         }
         TvSurface::Settings => {
@@ -491,6 +493,6 @@ pub(crate) fn sync_tv_state(win: &KonnextTvWindow, config: &TvUiConfig, state: &
     win.set_click_count(i32::try_from(state.last_click_count).unwrap_or(i32::MAX));
 
     win.set_sas_code(state.sas_code.as_str().into());
-    win.set_qr_image(render_tv_qr_image(&state.qr_payload, 5));
+    win.set_qr_image(render_tv_qr_image(&state.qr_payload, 4));
     win.set_paired_confirmed(state.paired_confirmed);
 }

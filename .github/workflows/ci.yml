@@ -114,6 +114,7 @@ jobs:
           appstreamcli validate --no-net
           packaging/linux/org.konnext.Konnext.metainfo.xml
       - run: shellcheck scripts/ci/*.sh
+      - run: ./scripts/ci/validate-fdroid.sh packaging/fdroid/org.konnext.Konnext.yml
 
   privileged:
     name: Tier 2 - Privileged (FUSE + v4l2loopback)
@@ -201,3 +202,143 @@ jobs:
       (self-hosted HIL; BLOCKED without HIL runner)
     if: vars.KONNEXT_HIL_RUNNER_AVAILABLE == 'true'
     uses: ./.github/workflows/hil.yml
+
+  android-apk:
+    name: Android APKs & F-Droid Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: cargo-ndk-${{ runner.os }}-4.1.2
+      - name: Install cargo-ndk
+        run: |
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            cargo install --locked cargo-ndk
+          fi
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v4
+      - name: Ensure Android NDK & toolchain env
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/.android/sdk}}"
+          NDK_DIR="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          if [[ -z "$NDK_DIR" || ! -d "$NDK_DIR" ]]; then
+            NDK_DIR="$(find "$SDK_ROOT/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [[ -z "$NDK_DIR" || ! -d "$NDK_DIR" ]]; then
+            LATEST_NDK="$(sdkmanager --list 2>/dev/null | awk '/^[[:space:]]*ndk;[0-9]+\.[0-9]+\.[0-9]+[[:space:]]/ {print $1}' | sort -V | tail -n 1 || true)"
+            sdkmanager --install "${LATEST_NDK:-ndk;27.2.12479018}"
+            NDK_DIR="$(find "$SDK_ROOT/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          fi
+          if [[ -z "$NDK_DIR" || ! -d "$NDK_DIR" ]]; then
+            echo "Failed to locate or install Android NDK" >&2
+            exit 1
+          fi
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
+          NDK_LLVM_BIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "$NDK_LLVM_BIN" >> "$GITHUB_PATH"
+          CLANG_AARCH64="$(find "$NDK_LLVM_BIN" -maxdepth 1 -name 'aarch64-linux-android*-clang' | sort -V | tail -n 1 || true)"
+          if [[ -n "$CLANG_AARCH64" ]]; then
+            echo "CC_aarch64_linux_android=$CLANG_AARCH64" >> "$GITHUB_ENV"
+            echo "AR_aarch64_linux_android=$NDK_LLVM_BIN/llvm-ar" >> "$GITHUB_ENV"
+          fi
+          java -version
+          echo "Using ANDROID_SDK_ROOT=$SDK_ROOT ANDROID_NDK_HOME=$NDK_DIR"
+      - name: Build Android JNI libs & check mobile/TV crates
+        run: |
+          cargo ndk -t arm64-v8a -t x86_64 \
+            -o mobile/android/app/src/main/jniLibs \
+            build --release -p konnext-mobile-bridge
+          cargo check -p konnext-mobile -p konnext-tv --target aarch64-linux-android
+      - name: Run Android unit tests, lint, and build APKs
+        run: |
+          cd mobile/android
+          if [[ ! -f ./gradlew ]]; then
+            gradle wrapper
+          fi
+          chmod +x ./gradlew
+          ./gradlew --no-daemon \
+            testStandardDebugUnitTest \
+            testFullDebugUnitTest \
+            testTvDebugUnitTest \
+            lintStandardDebug \
+            assembleStandardDebug \
+            assembleFullDebug \
+            assembleTvDebug
+      - name: Verify APK artifacts, standard permissions & F-Droid metadata
+        run: |
+          for flavor in standard full tv; do
+            apk="$(find "mobile/android/app/build/outputs/apk/$flavor/debug" -maxdepth 1 -name '*.apk' | head -n 1 || true)"
+            if [[ -z "$apk" || ! -s "$apk" ]]; then
+              echo "Missing expected APK artifact for flavor '$flavor'" >&2
+              exit 1
+            fi
+            echo "Verified $flavor APK: $apk"
+          done
+          standard_apk="$(find mobile/android/app/build/outputs/apk/standard/debug -maxdepth 1 -name '*.apk' | head -n 1)"
+          if command -v apkanalyzer >/dev/null 2>&1 && perms="$(apkanalyzer manifest permissions "$standard_apk")"; then
+            :
+          else
+            SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/.android/sdk}}"
+            aapt2_bin="$(find "$SDK_ROOT/build-tools" -name aapt2 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [[ -z "$aapt2_bin" ]]; then
+              echo "Neither working apkanalyzer nor aapt2 found to inspect APK permissions" >&2
+              exit 1
+            fi
+            perms="$("$aapt2_bin" dump permissions "$standard_apk")"
+          fi
+          printf '%s\n' "$perms"
+          for forbidden in SEND_SMS READ_SMS READ_CALL_LOG REQUEST_INSTALL_PACKAGES BIND_ACCESSIBILITY_SERVICE; do
+            if printf '%s\n' "$perms" | grep -q "$forbidden"; then
+              echo "Disallowed permission '$forbidden' found in standard APK!" >&2
+              exit 1
+            fi
+          done
+          ./scripts/ci/validate-fdroid.sh packaging/fdroid/org.konnext.Konnext.yml
+
+  ios-sim:
+    name: iOS Simulator & UniFFI
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim,aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Rust iOS simulator & host bridge libraries
+        run: |
+          cargo build -p konnext-mobile-bridge -p konnext-mobile --target aarch64-apple-ios-sim
+          cargo check -p konnext-mobile-bridge -p konnext-mobile --target aarch64-apple-ios
+          cargo build -p konnext-mobile-bridge
+      - name: Generate Swift bindings with uniffi-bindgen
+        run: |
+          mkdir -p mobile/ios/Sources/KonnextMobileBridgeGenerated
+          cargo run -p konnext-mobile-bridge --bin uniffi-bindgen --features bindgen-cli -- \
+            generate \
+            --library target/debug/libkonnext_mobile_bridge.dylib \
+            --language swift \
+            --out-dir mobile/ios/Sources/KonnextMobileBridgeGenerated
+      - name: Run SwiftPM tests & iOS Simulator SDK typecheck
+        run: |
+          cd mobile/ios
+          swift test
+          SDK_PATH="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          ARCH="$(uname -m)"
+          if [[ "$ARCH" == "arm64" ]]; then
+            TARGET="arm64-apple-ios16.0-simulator"
+          else
+            TARGET="x86_64-apple-ios16.0-simulator"
+          fi
+          xcrun --sdk iphonesimulator swiftc -typecheck \
+            -sdk "$SDK_PATH" \
+            -target "$TARGET" \
+            Sources/KonnextIos/*.swift

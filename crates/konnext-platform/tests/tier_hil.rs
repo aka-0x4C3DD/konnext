@@ -359,3 +359,151 @@ mod macos_hil {
         }
     }
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn adb_command() -> std::process::Command {
+    use std::os::unix::process::CommandExt as _;
+
+    let mut cmd = std::process::Command::new("adb");
+    // Prevent `adb fork-server` from inheriting parent lock descriptors (e.g. `flock`).
+    // SAFETY: `pre_exec` executes only async-signal-safe `libc::fcntl` between `fork` and `exec`.
+    unsafe {
+        cmd.pre_exec(|| {
+            for fd in 3..4096 {
+                let _ = libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            Ok(())
+        });
+    }
+    cmd
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn adb_command() -> std::process::Command {
+    std::process::Command::new("adb")
+}
+
+fn parse_ready_android_serials(adb_devices_output: &str) -> Vec<String> {
+    let mut serials = Vec::new();
+    for raw in adb_devices_output.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with("List of devices attached") || line.starts_with('*')
+        {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let (Some(serial), Some(state)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if !serial.starts_with("emulator-") && state == "device" {
+            serials.push(serial.to_owned());
+        }
+    }
+    serials
+}
+
+fn verify_android_usb_and_phonenet_ready(serial: &str) -> bool {
+    let state_ok = adb_command()
+        .args(["-s", serial, "get-state"])
+        .output()
+        .is_ok_and(|out| {
+            out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "device"
+        });
+    if !state_ok {
+        return false;
+    }
+
+    adb_command()
+        .args(["-s", serial, "reverse", "--list"])
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+fn probe_android_physical_device() -> Option<String> {
+    let server_was_up = std::net::TcpStream::connect("127.0.0.1:5037").is_ok();
+    let output = adb_command().args(["devices", "-l"]).output().ok()?;
+    let serial = if output.status.success() {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        parse_ready_android_serials(&stdout)
+            .into_iter()
+            .find(|s| verify_android_usb_and_phonenet_ready(s))
+    } else {
+        None
+    };
+    if serial.is_none() && !server_was_up {
+        let _ = adb_command().arg("kill-server").output();
+    }
+    serial
+}
+
+#[cfg(target_os = "macos")]
+fn parse_xctrace_ios_device(xctrace_output: &str) -> Option<String> {
+    let mut in_online_devices = false;
+    for raw in xctrace_output.lines() {
+        let line = raw.trim();
+        if line == "== Devices ==" {
+            in_online_devices = true;
+            continue;
+        }
+        if line.starts_with("== ") {
+            in_online_devices = false;
+            continue;
+        }
+        if !in_online_devices || line.is_empty() || line.contains("Simulator") {
+            continue;
+        }
+        if line.contains("iPhone") || line.contains("iPad") || line.contains("iPod") {
+            return Some(line.to_owned());
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn probe_ios_physical_device() -> Option<String> {
+    if let Ok(out) = std::process::Command::new("idevice_id")
+        .args(["-l"])
+        .output()
+        && out.status.success()
+    {
+        for raw in String::from_utf8_lossy(&out.stdout).lines() {
+            let udid = raw.trim();
+            if !udid.is_empty() && !udid.starts_with("ERROR") {
+                return Some(udid.to_owned());
+            }
+        }
+    }
+
+    let xctrace = std::process::Command::new("xcrun")
+        .args(["xctrace", "list", "devices"])
+        .output()
+        .ok()?;
+    if !xctrace.status.success() {
+        return None;
+    }
+    parse_xctrace_ios_device(&String::from_utf8_lossy(&xctrace.stdout))
+}
+
+#[test]
+fn hil_mobile_device_usb_and_phonenet_probe() {
+    if let Some(serial) = probe_android_physical_device() {
+        assert!(
+            !serial.is_empty(),
+            "attached Android HIL serial must not be empty"
+        );
+        return;
+    }
+
+    #[cfg(target_os = "macos")]
+    if let Some(ios_device) = probe_ios_physical_device() {
+        assert!(
+            !ios_device.is_empty(),
+            "attached iOS HIL device identifier must not be empty"
+        );
+        return;
+    }
+
+    panic!(
+        "BLOCKED/NOT EXECUTED: no physical Android or iOS device attached for Tier 4 mobile HIL"
+    );
+}

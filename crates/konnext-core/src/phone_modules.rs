@@ -571,18 +571,54 @@ impl DefaultPhoneNetDriver {
     }
 }
 
+fn is_forbidden_ssrf_v4(v4: std::net::Ipv4Addr) -> bool {
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || v4.octets()[0] == 0
+}
+
 fn is_forbidden_ssrf_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => {
-            v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() || v4.is_multicast()
-        }
+        IpAddr::V4(v4) => is_forbidden_ssrf_v4(v4),
         IpAddr::V6(v6) => {
+            if v6.to_ipv4_mapped().is_some_and(is_forbidden_ssrf_v4)
+                || v6.to_ipv4().is_some_and(is_forbidden_ssrf_v4)
+            {
+                return true;
+            }
+            let seg0 = v6.segments()[0];
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
-                || ((v6.segments()[0] & 0xffc0) == 0xfe80)
+                || (seg0 & 0xffc0) == 0xfe80
+                || (seg0 & 0xfec0) == 0xfec0
+                || (seg0 & 0xfe00) == 0xfc00
         }
     }
+}
+
+fn is_forbidden_ssrf_host(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    let host_lc = unbracketed.trim_end_matches('.').to_ascii_lowercase();
+    if matches!(
+        host_lc.as_str(),
+        "localhost" | "localhost.localdomain" | "ip6-localhost" | "ip6-loopback"
+    ) || host_lc.ends_with(".localhost")
+        || host_lc.ends_with(".localhost.localdomain")
+    {
+        return true;
+    }
+    unbracketed
+        .parse::<IpAddr>()
+        .is_ok_and(is_forbidden_ssrf_ip)
 }
 
 impl PhoneNetDriver for DefaultPhoneNetDriver {
@@ -594,9 +630,7 @@ impl PhoneNetDriver for DefaultPhoneNetDriver {
     ) -> Result<(), CoreError> {
         granted.require(Capability::PhoneNet)?;
         open.validate()?;
-        if let Ok(ip) = open.target_host.parse::<IpAddr>()
-            && is_forbidden_ssrf_ip(ip)
-        {
+        if is_forbidden_ssrf_host(&open.target_host) {
             return Err(CoreError::Io(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(
@@ -1075,6 +1109,7 @@ impl PhoneSessionState {
             self.pending_photo_chunks.clear();
             self.storage = None;
             self.staged_apk = None;
+            self.quiet_auto_mount = false;
             self.backup_pending_count = 0;
         }
         if !caps.contains(Capability::Screen) {

@@ -690,6 +690,10 @@ pub enum EngineEvent {
         peer_fp: CertFingerprint,
         status: PhoneNetStatus,
     },
+    PhoneQuietAutoMountUpdated {
+        peer_fp: CertFingerprint,
+        enabled: bool,
+    },
     PhonePeerTeardown {
         peer_fp: CertFingerprint,
         revoked_caps: CapabilitySet,

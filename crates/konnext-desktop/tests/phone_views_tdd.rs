@@ -201,7 +201,7 @@ async fn phone_pages_stay_hidden_for_desktop_peers_and_appear_for_android_ios() 
     let _ = engine.send(konnext_core::engine::EngineCommand::Shutdown);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn all_six_phone_views_incoming_call_banner_and_popout_render_across_locales_and_palettes() {
     let dir = TempDir::new().expect("temp dir");
     let (engine, ev_rx, snap) = KonnextEngine::spawn(dir.path().to_path_buf(), Some(0))
@@ -277,13 +277,13 @@ async fn all_six_phone_views_incoming_call_banner_and_popout_render_across_local
         }
     }
 
-    assert_pinch_zoom_and_call_clear_interactions(&mut app, android_fp);
+    assert_pinch_zoom_and_call_clear_interactions(&mut app, android_fp).await;
     assert_seven_locale_phone_nav_headroom();
 
     let _ = engine.send(konnext_core::engine::EngineCommand::Shutdown);
 }
 
-fn assert_pinch_zoom_and_call_clear_interactions(
+async fn assert_pinch_zoom_and_call_clear_interactions(
     app: &mut KonnextApp,
     android_fp: CertFingerprint,
 ) {
@@ -321,6 +321,8 @@ fn assert_pinch_zoom_and_call_clear_interactions(
 
     let _ = update_app(app, Message::Phone(PhoneMsg::TogglePhoneNet(false)));
     assert!(konnext_desktop::app_phone::active_ringing_call(app).is_some());
+    assert_desktop_selected_call_and_quiet_mount(app, android_fp).await;
+
     app.phone
         .session_mut(android_fp)
         .active_call
@@ -328,6 +330,110 @@ fn assert_pinch_zoom_and_call_clear_interactions(
         .expect("call")
         .state = CallState::Ended;
     assert!(konnext_desktop::app_phone::active_ringing_call(app).is_none());
+}
+
+async fn assert_desktop_selected_call_and_quiet_mount(
+    app: &mut KonnextApp,
+    android_fp: CertFingerprint,
+) {
+    // Even when a desktop peer (PeerOs::Linux) is selected, the global incoming-call banner
+    // renders and routes AnswerCall / DeclineCall directly to the ringing phone peer_fp!
+    let linux_fp = CertFingerprint([0x99; 32]);
+    app.peers.push(PairedPeer {
+        fingerprint: linux_fp,
+        device_id: "linux-box".into(),
+        device_name: "Desktop".into(),
+        os: PeerOs::Linux,
+        last_addr: None,
+        granted_caps: CapabilitySet::default_desk(),
+        auto_accept_files: false,
+    });
+    app.selected_peer = Some(linux_fp);
+    assert!(konnext_desktop::app_phone::incoming_call_banner(app, app.tokens()).is_some());
+    app.banner = None;
+    let _ = update_app(
+        app,
+        Message::Phone(PhoneMsg::AnswerCall {
+            peer_fp: android_fp,
+            call_id: "c-live".into(),
+        }),
+    );
+    assert_eq!(app.banner, None);
+    let _ = update_app(
+        app,
+        Message::Phone(PhoneMsg::DeclineCall {
+            peer_fp: android_fp,
+            call_id: "c-live".into(),
+        }),
+    );
+    assert_eq!(app.banner, None);
+    let call_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < call_deadline {
+        let _ = update_app(app, Message::EngineTick);
+        if app
+            .banner
+            .as_ref()
+            .is_some_and(|(_, m)| m.to_lowercase().contains("telephony"))
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        app.banner
+            .as_ref()
+            .is_some_and(|(is_err, msg)| *is_err && msg.to_lowercase().contains("telephony")),
+        "AnswerCall from global banner with desktop selected should route to ringing phone peer"
+    );
+
+    // Switch back to android_fp and test ToggleQuietAutoMount dispatch -> EngineCommand::SetPhoneQuietAutoMount.
+    app.selected_peer = Some(android_fp);
+    app.banner = None;
+    let _ = update_app(app, Message::Phone(PhoneMsg::ToggleQuietAutoMount(true)));
+    assert!(
+        app.phone
+            .session(android_fp)
+            .is_some_and(|s| s.quiet_auto_mount)
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        let _ = update_app(app, Message::EngineTick);
+        if app
+            .banner
+            .as_ref()
+            .is_some_and(|(_, m)| m.to_lowercase().contains("files"))
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        app.banner
+            .as_ref()
+            .is_some_and(|(is_err, msg)| *is_err && msg.to_lowercase().contains("files")),
+        "EngineCommand::SetPhoneQuietAutoMount should enforce Files capability in engine"
+    );
+
+    // Disabling quiet auto-mount emits PhoneQuietAutoMountUpdated { enabled: false }.
+    let _ = update_app(app, Message::Phone(PhoneMsg::ToggleQuietAutoMount(false)));
+    app.phone.session_mut(android_fp).quiet_auto_mount = true;
+    let deadline_off = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline_off {
+        let _ = update_app(app, Message::EngineTick);
+        if app
+            .phone
+            .session(android_fp)
+            .is_some_and(|s| !s.quiet_auto_mount)
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        app.phone
+            .session(android_fp)
+            .is_some_and(|s| !s.quiet_auto_mount)
+    );
 }
 
 fn assert_seven_locale_phone_nav_headroom() {

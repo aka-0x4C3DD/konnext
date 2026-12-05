@@ -129,8 +129,32 @@ pub(crate) async fn handle_command(ctx: &mut PhoneDispatchCtx<'_>, cmd: EngineCo
         EngineCommand::SendUsbKeyboardHid { peer_fp, event } => {
             handle_send_usb_hid(ctx, peer_fp, event).await;
         }
+        EngineCommand::SetPhoneQuietAutoMount { peer_fp, enabled } => {
+            handle_set_quiet_auto_mount(ctx, peer_fp, enabled);
+        }
         _ => {}
     }
+}
+
+fn handle_set_quiet_auto_mount(
+    ctx: &mut PhoneDispatchCtx<'_>,
+    peer_fp: CertFingerprint,
+    enabled: bool,
+) {
+    if enabled {
+        let granted = granted_caps(ctx.store, peer_fp);
+        if granted.require(Capability::Files).is_err() {
+            emit_err(
+                ctx.ev_tx,
+                "missing required Files capability for phone quiet auto-mount",
+            );
+            return;
+        }
+    }
+    ctx.phone.session_mut(peer_fp).quiet_auto_mount = enabled;
+    let _ = ctx
+        .ev_tx
+        .send(EngineEvent::PhoneQuietAutoMountUpdated { peer_fp, enabled });
 }
 
 async fn handle_telephony_command(ctx: &mut PhoneDispatchCtx<'_>, cmd: EngineCommand) {

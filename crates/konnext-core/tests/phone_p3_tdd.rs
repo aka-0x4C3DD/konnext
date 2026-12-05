@@ -9,8 +9,8 @@ use konnext_core::engine::{EngineCommand, EngineEvent, KonnextEngine};
 use konnext_core::i18n::{Locale, TextKey, t};
 use konnext_core::modules::ToggleableModule;
 use konnext_core::phone_modules::{
-    PHONE_SCREEN_MAX_ZOOM, PHONE_SCREEN_MIN_ZOOM, PhotoBackupEngine, PinchZoomState,
-    SUPPORTED_USB_ISO_LAYOUTS, is_phone_os,
+    DefaultPhoneNetDriver, PHONE_SCREEN_MAX_ZOOM, PHONE_SCREEN_MIN_ZOOM, PhoneNetDriver as _,
+    PhotoBackupEngine, PinchZoomState, SUPPORTED_USB_ISO_LAYOUTS, is_phone_os,
 };
 use konnext_net::quic::{KonnextEndpoint, LocalDeviceMeta, QuicPeerSession};
 use konnext_proto::identity::DeviceIdentity;
@@ -803,7 +803,122 @@ async fn phone_capabilities_enforce_acls_and_teardown_on_revoke() {
     .await;
 
     verify_authorized_phone_flows_and_revoke(&engine, &mut rx, &phone_sess, phone_fp).await;
+    verify_quiet_auto_mount_roundtrip(&engine, &mut rx, phone_fp).await;
     exercise_phase3_proto_types();
 
     let _ = engine.send(EngineCommand::Shutdown);
+}
+
+async fn verify_quiet_auto_mount_roundtrip(
+    engine: &konnext_core::engine::EngineHandle,
+    rx: &mut UnboundedReceiver<EngineEvent>,
+    phone_fp: konnext_proto::identity::CertFingerprint,
+) {
+    engine
+        .send(EngineCommand::SetPhoneQuietAutoMount {
+            peer_fp: phone_fp,
+            enabled: true,
+        })
+        .expect("enable quiet auto mount");
+    recv_until(rx, |ev| match ev {
+        EngineEvent::PhoneQuietAutoMountUpdated { peer_fp, enabled }
+            if *peer_fp == phone_fp && *enabled =>
+        {
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+
+    engine
+        .send(EngineCommand::UpdatePeerCaps {
+            peer_fp: phone_fp,
+            caps: CapabilitySet::empty(),
+        })
+        .expect("revoke files cap");
+    recv_until(rx, |ev| match ev {
+        EngineEvent::PeersUpdated(list)
+            if list.iter().any(|p| {
+                p.fingerprint == phone_fp && !p.granted_caps.contains(Capability::Files)
+            }) =>
+        {
+            Some(())
+        }
+        _ => None,
+    })
+    .await;
+
+    engine
+        .send(EngineCommand::SetPhoneQuietAutoMount {
+            peer_fp: phone_fp,
+            enabled: true,
+        })
+        .expect("send blocked quiet auto mount");
+    let err = recv_until(rx, |ev| match ev {
+        EngineEvent::Error(msg) => Some(msg.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(err.to_lowercase().contains("files"));
+}
+
+#[test]
+fn phonenet_ssrf_guard_blocks_private_mapped_unspecified_and_localhost() {
+    let driver = DefaultPhoneNetDriver::default();
+    let peer_fp = konnext_proto::identity::CertFingerprint([0x77; 32]);
+    let mut caps = CapabilitySet::empty();
+    caps.grant(Capability::PhoneNet);
+
+    let forbidden_hosts = [
+        "127.0.0.1",
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.1",
+        "169.254.169.254",
+        "0.0.0.0",
+        "0.1.2.3",
+        "255.255.255.255",
+        "224.0.0.1",
+        "::1",
+        "[::1]",
+        "::",
+        "fc00::1",
+        "fd12:3456::1",
+        "fec0::1",
+        "fe80::1",
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.169.254",
+        "::ffff:10.0.0.1",
+        "::ffff:0.0.0.0",
+        "[::ffff:127.0.0.1]",
+        "localhost",
+        "LOCALHOST.",
+        "api.localhost",
+        "localhost.localdomain",
+    ];
+    for host in forbidden_hosts {
+        let open = PhoneNetOpen {
+            stream_id: Uuid::new_v4(),
+            protocol: PhoneNetProtocol::Tcp,
+            target_host: host.into(),
+            target_port: 443,
+        };
+        assert!(
+            driver.authorize_open(peer_fp, caps, &open).is_err(),
+            "SSRF guard should reject forbidden target host '{host}'"
+        );
+    }
+
+    for public_host in ["93.184.216.34", "example.com", "2606:4700:4700::1111"] {
+        let open = PhoneNetOpen {
+            stream_id: Uuid::new_v4(),
+            protocol: PhoneNetProtocol::Tcp,
+            target_host: public_host.into(),
+            target_port: 443,
+        };
+        assert!(
+            driver.authorize_open(peer_fp, caps, &open).is_ok(),
+            "SSRF guard should allow public host '{public_host}'"
+        );
+    }
 }

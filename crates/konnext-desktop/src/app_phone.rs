@@ -179,6 +179,10 @@ fn apply_phone_media_apps_event(
             app.phone.session_mut(peer_fp).phonenet_status = status;
             Ok(Task::none())
         }
+        EngineEvent::PhoneQuietAutoMountUpdated { peer_fp, enabled } => {
+            app.phone.session_mut(peer_fp).quiet_auto_mount = enabled;
+            Ok(Task::none())
+        }
         other => Err(Box::new(other)),
     }
 }
@@ -228,6 +232,24 @@ pub(crate) fn handle_phone_message(app: &mut KonnextApp, msg: PhoneMsg) -> Task<
                 app.phone.apk_path_draft = path.display().to_string();
             }
         }
+        PhoneMsg::AnswerCall { peer_fp, call_id } => {
+            let _ = app.engine.send(EngineCommand::SendCallAction {
+                peer_fp,
+                action: CallActionCommand::Answer { call_id },
+            });
+        }
+        PhoneMsg::DeclineCall { peer_fp, call_id } => {
+            let _ = app.engine.send(EngineCommand::SendCallAction {
+                peer_fp,
+                action: CallActionCommand::Reject { call_id },
+            });
+        }
+        PhoneMsg::HangupCall { peer_fp, call_id } => {
+            let _ = app.engine.send(EngineCommand::SendCallAction {
+                peer_fp,
+                action: CallActionCommand::Hangup { call_id },
+            });
+        }
         other => return handle_peer_phone_action(app, other),
     }
     Task::none()
@@ -258,24 +280,6 @@ fn handle_peer_phone_action(app: &mut KonnextApp, msg: PhoneMsg) -> Task<Message
                     action: CallActionCommand::Dial { number: num },
                 });
             }
-        }
-        PhoneMsg::AnswerCall(call_id) => {
-            let _ = app.engine.send(EngineCommand::SendCallAction {
-                peer_fp,
-                action: CallActionCommand::Answer { call_id },
-            });
-        }
-        PhoneMsg::DeclineCall(call_id) => {
-            let _ = app.engine.send(EngineCommand::SendCallAction {
-                peer_fp,
-                action: CallActionCommand::Reject { call_id },
-            });
-        }
-        PhoneMsg::HangupCall(call_id) => {
-            let _ = app.engine.send(EngineCommand::SendCallAction {
-                peer_fp,
-                action: CallActionCommand::Hangup { call_id },
-            });
         }
         PhoneMsg::ToggleBluetoothHfp(active) => {
             app.phone.session_mut(peer_fp).bluetooth_hfp_active = active;
@@ -310,6 +314,10 @@ fn handle_peer_media_apps_action(
         }
         PhoneMsg::ToggleQuietAutoMount(on) => {
             app.phone.session_mut(peer_fp).quiet_auto_mount = on;
+            let _ = app.engine.send(EngineCommand::SetPhoneQuietAutoMount {
+                peer_fp,
+                enabled: on,
+            });
         }
         PhoneMsg::ZoomIn => adjust_pinch_zoom(app, peer_fp, Some(1.5), false),
         PhoneMsg::ZoomOut => adjust_pinch_zoom(app, peer_fp, Some(0.8), false),
@@ -585,7 +593,7 @@ pub fn active_ringing_call(app: &KonnextApp) -> Option<(CertFingerprint, &CallSt
 #[must_use]
 pub fn incoming_call_banner(app: &KonnextApp, tokens: ThemeTokens) -> Option<Element<'_, Message>> {
     let locale = app.locale();
-    let (_, call, media_auto_paused) = active_ringing_call(app)?;
+    let (ringing_fp, call, media_auto_paused) = active_ringing_call(app)?;
     let caller = if call.display_name.is_empty() {
         call.number.as_str()
     } else {
@@ -627,12 +635,18 @@ pub fn incoming_call_banner(app: &KonnextApp, tokens: ThemeTokens) -> Option<Ele
             primary_btn(
                 tokens,
                 t(locale, TextKey::CallAnswer),
-                Some(Message::Phone(PhoneMsg::AnswerCall(call.call_id.clone()))),
+                Some(Message::Phone(PhoneMsg::AnswerCall {
+                    peer_fp: ringing_fp,
+                    call_id: call.call_id.clone(),
+                })),
             ),
             secondary_btn(
                 tokens,
                 t(locale, TextKey::CallDecline),
-                Some(Message::Phone(PhoneMsg::DeclineCall(call.call_id.clone()))),
+                Some(Message::Phone(PhoneMsg::DeclineCall {
+                    peer_fp: ringing_fp,
+                    call_id: call.call_id.clone(),
+                })),
             ),
         ]
         .spacing(8)

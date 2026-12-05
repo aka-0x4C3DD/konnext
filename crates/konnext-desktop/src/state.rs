@@ -430,9 +430,18 @@ pub enum PhoneMsg {
     SendMessagingReply,
     DialNumberChanged(String),
     DialCall,
-    AnswerCall(String),
-    DeclineCall(String),
-    HangupCall(String),
+    AnswerCall {
+        peer_fp: CertFingerprint,
+        call_id: String,
+    },
+    DeclineCall {
+        peer_fp: CertFingerprint,
+        call_id: String,
+    },
+    HangupCall {
+        peer_fp: CertFingerprint,
+        call_id: String,
+    },
     ToggleBluetoothHfp(bool),
     SelectPhotoAlbum(Option<String>),
     BackupAlbumChanged(String),

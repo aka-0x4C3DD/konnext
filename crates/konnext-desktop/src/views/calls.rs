@@ -75,7 +75,14 @@ pub fn view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
     if let Some(st) = session
         && let Some(call) = &st.active_call
     {
-        content = content.push(active_call_card(tokens, locale, st, call, has_cap));
+        content = content.push(active_call_card(
+            tokens,
+            locale,
+            peer.fingerprint,
+            st,
+            call,
+            has_cap,
+        ));
     }
 
     content = content
@@ -118,6 +125,7 @@ fn flavor_banner(
 fn active_call_card<'a>(
     tokens: ThemeTokens,
     locale: konnext_core::i18n::Locale,
+    peer_fp: konnext_proto::identity::CertFingerprint,
     st: &'a PhoneSessionState,
     call: &'a konnext_proto::mobile::CallStateEvent,
     has_cap: bool,
@@ -156,18 +164,27 @@ fn active_call_card<'a>(
             .push(primary_btn(
                 tokens,
                 t(locale, TextKey::CallAnswer),
-                has_cap.then_some(Message::Phone(PhoneMsg::AnswerCall(call.call_id.clone()))),
+                has_cap.then_some(Message::Phone(PhoneMsg::AnswerCall {
+                    peer_fp,
+                    call_id: call.call_id.clone(),
+                })),
             ))
             .push(secondary_btn(
                 tokens,
                 t(locale, TextKey::CallDecline),
-                has_cap.then_some(Message::Phone(PhoneMsg::DeclineCall(call.call_id.clone()))),
+                has_cap.then_some(Message::Phone(PhoneMsg::DeclineCall {
+                    peer_fp,
+                    call_id: call.call_id.clone(),
+                })),
             ));
     } else if call.state == CallState::Active {
         buttons = buttons.push(secondary_btn(
             tokens,
             t(locale, TextKey::CallHangup),
-            has_cap.then_some(Message::Phone(PhoneMsg::HangupCall(call.call_id.clone()))),
+            has_cap.then_some(Message::Phone(PhoneMsg::HangupCall {
+                peer_fp,
+                call_id: call.call_id.clone(),
+            })),
         ));
     }
 

@@ -5,7 +5,25 @@ name: Release
   push:
     tags:
       - "v*"
+    branches:
+      - "ci/release-dry-run/**"
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build & verify all release artifacts without publishing (skips HIL gate)"
+        required: false
+        default: true
+        type: boolean
+      prerelease:
+        description: "Mark published release as prerelease"
+        required: false
+        default: false
+        type: boolean
+      test_tag:
+        description: "Tag name used when workflow_dispatch runs with dry_run=false"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -17,15 +35,30 @@ concurrency:
 env:
   APP_ID: org.konnext.Konnext
   BIN_NAME: konnext
+  CARGO_TERM_COLOR: always
 
 jobs:
   hil-gate:
     name: Tier 4 - Hardware-in-the-Loop Gate
+    if: ${{ vars.KONNEXT_HIL_RUNNER_AVAILABLE == 'true' && !((github.event_name == 'workflow_dispatch' && inputs.dry_run) || startsWith(github.ref, 'refs/heads/ci/release-dry-run/')) }}
     uses: ./.github/workflows/hil.yml
+    with:
+      os: linux
+
+  hil-gate-blocked:
+    name: Tier 4 - Hardware-in-the-Loop Gate (BLOCKED without HIL runner)
+    if: ${{ vars.KONNEXT_HIL_RUNNER_AVAILABLE != 'true' && !((github.event_name == 'workflow_dispatch' && inputs.dry_run) || startsWith(github.ref, 'refs/heads/ci/release-dry-run/')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail with BLOCKED / NOT EXECUTED when no HIL runner is available
+        run: |
+          printf 'BLOCKED / NOT EXECUTED: Tier 4 HIL requires a self-hosted runner with physical hardware (KONNEXT_HIL_RUNNER_AVAILABLE != true)\n' >&2
+          exit 1
 
   linux:
     name: Linux (${{ matrix.arch }})
-    needs: hil-gate
+    needs: [hil-gate, hil-gate-blocked]
+    if: ${{ !cancelled() && (needs.hil-gate.result == 'success' || (((github.event_name == 'workflow_dispatch' && inputs.dry_run) || startsWith(github.ref, 'refs/heads/ci/release-dry-run/')) && needs.hil-gate.result == 'skipped' && needs.hil-gate-blocked.result == 'skipped')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -34,10 +67,12 @@ jobs:
             target: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
             appimage_arch: x86_64
+            appimagetool_sha256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
           - arch: aarch64
             target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
             appimage_arch: aarch64
+            appimagetool_sha256: f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -45,90 +80,213 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-      - name: Install packaging tools
+      - name: Install Linux release dependencies
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          install-tools: release
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/bin/cargo-deb
+            ~/.cargo/bin/cargo-generate-rpm
+          key: linux-pkg-tools-${{ runner.os }}-${{ matrix.arch }}-deb3.8.0-rpm0.21.1
+      - name: Install cargo-deb and cargo-generate-rpm
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            rpm desktop-file-utils appstream fuse3 libfuse2t64 pkg-config \
-            libdbus-1-dev libwayland-dev libxkbcommon-dev libx11-dev \
-            libxtst-dev libxi-dev libasound2-dev libudev-dev \
-            libpipewire-0.3-dev libclang-dev || true
-          cargo install --locked cargo-deb cargo-generate-rpm
+          if ! command -v cargo-deb >/dev/null 2>&1; then
+            cargo install --locked cargo-deb --version 3.8.0
+          fi
+          if ! command -v cargo-generate-rpm >/dev/null 2>&1; then
+            cargo install --locked cargo-generate-rpm --version 0.21.1
+          fi
       - name: Build release binary
         run: >-
           cargo build --release --target ${{ matrix.target }} -p konnext-desktop
       - name: Package tarball
         run: |
-          mkdir -p dist stage/${{ env.BIN_NAME }}
-          cp target/${{ matrix.target }}/release/${{ env.BIN_NAME }} \
-            stage/${{ env.BIN_NAME }}/
+          mkdir -p dist "stage/${{ env.BIN_NAME }}/icons"
+          cp "target/${{ matrix.target }}/release/${{ env.BIN_NAME }}" \
+            "stage/${{ env.BIN_NAME }}/"
           cp LICENSE \
-            packaging/linux/${{ env.APP_ID }}.desktop \
-            packaging/linux/${{ env.APP_ID }}.metainfo.xml \
-            stage/${{ env.BIN_NAME }}/
+            "packaging/linux/${{ env.APP_ID }}.desktop" \
+            "packaging/linux/${{ env.APP_ID }}.metainfo.xml" \
+            "stage/${{ env.BIN_NAME }}/"
+          cp "packaging/icons/${{ env.APP_ID }}.svg" \
+            "packaging/icons/${{ env.APP_ID }}-256.png" \
+            "packaging/icons/${{ env.APP_ID }}-512.png" \
+            "stage/${{ env.BIN_NAME }}/icons/"
           tar -C stage \
-            -czf dist/${{ env.BIN_NAME }}-linux-${{ matrix.arch }}.tar.gz \
-            ${{ env.BIN_NAME }}
+            -czf "dist/${{ env.BIN_NAME }}-linux-${{ matrix.arch }}.tar.gz" \
+            "${{ env.BIN_NAME }}"
       - name: Package .deb & .rpm
         run: |
-          cargo deb -p konnext-desktop --target ${{ matrix.target }} -o dist/
+          cargo deb --no-build -p konnext-desktop --target "${{ matrix.target }}" -o dist/
           cargo generate-rpm -p crates/konnext-desktop \
-            --target ${{ matrix.target }} -o dist/
+            --target "${{ matrix.target }}" -o dist/
       - name: Package AppImage
         run: |
-          mkdir -p AppDir/usr/bin AppDir/usr/share/metainfo
-          cp target/${{ matrix.target }}/release/${{ env.BIN_NAME }} \
-            AppDir/usr/bin/${{ env.BIN_NAME }}
-          ln -sf usr/bin/${{ env.BIN_NAME }} AppDir/AppRun
-          cp packaging/linux/${{ env.APP_ID }}.desktop \
-            AppDir/${{ env.APP_ID }}.desktop
-          cp packaging/linux/${{ env.APP_ID }}.metainfo.xml \
+          mkdir -p \
+            AppDir/usr/bin \
+            AppDir/usr/share/metainfo \
+            AppDir/usr/share/icons/hicolor/scalable/apps \
+            AppDir/usr/share/icons/hicolor/256x256/apps \
+            AppDir/usr/share/icons/hicolor/512x512/apps
+          cp "target/${{ matrix.target }}/release/${{ env.BIN_NAME }}" \
+            "AppDir/usr/bin/${{ env.BIN_NAME }}"
+          ln -sf "usr/bin/${{ env.BIN_NAME }}" AppDir/AppRun
+          cp "packaging/linux/${{ env.APP_ID }}.desktop" \
+            "AppDir/${{ env.APP_ID }}.desktop"
+          cp "packaging/linux/${{ env.APP_ID }}.metainfo.xml" \
             AppDir/usr/share/metainfo/
+          cp "packaging/icons/${{ env.APP_ID }}-256.png" \
+            "AppDir/${{ env.APP_ID }}.png"
+          cp "packaging/icons/${{ env.APP_ID }}-256.png" \
+            AppDir/.DirIcon
+          cp "packaging/icons/${{ env.APP_ID }}.svg" \
+            "AppDir/usr/share/icons/hicolor/scalable/apps/${{ env.APP_ID }}.svg"
+          cp "packaging/icons/${{ env.APP_ID }}-256.png" \
+            "AppDir/usr/share/icons/hicolor/256x256/apps/${{ env.APP_ID }}.png"
+          cp "packaging/icons/${{ env.APP_ID }}-512.png" \
+            "AppDir/usr/share/icons/hicolor/512x512/apps/${{ env.APP_ID }}.png"
+
           APPIMAGE_BASE="https://github.com/AppImage/appimagetool/releases"
           APPIMAGE_ASSET="appimagetool-${{ matrix.appimage_arch }}.AppImage"
           curl -fsSL -o appimagetool \
-            "${APPIMAGE_BASE}/download/continuous/${APPIMAGE_ASSET}"
+            "${APPIMAGE_BASE}/download/1.9.1/${APPIMAGE_ASSET}"
+          printf '%s  appimagetool\n' "${{ matrix.appimagetool_sha256 }}" | sha256sum -c -
           chmod +x appimagetool
-          ARCH=${{ matrix.appimage_arch }} ./appimagetool \
+          ARCH="${{ matrix.appimage_arch }}" ./appimagetool \
             --appimage-extract-and-run AppDir \
-            dist/${{ env.BIN_NAME }}-linux-${{ matrix.arch }}.AppImage || true
+            "dist/${{ env.BIN_NAME }}-linux-${{ matrix.arch }}.AppImage"
+      - name: Verify Linux package artifacts
+        run: |
+          shopt -s nullglob
+          tarball="dist/${{ env.BIN_NAME }}-linux-${{ matrix.arch }}.tar.gz"
+          test -s "$tarball"
+
+          deb_pkgs=(dist/*.deb)
+          test "${#deb_pkgs[@]}" -ge 1 && test -s "${deb_pkgs[0]}"
+          dpkg-deb -I "${deb_pkgs[0]}"
+
+          rpm_pkgs=(dist/*.rpm)
+          test "${#rpm_pkgs[@]}" -ge 1 && test -s "${rpm_pkgs[0]}"
+          rpm -qpi "${rpm_pkgs[0]}"
+
+          appimage="dist/${{ env.BIN_NAME }}-linux-${{ matrix.arch }}.AppImage"
+          test -s "$appimage"
+          chmod +x "$appimage"
+          verify_dir="$(mktemp -d)"
+          (
+            cd "$verify_dir"
+            "$GITHUB_WORKSPACE/$appimage" --appimage-extract >/dev/null
+            test -s "squashfs-root/${{ env.APP_ID }}.desktop"
+            test -s "squashfs-root/${{ env.APP_ID }}.png"
+            test -s squashfs-root/.DirIcon
+          )
+          rm -rf "$verify_dir"
       - uses: actions/upload-artifact@v7
         with:
           name: linux-${{ matrix.arch }}
           path: dist/*
 
   flatpak:
-    name: Linux Flatpak
-    needs: hil-gate
-    runs-on: ubuntu-24.04
-    container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-24.08
-      options: --privileged
+    name: Linux Flatpak (${{ matrix.arch }})
+    needs: [hil-gate, hil-gate-blocked]
+    if: ${{ !cancelled() && (needs.hil-gate.result == 'success' || (((github.event_name == 'workflow_dispatch' && inputs.dry_run) || startsWith(github.ref, 'refs/heads/ci/release-dry-run/')) && needs.hil-gate.result == 'skipped' && needs.hil-gate-blocked.result == 'skipped')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
-      - name: Build Flatpak bundle
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Stage vendored Cargo crates and Rust 1.100+ toolchain fallback
         run: |
-          flatpak-builder --user --disable-rofiles-fuse --repo=repo \
-            build-dir packaging/flatpak/org.konnext.Konnext.yml
-          mkdir -p dist
-          flatpak build-bundle repo dist/konnext.flatpak org.konnext.Konnext
+          mkdir -p .cargo
+          cargo vendor --locked vendor > .cargo/config.toml
+          rm -rf .rustup-flatpak
+          cp -a "$(rustc --print sysroot)" .rustup-flatpak
+          chmod -R a+rX .rustup-flatpak
+      - name: Build and lint Flatpak bundle inside freedesktop-25.08
+        env:
+          FLATPAK_ARCH: ${{ matrix.arch }}
+        run: |
+          docker run --rm --privileged \
+            -e FLATPAK_ARCH \
+            -v "$PWD:/work" -w /work \
+            ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08 \
+            bash -euo pipefail -c '
+              flatpak remote-add --user --if-not-exists flathub \
+                https://dl.flathub.org/repo/flathub.flatpakrepo
+              flatpak install --user -y --noninteractive flathub \
+                org.freedesktop.Platform//25.08 \
+                org.freedesktop.Sdk//25.08 \
+                org.freedesktop.Sdk.Extension.rust-stable//25.08 \
+                org.freedesktop.Sdk.Extension.llvm21//25.08
+
+              sdk_rustc_ver="$(
+                flatpak run --user --command=sh org.freedesktop.Sdk//25.08 -c \
+                  "PATH=/usr/lib/sdk/rust-stable/bin:\$PATH rustc --version" \
+                | awk "{print \$2}"
+              )"
+              echo "Flatpak rust-stable extension rustc version: ${sdk_rustc_ver:-unknown}"
+              if [[ -n "$sdk_rustc_ver" ]] && python3 -c "import sys; v=tuple(int(x) for x in sys.argv[1].split(\".\")[:2]); sys.exit(0 if v >= (1, 100) else 1)" "$sdk_rustc_ver"; then
+                rm -rf .rustup-flatpak
+              else
+                echo "SDK rust-stable (${sdk_rustc_ver:-unknown}) < 1.100; using staged host toolchain fallback"
+              fi
+
+              flatpak-builder --user --disable-rofiles-fuse --force-clean \
+                --repo=repo build-dir packaging/flatpak/org.konnext.Konnext.yml
+              mkdir -p dist
+              bundle="dist/konnext-linux-${FLATPAK_ARCH}.flatpak"
+              flatpak build-bundle repo "$bundle" org.konnext.Konnext
+              test -s "$bundle"
+
+              cat > /tmp/flatpak-exceptions.json <<EOF
+          {
+            "org.konnext.Konnext": [
+              "appid-url-not-reachable",
+              "appstream-missing-screenshots",
+              "appstream-screenshots-not-mirrored-in-ostree",
+              "metainfo-missing-screenshots"
+            ]
+          }
+          EOF
+              flatpak-builder-lint --exceptions \
+                --user-exceptions /tmp/flatpak-exceptions.json \
+                manifest packaging/flatpak/org.konnext.Konnext.yml
+              flatpak-builder-lint --exceptions \
+                --user-exceptions /tmp/flatpak-exceptions.json \
+                repo repo
+            '
       - uses: actions/upload-artifact@v7
         with:
-          name: linux-flatpak
+          name: linux-flatpak-${{ matrix.arch }}
           path: dist/*.flatpak
 
   windows:
     name: Windows (${{ matrix.arch }})
-    needs: hil-gate
+    needs: [hil-gate, hil-gate-blocked]
+    if: ${{ !cancelled() && (needs.hil-gate.result == 'success' || (((github.event_name == 'workflow_dispatch' && inputs.dry_run) || startsWith(github.ref, 'refs/heads/ci/release-dry-run/')) && needs.hil-gate.result == 'skipped' && needs.hil-gate-blocked.result == 'skipped')) }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x86_64
             target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            wix_arch: x64
           - arch: aarch64
             target: aarch64-pc-windows-msvc
-    runs-on: windows-latest
+            runner: windows-11-arm
+            wix_arch: arm64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -143,14 +301,29 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           $bin = "target/${{ matrix.target }}/release/konnext.exe"
           $zip = "dist/konnext-windows-${{ matrix.arch }}.zip"
-          Compress-Archive -Path $bin,"LICENSE" -DestinationPath $zip
-      - name: Build .msi (WiX)
+          Compress-Archive -Path $bin,"LICENSE" -DestinationPath $zip -Force
+          if (-not (Test-Path $zip) -or (Get-Item $zip).Length -le 0) {
+            throw "Missing or empty ZIP artifact: $zip"
+          }
+      - name: Build .msi (WiX 7.0.1)
         shell: pwsh
         run: |
-          dotnet tool install --global wix || true
+          dotnet tool install --global wix --version 7.0.1
+          $toolsDir = Join-Path $HOME ".dotnet\tools"
+          if (-not (($env:PATH -split ';') -contains $toolsDir)) {
+            $env:PATH = "$toolsDir;$env:PATH"
+          }
+          wix eula accept wix7
           $bin = "target/${{ matrix.target }}/release/konnext.exe"
           $msi = "dist/konnext-windows-${{ matrix.arch }}.msi"
-          wix build packaging/windows/main.wxs -d BinPath=$bin -o $msi || true
+          wix build packaging/windows/main.wxs `
+            -arch ${{ matrix.wix_arch }} `
+            -d BinPath=$bin `
+            -d IconPath=packaging/icons/org.konnext.Konnext.ico `
+            -o $msi
+          if (-not (Test-Path $msi) -or (Get-Item $msi).Length -le 0) {
+            throw "Missing or empty MSI artifact: $msi"
+          }
       - uses: actions/upload-artifact@v7
         with:
           name: windows-${{ matrix.arch }}
@@ -158,7 +331,8 @@ jobs:
 
   macos:
     name: macOS Universal
-    needs: hil-gate
+    needs: [hil-gate, hil-gate-blocked]
+    if: ${{ !cancelled() && (needs.hil-gate.result == 'success' || (((github.event_name == 'workflow_dispatch' && inputs.dry_run) || startsWith(github.ref, 'refs/heads/ci/release-dry-run/')) && needs.hil-gate.result == 'skipped' && needs.hil-gate-blocked.result == 'skipped')) }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -166,31 +340,243 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - name: Build Universal binary & .dmg
+      - name: Build Universal binary, sign, and verify .dmg
         run: |
+          export MACOSX_DEPLOYMENT_TARGET=13.0
           cargo build --release --target aarch64-apple-darwin -p konnext-desktop
           cargo build --release --target x86_64-apple-darwin -p konnext-desktop
-          mkdir -p dist stage/Konnext.app/Contents/MacOS
+          mkdir -p \
+            dist \
+            stage/Konnext.app/Contents/MacOS \
+            stage/Konnext.app/Contents/Resources
           lipo -create -output stage/Konnext.app/Contents/MacOS/konnext \
             target/aarch64-apple-darwin/release/konnext \
             target/x86_64-apple-darwin/release/konnext
           cp packaging/macos/Info.plist stage/Konnext.app/Contents/Info.plist
-          codesign --force --deep --sign - stage/Konnext.app
+          cp packaging/icons/Konnext.icns stage/Konnext.app/Contents/Resources/Konnext.icns
+          codesign --force --sign - stage/Konnext.app
+
+          archs="$(lipo -archs stage/Konnext.app/Contents/MacOS/konnext)"
+          echo "Universal binary archs: $archs"
+          printf '%s\n' "$archs" | grep -q x86_64
+          printf '%s\n' "$archs" | grep -q arm64
+          otool -l stage/Konnext.app/Contents/MacOS/konnext | grep -q "minos 13.0"
+          codesign --verify --strict stage/Konnext.app
+
           tar -C stage -czf dist/konnext-macos-universal.tar.gz Konnext.app
           hdiutil create -volname "Konnext" -srcfolder stage/Konnext.app \
             -ov -format UDZO dist/konnext-macos-universal.dmg
+          hdiutil verify dist/konnext-macos-universal.dmg
+          test -s dist/konnext-macos-universal.tar.gz
+          test -s dist/konnext-macos-universal.dmg
       - uses: actions/upload-artifact@v7
         with:
           name: macos-universal
           path: dist/*
 
-  # Phase 3 extends this workflow with Android (.apk), Android TV (.apk),
-  # F-Droid verification, and iOS (.ipa).
+  android-release:
+    name: Android Release APKs
+    needs: [hil-gate, hil-gate-blocked]
+    if: ${{ !cancelled() && (needs.hil-gate.result == 'success' || (((github.event_name == 'workflow_dispatch' && inputs.dry_run) || startsWith(github.ref, 'refs/heads/ci/release-dry-run/')) && needs.hil-gate.result == 'skipped' && needs.hil-gate-blocked.result == 'skipped')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: cargo-ndk-${{ runner.os }}-4.1.2
+      - name: Install cargo-ndk
+        run: |
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            cargo install --locked cargo-ndk --version 4.1.2
+          fi
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: android-actions/setup-android@v4
+      - name: Ensure Android NDK & toolchain env
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/.android/sdk}}"
+          NDK_DIR="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          if [[ (-z "$NDK_DIR" || ! -d "$NDK_DIR") && -d "$SDK_ROOT/ndk" ]]; then
+            NDK_DIR="$(find "$SDK_ROOT/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          fi
+          if [[ -z "$NDK_DIR" || ! -d "$NDK_DIR" ]]; then
+            LATEST_NDK="$(sdkmanager --list | awk '/^[[:space:]]*ndk;[0-9]+\.[0-9]+\.[0-9]+[[:space:]]/ {print $1}' | sort -V | tail -n 1)"
+            sdkmanager --install "${LATEST_NDK:-ndk;27.2.12479018}"
+            NDK_DIR="$(find "$SDK_ROOT/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          fi
+          if [[ -z "$NDK_DIR" || ! -d "$NDK_DIR" ]]; then
+            echo "Failed to locate or install Android NDK" >&2
+            exit 1
+          fi
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
+          NDK_LLVM_BIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "$NDK_LLVM_BIN" >> "$GITHUB_PATH"
+          CLANG_AARCH64="$(find "$NDK_LLVM_BIN" -maxdepth 1 -name 'aarch64-linux-android*-clang' | sort -V | tail -n 1)"
+          if [[ -n "$CLANG_AARCH64" ]]; then
+            {
+              echo "CC_aarch64_linux_android=$CLANG_AARCH64"
+              echo "AR_aarch64_linux_android=$NDK_LLVM_BIN/llvm-ar"
+              echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$CLANG_AARCH64"
+            } >> "$GITHUB_ENV"
+          fi
+          CLANG_ARMV7="$(find "$NDK_LLVM_BIN" -maxdepth 1 -name 'armv7a-linux-androideabi*-clang' | sort -V | tail -n 1)"
+          if [[ -n "$CLANG_ARMV7" ]]; then
+            {
+              echo "CC_armv7_linux_androideabi=$CLANG_ARMV7"
+              echo "AR_armv7_linux_androideabi=$NDK_LLVM_BIN/llvm-ar"
+              echo "CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER=$CLANG_ARMV7"
+            } >> "$GITHUB_ENV"
+          fi
+          CLANG_X86_64="$(find "$NDK_LLVM_BIN" -maxdepth 1 -name 'x86_64-linux-android*-clang' | sort -V | tail -n 1)"
+          if [[ -n "$CLANG_X86_64" ]]; then
+            {
+              echo "CC_x86_64_linux_android=$CLANG_X86_64"
+              echo "AR_x86_64_linux_android=$NDK_LLVM_BIN/llvm-ar"
+              echo "CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$CLANG_X86_64"
+            } >> "$GITHUB_ENV"
+          fi
+      - name: Build Android release JNI libs
+        run: |
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
+            -o mobile/android/app/src/main/jniLibs \
+            build --release -p konnext-mobile-bridge --features proto-wire
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            test -s "mobile/android/app/src/main/jniLibs/$abi/libkonnext_mobile_bridge.so" || {
+              echo "Missing libkonnext_mobile_bridge.so for $abi" >&2
+              exit 1
+            }
+          done
+      - name: Build Android release APKs & verify F-Droid recipe
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          (
+            cd mobile/android || exit 1
+            if [[ ! -f gradle/wrapper/gradle-wrapper.jar ]]; then
+              if ! command -v gradle >/dev/null 2>&1; then
+                sudo apt-get update
+                sudo apt-get install -y gradle
+              fi
+              gradle wrapper --gradle-version 8.11.1
+            fi
+            chmod +x ./gradlew
+            ./gradlew --no-daemon \
+              assembleStandardRelease \
+              assembleFullRelease \
+              assembleTvRelease
+          )
+
+          mkdir -p dist
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
+            SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/.android/sdk}}"
+            apksigner_bin="$(find "$SDK_ROOT/build-tools" -name apksigner | sort -V | tail -n 1)"
+            zipalign_bin="$(find "$SDK_ROOT/build-tools" -name zipalign | sort -V | tail -n 1)"
+            test -n "$apksigner_bin" && test -n "$zipalign_bin"
+            keystore_file="$(mktemp)"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$keystore_file"
+            for flavor in standard full tv; do
+              raw_apk="$(find "mobile/android/app/build/outputs/apk/$flavor/release" -maxdepth 1 -name '*.apk' | head -n 1)"
+              test -s "$raw_apk"
+              aligned_apk="$(mktemp --suffix=.apk)"
+              "$zipalign_bin" -f -p 4 "$raw_apk" "$aligned_apk"
+              out_apk="dist/konnext-android-${flavor}-signed.apk"
+              "$apksigner_bin" sign \
+                --ks "$keystore_file" \
+                --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+                --ks-key-alias "$ANDROID_KEY_ALIAS" \
+                --key-pass env:ANDROID_KEY_PASSWORD \
+                --out "$out_apk" \
+                "$aligned_apk"
+              "$apksigner_bin" verify "$out_apk"
+              rm -f "$aligned_apk"
+            done
+            rm -f "$keystore_file"
+          else
+            for flavor in standard full tv; do
+              raw_apk="$(find "mobile/android/app/build/outputs/apk/$flavor/release" -maxdepth 1 -name '*.apk' | head -n 1)"
+              test -s "$raw_apk"
+              cp "$raw_apk" "dist/konnext-android-${flavor}-unsigned.apk"
+            done
+          fi
+
+          std_apk="$(find dist -maxdepth 1 -name 'konnext-android-standard-*.apk' | head -n 1)"
+          test -s "$std_apk"
+          apk_listing="$(unzip -l "$std_apk")"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            printf '%s\n' "$apk_listing" | grep -q "lib/$abi/libkonnext_mobile_bridge.so" || {
+              echo "Missing lib/$abi/libkonnext_mobile_bridge.so in $std_apk" >&2
+              exit 1
+            }
+          done
+          ./scripts/ci/validate-fdroid.sh packaging/fdroid/org.konnext.Konnext.yml
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-release
+          path: dist/*
+
+  ios-release:
+    name: iOS Release XCFramework & SwiftPM
+    needs: [hil-gate, hil-gate-blocked]
+    if: ${{ !cancelled() && (needs.hil-gate.result == 'success' || (((github.event_name == 'workflow_dispatch' && inputs.dry_run) || startsWith(github.ref, 'refs/heads/ci/release-dry-run/')) && needs.hil-gate.result == 'skipped' && needs.hil-gate-blocked.result == 'skipped')) }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+      - name: Build XCFramework & SwiftPM source bundle
+        run: |
+          cargo build --release -p konnext-mobile-bridge --target aarch64-apple-ios
+          cargo build --release -p konnext-mobile-bridge --target aarch64-apple-ios-sim
+          cargo build --release -p konnext-mobile-bridge
+
+          mkdir -p mobile/ios/Sources/KonnextMobileBridgeFFI/include mobile/ios/Sources/KonnextMobileBridge
+          cargo run -p konnext-mobile-bridge --bin uniffi-bindgen --features bindgen-cli -- \
+            generate \
+            --library target/release/libkonnext_mobile_bridge.dylib \
+            --language swift \
+            --out-dir mobile/ios/Sources/KonnextMobileBridge
+          mv mobile/ios/Sources/KonnextMobileBridge/konnext_mobile_bridgeFFI.h \
+            mobile/ios/Sources/KonnextMobileBridgeFFI/include/konnext_mobile_bridgeFFI.h
+          mv mobile/ios/Sources/KonnextMobileBridge/konnext_mobile_bridgeFFI.modulemap \
+            mobile/ios/Sources/KonnextMobileBridgeFFI/include/module.modulemap
+
+          mkdir -p dist
+          xcodebuild -create-xcframework \
+            -library target/aarch64-apple-ios/release/libkonnext_mobile_bridge.a \
+            -headers mobile/ios/Sources/KonnextMobileBridgeFFI/include \
+            -library target/aarch64-apple-ios-sim/release/libkonnext_mobile_bridge.a \
+            -headers mobile/ios/Sources/KonnextMobileBridgeFFI/include \
+            -output dist/KonnextMobileBridge.xcframework
+          (
+            cd dist
+            zip -r -y KonnextMobileBridge.xcframework.zip KonnextMobileBridge.xcframework
+          )
+          rm -rf dist/KonnextMobileBridge.xcframework
+          tar -C mobile -czf dist/KonnextIos-swiftpm.tar.gz ios
+          test -s dist/KonnextMobileBridge.xcframework.zip
+          test -s dist/KonnextIos-swiftpm.tar.gz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios-release
+          path: dist/*
 
   obs-publish:
     name: Submit to openSUSE OBS
-    needs: linux
-    if: startsWith(github.ref, 'refs/tags/v') && vars.OBS_ENABLED == 'true'
+    needs: [hil-gate, hil-gate-blocked, linux]
+    if: ${{ !cancelled() && !startsWith(github.ref, 'refs/heads/ci/release-dry-run/') && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.OBS_ENABLED == 'true' && vars.OBS_PROJECT != '' && needs.hil-gate.result == 'success' && (needs.hil-gate-blocked.result == 'skipped' || needs.hil-gate-blocked.result == 'success') && needs.linux.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -211,43 +597,82 @@ jobs:
           cp packaging/rpm/konnext.spec packaging/obs/_service \
             "$OBS_PROJECT/konnext/"
           cd "$OBS_PROJECT/konnext"
+          python3 -c '
+          import os, xml.etree.ElementTree as ET
+          ref = os.environ["GITHUB_REF_NAME"]
+          tree = ET.parse("_service")
+          for param in tree.getroot().findall("./service/param"):
+              if param.attrib.get("name") == "revision":
+                  param.text = ref
+          tree.write("_service", encoding="utf-8", xml_declaration=False)
+          '
+          osc service manualrun
           osc addremove
           osc ci -m "Release ${GITHUB_REF_NAME}"
 
   copr-publish:
     name: Submit to Fedora COPR
-    needs: linux
-    if: startsWith(github.ref, 'refs/tags/v') && vars.COPR_ENABLED == 'true'
+    needs: [hil-gate, hil-gate-blocked, linux]
+    if: ${{ !cancelled() && !startsWith(github.ref, 'refs/heads/ci/release-dry-run/') && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.COPR_ENABLED == 'true' && vars.COPR_PROJECT != '' && needs.hil-gate.result == 'success' && (needs.hil-gate-blocked.result == 'skipped' || needs.hil-gate-blocked.result == 'success') && needs.linux.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Trigger COPR SRPM build
         env:
           COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
+          COPR_PROJECT: ${{ vars.COPR_PROJECT }}
         run: |
-          sudo apt-get update && sudo apt-get install -y copr-cli rpm
-          mkdir -p ~/.config
+          sudo apt-get update && sudo apt-get install -y copr-cli rpm zstd
+          mkdir -p ~/.config .cargo
           printf "%s\n" "$COPR_CONFIG" > ~/.config/copr
           chmod 600 ~/.config/copr
           VERSION="${GITHUB_REF_NAME#v}"
           git archive --format=tar.gz --prefix="konnext-${VERSION}/" \
             -o "konnext-${VERSION}.tar.gz" HEAD
+          cargo vendor --locked vendor > .cargo/config.toml
+          tar --zstd -cf vendor.tar.zst vendor .cargo/config.toml
+          sed -i "s/^Version:.*/Version: ${VERSION}/" packaging/rpm/konnext.spec
           rpmbuild -bs packaging/rpm/konnext.spec \
             --define "_sourcedir $(pwd)" --define "_srcrpmdir $(pwd)"
-          copr-cli build "${{ vars.COPR_PROJECT }}" konnext-*.src.rpm
+          copr-cli build "$COPR_PROJECT" konnext-*.src.rpm
 
   publish-release:
     name: Publish GitHub Release
-    needs: [hil-gate, linux, flatpak, windows, macos]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [hil-gate, hil-gate-blocked, linux, flatpak, windows, macos, android-release, ios-release]
+    if: ${{ !cancelled() && !startsWith(github.ref, 'refs/heads/ci/release-dry-run/') && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) && needs.hil-gate.result == 'success' && (needs.hil-gate-blocked.result == 'skipped' || needs.hil-gate-blocked.result == 'success') && needs.linux.result == 'success' && needs.flatpak.result == 'success' && needs.windows.result == 'success' && needs.macos.result == 'success' && needs.android-release.result == 'success' && needs.ios-release.result == 'success' }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
     steps:
+      - name: Validate workflow_dispatch test_tag
+        if: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.test_tag == '' }}
+        run: |
+          printf 'ERROR: workflow_dispatch with dry_run=false requires a non-empty inputs.test_tag\n' >&2
+          exit 1
       - uses: actions/download-artifact@v8
         with:
-          path: artifacts
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS and BLAKE3SUMS
+        run: |
+          curl -fsSL -o /tmp/b3sum \
+            "https://github.com/BLAKE3-team/BLAKE3/releases/download/1.8.9/b3sum_linux_x64_bin"
+          printf '485254ddd11d29ec6c395f71e022f4a481e73868f531accb5f92391994503305  /tmp/b3sum\n' | sha256sum -c -
+          chmod +x /tmp/b3sum
+          (
+            cd release-assets
+            rm -f SHA256SUMS BLAKE3SUMS
+            sha256sum -- * > SHA256SUMS
+            /tmp/b3sum -- * > BLAKE3SUMS
+          )
       - uses: softprops/action-gh-release@v3
         with:
+          tag_name: ${{ inputs.test_tag != '' && inputs.test_tag || github.ref_name }}
+          target_commitish: ${{ github.event_name == 'workflow_dispatch' && github.sha || '' }}
+          draft: ${{ github.event_name == 'workflow_dispatch' || contains(github.ref_name, '-') }}
+          prerelease: ${{ inputs.prerelease || contains(github.ref_name, '-') }}
           generate_release_notes: true
-          files: artifacts/**/*
+          fail_on_unmatched_files: true
+          files: release-assets/*

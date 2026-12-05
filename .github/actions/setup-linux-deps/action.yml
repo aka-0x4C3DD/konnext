@@ -1,0 +1,107 @@
+---
+name: Setup Linux System Dependencies
+description: Install canonical Linux build headers and optional CI/release toolsets for Konnext.
+
+inputs:
+  install-tools:
+    description: "Optional extra toolset mode (none, headless, privileged, desktop-session, release, hil)"
+    required: false
+    default: "none"
+
+runs:
+  using: composite
+  steps:
+    - name: Install Linux dependencies (${{ inputs.install-tools }})
+      shell: bash
+      env:
+        INSTALL_TOOLS: ${{ inputs.install-tools }}
+      run: |
+        set -euo pipefail
+
+        pkgs=(
+          pkg-config
+          libdbus-1-dev
+          libwayland-dev
+          libxkbcommon-dev
+          libx11-dev
+          libxtst-dev
+          libxi-dev
+          libasound2-dev
+          libudev-dev
+          libpipewire-0.3-dev
+          libclang-dev
+          libfontconfig1-dev
+        )
+
+        case "$INSTALL_TOOLS" in
+          none)
+            ;;
+          headless | hil)
+            pkgs+=(
+              xvfb
+              dbus-x11
+              adb
+            )
+            ;;
+          privileged)
+            pkgs+=(
+              xvfb
+              dbus-x11
+              dkms
+              build-essential
+              fuse3
+              v4l2loopback-dkms
+              v4l2loopback-utils
+              "linux-headers-$(uname -r)"
+            )
+            ;;
+          desktop-session)
+            pkgs+=(
+              dbus-daemon
+              dbus-x11
+              systemd
+              pipewire
+              pipewire-bin
+              pipewire-alsa
+              pipewire-pulse
+              pulseaudio-utils
+              alsa-utils
+              wireplumber
+              mutter
+              xwayland
+              xdg-desktop-portal
+              xdg-desktop-portal-gnome
+              xdg-desktop-portal-gtk
+              at-spi2-core
+              gir1.2-atspi-2.0
+              python3-gi
+              libegl-mesa0
+              libgl1-mesa-dri
+            )
+            ;;
+          release)
+            pkgs+=(
+              rpm
+              desktop-file-utils
+              appstream
+              fuse3
+              libfuse2t64
+              libxml2-utils
+            )
+            ;;
+          *)
+            printf 'ERROR: unknown install-tools mode: %s\n' "$INSTALL_TOOLS" >&2
+            exit 1
+            ;;
+        esac
+
+        sudo apt-get update
+        if [[ "$INSTALL_TOOLS" == "privileged" ]]; then
+          if ! sudo apt-get install -y "${pkgs[@]}"; then
+            printf 'BLOCKED/NOT EXECUTED: %s\n' \
+              "failed to install fuse3/v4l2loopback/headers ($(uname -r))" >&2
+            exit 1
+          fi
+        else
+          sudo apt-get install -y "${pkgs[@]}"
+        fi

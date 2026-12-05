@@ -3,6 +3,8 @@ name: CI
 
 "on":
   push:
+    branches-ignore:
+      - "ci/release-dry-run/**"
   pull_request:
   workflow_dispatch:
 
@@ -35,12 +37,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.100
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux system headers
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev \
-            libx11-dev libxtst-dev libxi-dev libasound2-dev libudev-dev \
-            libpipewire-0.3-dev libclang-dev libfontconfig1-dev
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          install-tools: none
       - run: cargo check --workspace --all-targets --all-features
 
   clippy:
@@ -48,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -58,12 +57,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux system headers
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev \
-            libx11-dev libxtst-dev libxi-dev libasound2-dev libudev-dev \
-            libpipewire-0.3-dev libclang-dev libfontconfig1-dev
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          install-tools: none
       - run: >-
           cargo clippy --workspace --all-targets --all-features -- -D warnings
 
@@ -72,7 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -80,18 +76,31 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux headless session tools
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            xvfb dbus-x11 pkg-config libdbus-1-dev libwayland-dev \
-            libxkbcommon-dev libx11-dev libxtst-dev libxi-dev \
-            libasound2-dev libudev-dev libpipewire-0.3-dev libclang-dev \
-            libfontconfig1-dev
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          install-tools: headless
       - name: Run workspace tests (Linux headless X11 + D-Bus)
         if: runner.os == 'Linux'
-        run: xvfb-run -a dbus-run-session -- cargo test --workspace
+        run: |
+          adb version
+          xvfb-run -a dbus-run-session -- cargo test --workspace
       - name: Run workspace tests
         if: runner.os != 'Linux'
+        run: cargo test --workspace
+
+  macos-ci:
+    name: Clippy & Tier 1 - Standard CI (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Clippy (macOS)
+        run: >-
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Run Tier 1 workspace tests (macOS)
         run: cargo test --workspace
 
   deny:
@@ -106,16 +115,64 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Install desktop & shell lint tools
+      - name: Install lint & packaging validation tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y desktop-file-utils appstream shellcheck
-      - run: desktop-file-validate packaging/linux/org.konnext.Konnext.desktop
-      - run: >-
-          appstreamcli validate --no-net
-          packaging/linux/org.konnext.Konnext.metainfo.xml
-      - run: shellcheck scripts/ci/*.sh
-      - run: ./scripts/ci/validate-fdroid.sh packaging/fdroid/org.konnext.Konnext.yml
+          sudo apt-get install -y \
+            desktop-file-utils appstream shellcheck libxml2-utils rpm python3-yaml
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64)
+              asset="actionlint_1.7.12_linux_amd64.tar.gz"
+              expected_sha="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+              ;;
+            aarch64 | arm64)
+              asset="actionlint_1.7.12_linux_arm64.tar.gz"
+              expected_sha="325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6"
+              ;;
+            *)
+              echo "Unsupported architecture for actionlint: $arch" >&2
+              exit 1
+              ;;
+          esac
+          curl -fsSL -o "/tmp/${asset}" \
+            "https://github.com/rhysd/actionlint/releases/download/v1.7.12/${asset}"
+          printf '%s  /tmp/%s\n' "$expected_sha" "$asset" | sha256sum -c -
+          sudo tar -xz -C /usr/local/bin -f "/tmp/${asset}" actionlint
+          rm -f "/tmp/${asset}"
+          actionlint --version
+      - name: Validate workflows, packaging metadata, and icons
+        run: |
+          actionlint -config-file .github/actionlint.yaml
+          desktop-file-validate packaging/linux/org.konnext.Konnext.desktop
+          appstreamcli validate --no-net packaging/linux/org.konnext.Konnext.metainfo.xml
+          shellcheck scripts/ci/*.sh
+          ./scripts/ci/validate-fdroid.sh packaging/fdroid/org.konnext.Konnext.yml
+          xmllint --noout \
+            packaging/windows/main.wxs \
+            packaging/obs/_service \
+            packaging/linux/org.konnext.Konnext.metainfo.xml \
+            packaging/macos/Info.plist
+          rpmspec -P packaging/rpm/konnext.spec >/dev/null
+          python3 -c '
+          import sys, yaml
+          for path in sys.argv[1:]:
+              with open(path, encoding="utf-8") as fh:
+                  yaml.safe_load(fh)
+          ' \
+            packaging/flatpak/org.konnext.Konnext.yml \
+            .github/actions/setup-linux-deps/action.yml
+          for icon in \
+            packaging/icons/org.konnext.Konnext.svg \
+            packaging/icons/org.konnext.Konnext-256.png \
+            packaging/icons/org.konnext.Konnext-512.png \
+            packaging/icons/org.konnext.Konnext.ico \
+            packaging/icons/Konnext.icns; do
+            test -s "$icon" || {
+              echo "Missing or empty icon asset: $icon" >&2
+              exit 1
+            }
+          done
 
   privileged:
     name: Tier 2 - Privileged (FUSE + v4l2loopback)
@@ -125,18 +182,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install FUSE, v4l2loopback DKMS & kernel headers
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            xvfb dbus-x11 pkg-config libdbus-1-dev libwayland-dev \
-            libxkbcommon-dev libx11-dev libxtst-dev libxi-dev \
-            libasound2-dev libudev-dev libpipewire-0.3-dev libclang-dev \
-            libfontconfig1-dev dkms build-essential fuse3 v4l2loopback-dkms v4l2loopback-utils \
-            "linux-headers-$(uname -r)" || {
-              printf 'BLOCKED/NOT EXECUTED: %s\n' \
-                "failed to install fuse3/v4l2loopback/headers ($(uname -r))" >&2
-              exit 1
-            }
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          install-tools: privileged
       - name: Load fuse, uinput & v4l2loopback kernel modules
         run: |
           printf '%s\n' \
@@ -183,26 +231,28 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install headless GNOME Wayland, PipeWire & portal packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev \
-            libx11-dev libxtst-dev libxi-dev libasound2-dev libudev-dev \
-            libpipewire-0.3-dev libclang-dev libfontconfig1-dev dbus-daemon dbus-x11 systemd \
-            pipewire pipewire-bin pipewire-alsa pipewire-pulse \
-            pulseaudio-utils alsa-utils wireplumber mutter xwayland \
-            xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk \
-            at-spi2-core gir1.2-atspi-2.0 python3-gi libegl-mesa0 \
-            libgl1-mesa-dri
+        uses: ./.github/actions/setup-linux-deps
+        with:
+          install-tools: desktop-session
       - name: Run Tier 3 isolated Wayland desktop-session tests
         run: ./scripts/ci/run-desktop-session-tests.sh
 
   hil:
-    name: >-
-      Tier 4 - Hardware-in-the-Loop
-      (self-hosted HIL; BLOCKED without HIL runner)
+    name: Tier 4 - Hardware-in-the-Loop
     if: vars.KONNEXT_HIL_RUNNER_AVAILABLE == 'true'
     uses: ./.github/workflows/hil.yml
+    with:
+      os: linux
+
+  hil-blocked:
+    name: Tier 4 - Hardware-in-the-Loop (BLOCKED without HIL runner)
+    if: vars.KONNEXT_HIL_RUNNER_AVAILABLE != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail with BLOCKED / NOT EXECUTED when no HIL runner is available
+        run: |
+          printf 'BLOCKED / NOT EXECUTED: Tier 4 HIL requires a self-hosted runner with physical hardware (KONNEXT_HIL_RUNNER_AVAILABLE != true)\n' >&2
+          exit 1
 
   android-apk:
     name: Android APKs & F-Droid Lint
@@ -211,7 +261,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,x86_64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
       - uses: actions/cache@v6
         with:
@@ -220,7 +270,7 @@ jobs:
       - name: Install cargo-ndk
         run: |
           if ! command -v cargo-ndk >/dev/null 2>&1; then
-            cargo install --locked cargo-ndk
+            cargo install --locked cargo-ndk --version 4.1.2
           fi
       - uses: actions/setup-java@v6
         with:
@@ -249,26 +299,38 @@ jobs:
           echo "$NDK_LLVM_BIN" >> "$GITHUB_PATH"
           CLANG_AARCH64="$(find "$NDK_LLVM_BIN" -maxdepth 1 -name 'aarch64-linux-android*-clang' | sort -V | tail -n 1 || true)"
           if [[ -n "$CLANG_AARCH64" ]]; then
-            echo "CC_aarch64_linux_android=$CLANG_AARCH64" >> "$GITHUB_ENV"
-            echo "AR_aarch64_linux_android=$NDK_LLVM_BIN/llvm-ar" >> "$GITHUB_ENV"
-            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$CLANG_AARCH64" >> "$GITHUB_ENV"
+            {
+              echo "CC_aarch64_linux_android=$CLANG_AARCH64"
+              echo "AR_aarch64_linux_android=$NDK_LLVM_BIN/llvm-ar"
+              echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$CLANG_AARCH64"
+            } >> "$GITHUB_ENV"
+          fi
+          CLANG_ARMV7="$(find "$NDK_LLVM_BIN" -maxdepth 1 -name 'armv7a-linux-androideabi*-clang' | sort -V | tail -n 1 || true)"
+          if [[ -n "$CLANG_ARMV7" ]]; then
+            {
+              echo "CC_armv7_linux_androideabi=$CLANG_ARMV7"
+              echo "AR_armv7_linux_androideabi=$NDK_LLVM_BIN/llvm-ar"
+              echo "CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER=$CLANG_ARMV7"
+            } >> "$GITHUB_ENV"
           fi
           CLANG_X86_64="$(find "$NDK_LLVM_BIN" -maxdepth 1 -name 'x86_64-linux-android*-clang' | sort -V | tail -n 1 || true)"
           if [[ -n "$CLANG_X86_64" ]]; then
-            echo "CC_x86_64_linux_android=$CLANG_X86_64" >> "$GITHUB_ENV"
-            echo "AR_x86_64_linux_android=$NDK_LLVM_BIN/llvm-ar" >> "$GITHUB_ENV"
-            echo "CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$CLANG_X86_64" >> "$GITHUB_ENV"
+            {
+              echo "CC_x86_64_linux_android=$CLANG_X86_64"
+              echo "AR_x86_64_linux_android=$NDK_LLVM_BIN/llvm-ar"
+              echo "CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER=$CLANG_X86_64"
+            } >> "$GITHUB_ENV"
           fi
           java -version
           echo "Using ANDROID_SDK_ROOT=$SDK_ROOT ANDROID_NDK_HOME=$NDK_DIR"
       - name: Build Android JNI libs & check mobile/TV crates
         run: |
-          cargo ndk -t arm64-v8a -t x86_64 \
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
             -o mobile/android/app/src/main/jniLibs \
             build --release -p konnext-mobile-bridge --features proto-wire
           cargo check -p konnext-mobile -p konnext-tv --features proto-wire --target aarch64-linux-android
-          cargo check -p konnext-mobile -p konnext-tv -p konnext-mobile-bridge --target x86_64-linux-android
-          for abi in arm64-v8a x86_64; do
+          cargo check -p konnext-mobile -p konnext-tv -p konnext-mobile-bridge --features proto-wire --target x86_64-linux-android
+          for abi in arm64-v8a armeabi-v7a x86_64; do
             test -s "mobile/android/app/src/main/jniLibs/$abi/libkonnext_mobile_bridge.so" || {
               echo "Missing libkonnext_mobile_bridge.so for $abi" >&2
               exit 1
@@ -290,9 +352,12 @@ jobs:
             testFullDebugUnitTest \
             testTvDebugUnitTest \
             lintStandardDebug \
+            lintFullDebug \
+            lintTvDebug \
             assembleStandardDebug \
             assembleFullDebug \
-            assembleTvDebug || {
+            assembleTvDebug \
+            assembleStandardRelease || {
               find app/build/intermediates -name 'lint-results-*.txt' -exec head -n 120 {} + 2>/dev/null || true
               exit 1
             }
@@ -304,8 +369,14 @@ jobs:
               echo "Missing expected APK artifact for flavor '$flavor'" >&2
               exit 1
             fi
-            echo "Verified $flavor APK: $apk"
+            echo "Verified $flavor debug APK: $apk"
           done
+          std_rel_apk="$(find "mobile/android/app/build/outputs/apk/standard/release" -maxdepth 1 -name '*.apk' | head -n 1 || true)"
+          if [[ -z "$std_rel_apk" || ! -s "$std_rel_apk" ]]; then
+            echo "Missing expected standard release APK artifact" >&2
+            exit 1
+          fi
+          echo "Verified standard release APK: $std_rel_apk"
           standard_apk="$(find mobile/android/app/build/outputs/apk/standard/debug -maxdepth 1 -name '*.apk' | head -n 1)"
           if command -v apkanalyzer >/dev/null 2>&1 && perms="$(apkanalyzer manifest permissions "$standard_apk")"; then
             :

@@ -274,7 +274,7 @@ pub enum EngineCommand {
         total_dx: i64,
         total_dy: i64,
     },
-    SaveConfig(AppConfig),
+    SaveConfig(Box<AppConfig>),
     SendNotification {
         app_name: String,
         title: String,
@@ -1229,7 +1229,7 @@ impl EngineRuntime {
             EngineCommand::SaveConfig(new_cfg) => {
                 let allow_term = new_cfg.allow_incoming_terminal.is_enabled();
                 self.persistent_clipboard.set_ttl(new_cfg.clipboard_ttl);
-                self.store.config = new_cfg;
+                self.store.config = *new_cfg;
                 let _ = self.store.save();
                 self.phase2.terminal_host.set_allow_incoming(allow_term);
                 self.phase2.emit_terminal_state(&self.ev_tx);

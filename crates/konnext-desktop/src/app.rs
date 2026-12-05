@@ -1445,7 +1445,7 @@ fn send_shelf_to_peer(app: &mut KonnextApp) {
 fn save_config(app: &KonnextApp) {
     let _ = app
         .engine
-        .send(EngineCommand::SaveConfig(app.config.clone()));
+        .send(EngineCommand::SaveConfig(Box::new(app.config.clone())));
 }
 
 fn poll_local_clipboard(app: &mut KonnextApp) {

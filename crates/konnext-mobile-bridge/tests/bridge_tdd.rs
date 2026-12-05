@@ -288,11 +288,9 @@ fn uniffi_ios_bridge_keychain_replaykit_ancs_and_fileprovider() {
     let target = bridge
         .resolve_file_provider_dest(root.clone(), "Shared/report.pdf".to_string())
         .unwrap();
-    assert!(target.canonical_dest.ends_with("Shared/report.pdf"));
+    assert!(std::path::Path::new(&target.canonical_dest).ends_with("Shared/report.pdf"));
     assert!(
-        target
-            .temp_part_path
-            .ends_with("Shared/report.pdf.konnext.part")
+        std::path::Path::new(&target.temp_part_path).ends_with("Shared/report.pdf.konnext.part")
     );
     assert!(matches!(
         bridge.resolve_file_provider_dest(root, "../etc/passwd".to_string()),

@@ -15,8 +15,8 @@ use konnext_net::usb_adb::UsbKeyboardPassthrough;
 use konnext_proto::identity::{CertFingerprint, DeviceIdentity};
 use konnext_proto::message::{Envelope, PeerOs};
 use konnext_proto::mobile::{
-    CallActionCommand, CallState, CallStateEvent, PhoneNetOpen, PhoneNetProtocol,
-    PhotoBackupManifest, PhotoItemMeta, UsbKeyboardHidEvent,
+    CallState, CallStateEvent, PhoneNetOpen, PhoneNetProtocol, PhotoBackupManifest, PhotoItemMeta,
+    UsbKeyboardHidEvent,
 };
 use konnext_proto::transport::PeerTransport as _;
 use konnext_proto::{Capability, CapabilitySet};
@@ -485,6 +485,8 @@ async fn verify_mpris_call_pause_and_resume(
     Arc<std::sync::Mutex<mpris_e2e_helper::PlayerState>>,
     zbus::Connection,
 ) {
+    use konnext_proto::mobile::CallActionCommand;
+
     let has_bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty());
     assert!(has_bus, "BLOCKED/NOT EXECUTED: no D-Bus session bus");
     let (player_state, conn) = mpris_e2e_helper::spawn_player().await;

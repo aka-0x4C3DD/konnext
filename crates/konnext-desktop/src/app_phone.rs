@@ -368,7 +368,7 @@ fn handle_peer_media_apps_action(
             app.phone.session_mut(peer_fp).usb_iso_layout = layout;
             let _ = app
                 .engine
-                .send(EngineCommand::SaveConfig(app.config.clone()));
+                .send(EngineCommand::SaveConfig(Box::new(app.config.clone())));
         }
         _ => {}
     }

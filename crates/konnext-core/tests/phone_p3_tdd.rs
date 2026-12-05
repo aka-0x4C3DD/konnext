@@ -16,11 +16,10 @@ use konnext_net::quic::{KonnextEndpoint, LocalDeviceMeta, QuicPeerSession};
 use konnext_proto::identity::DeviceIdentity;
 use konnext_proto::message::{Envelope, PeerOs};
 use konnext_proto::mobile::{
-    CallActionCommand, CallLogEntry, CallState, CallStateEvent, LaunchPhoneAppCommand,
-    MessagingAppReply, MobileApkFlavor, MobilePeerProfile, PhoneAppInfo, PhoneNetOpen,
-    PhoneNetProtocol, PhoneNetStatus, PhoneStorageSummary, PhoneTouchEvent, PhotoBackupManifest,
-    PhotoGalleryPage, PhotoItemMeta, SendSmsCommand, SmsMessageEntry, SmsThreadSummary,
-    UsbKeyboardHidEvent, WirelessDebugPairSpec,
+    CallActionCommand, CallLogEntry, LaunchPhoneAppCommand, MessagingAppReply, MobileApkFlavor,
+    MobilePeerProfile, PhoneAppInfo, PhoneNetOpen, PhoneNetProtocol, PhoneNetStatus,
+    PhoneStorageSummary, PhoneTouchEvent, PhotoBackupManifest, PhotoGalleryPage, PhotoItemMeta,
+    SendSmsCommand, SmsMessageEntry, SmsThreadSummary, UsbKeyboardHidEvent, WirelessDebugPairSpec,
 };
 use konnext_proto::transport::PeerTransport as _;
 use konnext_proto::{Capability, CapabilitySet};
@@ -390,6 +389,9 @@ mod mpris_test_helper {
         (player_state, server)
     }
 }
+
+#[cfg(target_os = "linux")]
+use konnext_proto::mobile::{CallState, CallStateEvent};
 
 #[cfg(target_os = "linux")]
 async fn send_call_state(

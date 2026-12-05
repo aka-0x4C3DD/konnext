@@ -158,8 +158,8 @@ start pipewire-pulse pipewire-pulse
 wait_for "PipeWire-Pulse socket" 30 test -S "$XDG_RUNTIME_DIR/pulse/native"
 wait_for "konnext-virtual-sink in PipeWire" 20 bash -c 'pactl list short sinks | grep -q konnext-virtual-sink'
 wait_for "konnext-virtual-source in PipeWire" 20 bash -c 'pactl list short sources | grep -q konnext-virtual-source'
-pactl set-default-sink konnext-virtual-sink || blocked "failed to set konnext-virtual-sink as default sink"
-pactl set-default-source konnext-virtual-source || blocked "failed to set konnext-virtual-source as default source"
+wait_for "konnext-virtual-sink as default sink" 20 pactl set-default-sink konnext-virtual-sink
+wait_for "konnext-virtual-source as default source" 20 pactl set-default-source konnext-virtual-source
 
 start atspi "$a11y_launcher" --launch-immediately
 wait_for "org.a11y.Bus on the session bus" 20 owned org.a11y.Bus

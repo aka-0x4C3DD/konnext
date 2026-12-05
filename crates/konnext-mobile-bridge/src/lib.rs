@@ -1,3 +1,7 @@
+pub mod bridge_core;
+pub mod jni_bridge;
+pub mod uniffi_bridge;
+
 use jni::EnvUnowned;
 use jni::objects::JClass;
 use jni::sys::jint;

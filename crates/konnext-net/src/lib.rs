@@ -5,6 +5,8 @@ pub mod files;
 pub mod mount_servers;
 pub mod net_guard;
 pub mod offnet_session;
+pub mod phonenet;
 pub mod quic;
 pub mod quiet;
+pub mod usb_adb;
 pub mod wifi_direct;

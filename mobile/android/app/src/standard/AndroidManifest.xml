@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Pure-FOSS Standard flavor: explicitly excludes SMS, Call Log, APK install, and Accessibility permissions. -->
+</manifest>

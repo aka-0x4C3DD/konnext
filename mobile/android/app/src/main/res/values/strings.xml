@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Konnext</string>
+    <string name="notification_listener_label">Konnext Notification Sync</string>
+    <string name="tile_phonenet_label">PhoneNet</string>
+    <string name="tile_kvm_label">Konnext KVM</string>
+    <string name="accessibility_service_description">Optional remote touch &amp; navigation relay for paired Konnext desks (Full flavor only).</string>
+</resources>

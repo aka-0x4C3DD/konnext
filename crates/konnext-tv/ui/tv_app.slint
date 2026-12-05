@@ -1,0 +1,600 @@
+// Android TV 10-foot UI with high-contrast D-pad focus rings & FocusScope navigation.
+
+export struct TvFileEntry {
+    name: string,
+    sender: string,
+    size-label: string,
+    verified: bool,
+    accepted: bool,
+}
+
+export global TvTheme {
+    out property <color> window-bg: #0E1015;
+    out property <color> rail-bg: #151821;
+    out property <color> card-bg: #1A1E28;
+    out property <color> card-focused-bg: #232938;
+    out property <color> surface-alt: #222734;
+    out property <color> border-color: #32394A;
+    out property <color> focus-ring: #7CD4FF;
+    out property <color> text-primary: #F4F6FB;
+    out property <color> text-muted: #B8C0D0;
+    out property <color> accent: #7CD4FF;
+    out property <color> primary-btn-bg: #7CD4FF;
+    out property <color> primary-btn-text: #061E34;
+    out property <color> success: #69F0AE;
+    out property <color> warning: #FFE57F;
+    out property <color> danger: #FF8A80;
+    out property <color> qr-paper: #FFFFFF;
+    out property <color> qr-border: #DDDDDF;
+}
+
+export global TvStrings {
+    in-out property <string> nav-screen-viewer: "Screen Viewer";
+    in-out property <string> nav-file-shelf: "File Shelf";
+    in-out property <string> nav-remote-cursor: "Remote Cursor";
+    in-out property <string> nav-pairing: "Pairing";
+    in-out property <string> nav-settings: "Settings";
+    in-out property <string> dpad-hint: "D-Pad: Up/Down navigate • Right/OK enter • Back/Esc return to rail";
+    in-out property <string> stream-play-label: "Resume Stream";
+    in-out property <string> stream-pause-label: "Pause Stream";
+    in-out property <string> stream-fullscreen-label: "Toggle Fullscreen";
+    in-out property <string> stream-quality-label: "Cycle Codec Quality";
+    in-out property <string> file-shelf-title: "TV File Shelf Receiver";
+    in-out property <string> file-accept-label: "Accept & Verify BLAKE3";
+    in-out property <string> file-empty-hint: "No incoming files yet.";
+    in-out property <string> cursor-title: "10-Foot Remote Cursor Pad";
+    in-out property <string> cursor-click-label: "Send Click (OK)";
+    in-out property <string> cursor-speed-label: "Cursor Speed";
+    in-out property <string> pairing-title: "TV Pairing (QR + 6-Digit SAS)";
+    in-out property <string> sas-label: "6-Digit SAS Verification Code";
+    in-out property <string> confirm-pair-label: "Confirm Pairing";
+    in-out property <string> new-code-label: "Generate New Code";
+    in-out property <string> settings-title: "TV Settings & Localization";
+    in-out property <string> language-label: "Interface Language (7 Languages)";
+    in-out property <string> overscan-label: "TV Overscan Safe Margin (48px)";
+}
+
+component TvRailButton inherits Rectangle {
+    in property <string> label;
+    in property <string> tag;
+    in property <bool> active;
+    in property <bool> focused;
+    callback clicked();
+
+    min-height: 60px;
+    border-radius: 14px;
+    border-width: root.focused ? 3px : 1px;
+    border-color: root.focused ? TvTheme.focus-ring : (root.active ? TvTheme.accent : TvTheme.border-color);
+    background: root.focused ? TvTheme.card-focused-bg
+        : root.active ? TvTheme.surface-alt
+        : TvTheme.card-bg;
+
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 12px;
+
+        Rectangle {
+            width: 34px;
+            height: 34px;
+            border-radius: 10px;
+            background: root.focused ? TvTheme.primary-btn-bg : TvTheme.surface-alt;
+            y: (parent.height - self.height) / 2;
+            Text {
+                text: root.tag;
+                color: root.focused ? TvTheme.primary-btn-text : TvTheme.text-primary;
+                font-size: 13px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            color: TvTheme.text-primary;
+            font-size: 18px;
+            font-weight: 600;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component TvFocusButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> focused: false;
+    in property <bool> primary: false;
+    callback clicked();
+
+    min-height: 54px;
+    border-radius: 12px;
+    border-width: root.focused ? 3px : 1px;
+    border-color: root.focused ? TvTheme.focus-ring : TvTheme.border-color;
+    background: root.focused ? TvTheme.card-focused-bg
+        : root.primary ? TvTheme.primary-btn-bg
+        : TvTheme.card-bg;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        alignment: center;
+
+        Text {
+            text: root.text;
+            color: (!root.focused && root.primary) ? TvTheme.primary-btn-text : TvTheme.text-primary;
+            font-size: 18px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component KonnextTvWindow inherits Window {
+    preferred-width: 1920px;
+    preferred-height: 1080px;
+    title: "Konnext TV";
+    background: TvTheme.window-bg;
+    forward-focus: dpad-scope;
+
+    in-out property <string> status-text: "Konnext TV";
+    in-out property <bool> overscan-safe: true;
+    in-out property <int> locale-index: 0;
+    in-out property <int> active-surface: 0; // 0: ScreenViewer, 1: FileShelf, 2: RemoteCursor, 3: Pairing, 4: Settings
+    in-out property <bool> rail-focused: true;
+    in-out property <int> rail-index: 0;
+    in-out property <int> content-focus-index: 0;
+    in-out property <string> peer-name: "Workstation-KDE";
+
+    in-out property <string> stream-resolution: "1920x1080 • H.264 60fps";
+    in-out property <string> stream-quality: "Smooth";
+    in-out property <bool> stream-playing: true;
+    in-out property <bool> stream-fullscreen: false;
+
+    in-out property <[TvFileEntry]> files;
+
+    in-out property <float> cursor-x: 0.5;
+    in-out property <float> cursor-y: 0.5;
+    in-out property <int> cursor-speed: 2;
+    in-out property <int> click-count: 0;
+
+    in-out property <string> sas-code: "619 304";
+    in-out property <image> qr-image;
+    in-out property <bool> paired-confirmed: false;
+
+    callback dpad-up();
+    callback dpad-down();
+    callback dpad-left();
+    callback dpad-right();
+    callback dpad-select();
+    callback dpad-back();
+    callback select-surface(int);
+    callback activate-action(int);
+    callback select-locale(int);
+
+    dpad-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if event.text == Key.UpArrow {
+                root.dpad-up();
+                return accept;
+            }
+            if event.text == Key.DownArrow {
+                root.dpad-down();
+                return accept;
+            }
+            if event.text == Key.LeftArrow {
+                root.dpad-left();
+                return accept;
+            }
+            if event.text == Key.RightArrow {
+                root.dpad-right();
+                return accept;
+            }
+            if event.text == Key.Return || event.text == Key.Space {
+                root.dpad-select();
+                return accept;
+            }
+            if event.text == Key.Escape || event.text == Key.Back {
+                root.dpad-back();
+                return accept;
+            }
+            reject
+        }
+
+        HorizontalLayout {
+            padding: root.overscan-safe ? 48px : 24px;
+            spacing: 28px;
+
+            // Left 10-foot navigation rail
+            tv-rail := Rectangle {
+                width: 310px;
+                background: TvTheme.rail-bg;
+                border-radius: 20px;
+                border-width: 1px;
+                border-color: TvTheme.border-color;
+
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+
+                    Text {
+                        text: root.status-text;
+                        color: TvTheme.text-primary;
+                        font-size: 28px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: root.peer-name;
+                        color: TvTheme.accent;
+                        font-size: 16px;
+                        font-weight: 600;
+                    }
+
+                    Rectangle { height: 8px; }
+
+                    TvRailButton { label: TvStrings.nav-screen-viewer; tag: "TV"; active: root.active-surface == 0; focused: root.rail-focused && root.rail-index == 0; clicked => { root.select-surface(0); } }
+                    TvRailButton { label: TvStrings.nav-file-shelf; tag: "FS"; active: root.active-surface == 1; focused: root.rail-focused && root.rail-index == 1; clicked => { root.select-surface(1); } }
+                    TvRailButton { label: TvStrings.nav-remote-cursor; tag: "RC"; active: root.active-surface == 2; focused: root.rail-focused && root.rail-index == 2; clicked => { root.select-surface(2); } }
+                    TvRailButton { label: TvStrings.nav-pairing; tag: "QR"; active: root.active-surface == 3; focused: root.rail-focused && root.rail-index == 3; clicked => { root.select-surface(3); } }
+                    TvRailButton { label: TvStrings.nav-settings; tag: "ST"; active: root.active-surface == 4; focused: root.rail-focused && root.rail-index == 4; clicked => { root.select-surface(4); } }
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    Text {
+                        text: TvStrings.dpad-hint;
+                        color: TvTheme.text-muted;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // Active 10-foot surface
+            Rectangle {
+                horizontal-stretch: 1;
+                background: TvTheme.card-bg;
+                border-radius: 22px;
+                border-width: 1px;
+                border-color: TvTheme.border-color;
+
+                VerticalLayout {
+                    padding: 28px;
+                    spacing: 20px;
+
+                    // 0: Screen Viewer
+                    if root.active-surface == 0 : VerticalLayout {
+                        spacing: 18px;
+                        vertical-stretch: 1;
+
+                        HorizontalLayout {
+                            spacing: 16px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: TvStrings.nav-screen-viewer;
+                                color: TvTheme.text-primary;
+                                font-size: 30px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: root.stream-resolution + " • " + root.stream-quality;
+                                color: TvTheme.accent;
+                                font-size: 18px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Rectangle {
+                            vertical-stretch: 1;
+                            border-radius: 16px;
+                            border-width: 2px;
+                            border-color: root.stream-fullscreen ? TvTheme.focus-ring : TvTheme.border-color;
+                            background: TvTheme.window-bg;
+
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 10px;
+                                Text {
+                                    text: root.peer-name + " — " + (root.stream-playing ? "LIVE" : "PAUSED");
+                                    color: root.stream-playing ? TvTheme.success : TvTheme.warning;
+                                    font-size: 26px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                }
+                                Text {
+                                    text: root.stream-resolution;
+                                    color: TvTheme.text-muted;
+                                    font-size: 18px;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 16px;
+                            TvFocusButton {
+                                horizontal-stretch: 1;
+                                text: root.stream-playing ? TvStrings.stream-pause-label : TvStrings.stream-play-label;
+                                focused: !root.rail-focused && root.content-focus-index == 0;
+                                clicked => { root.activate-action(0); }
+                            }
+                            TvFocusButton {
+                                horizontal-stretch: 1;
+                                text: TvStrings.stream-fullscreen-label;
+                                focused: !root.rail-focused && root.content-focus-index == 1;
+                                clicked => { root.activate-action(1); }
+                            }
+                            TvFocusButton {
+                                horizontal-stretch: 1;
+                                text: TvStrings.stream-quality-label + ": " + root.stream-quality;
+                                focused: !root.rail-focused && root.content-focus-index == 2;
+                                clicked => { root.activate-action(2); }
+                            }
+                        }
+                    }
+
+                    // 1: File Shelf Receiver
+                    if root.active-surface == 1 : VerticalLayout {
+                        spacing: 16px;
+                        vertical-stretch: 1;
+
+                        Text {
+                            text: TvStrings.file-shelf-title;
+                            color: TvTheme.text-primary;
+                            font-size: 30px;
+                            font-weight: 700;
+                        }
+
+                        if root.files.length == 0 : Text {
+                            text: TvStrings.file-empty-hint;
+                            color: TvTheme.text-muted;
+                            font-size: 18px;
+                            wrap: word-wrap;
+                        }
+
+                        for file[idx] in root.files : Rectangle {
+                            min-height: 74px;
+                            border-radius: 14px;
+                            border-width: (!root.rail-focused && root.content-focus-index == idx) ? 3px : 1px;
+                            border-color: (!root.rail-focused && root.content-focus-index == idx) ? TvTheme.focus-ring : TvTheme.border-color;
+                            background: (!root.rail-focused && root.content-focus-index == idx) ? TvTheme.card-focused-bg : TvTheme.window-bg;
+
+                            HorizontalLayout {
+                                padding: 16px;
+                                spacing: 16px;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 4px;
+                                    Text {
+                                        text: file.name;
+                                        color: TvTheme.text-primary;
+                                        font-size: 20px;
+                                        font-weight: 700;
+                                    }
+                                    Text {
+                                        text: file.sender + " • " + file.size-label + (file.verified ? " • BLAKE3 ✓" : "");
+                                        color: TvTheme.text-muted;
+                                        font-size: 15px;
+                                    }
+                                }
+
+                                TvFocusButton {
+                                    text: file.accepted ? "Saved ✓" : TvStrings.file-accept-label;
+                                    primary: !file.accepted;
+                                    focused: !root.rail-focused && root.content-focus-index == idx;
+                                    clicked => { root.activate-action(idx); }
+                                }
+                            }
+                        }
+                    }
+
+                    // 2: Remote Cursor Pad
+                    if root.active-surface == 2 : VerticalLayout {
+                        spacing: 16px;
+                        vertical-stretch: 1;
+
+                        HorizontalLayout {
+                            spacing: 16px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: TvStrings.cursor-title;
+                                color: TvTheme.text-primary;
+                                font-size: 30px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: "×\{root.click-count}";
+                                color: TvTheme.accent;
+                                font-size: 18px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Rectangle {
+                            vertical-stretch: 1;
+                            border-radius: 16px;
+                            border-width: (!root.rail-focused && root.content-focus-index == 0) ? 3px : 1px;
+                            border-color: (!root.rail-focused && root.content-focus-index == 0) ? TvTheme.focus-ring : TvTheme.border-color;
+                            background: TvTheme.window-bg;
+
+                            Rectangle {
+                                width: 26px;
+                                height: 26px;
+                                border-radius: 13px;
+                                background: TvTheme.accent;
+                                border-width: 3px;
+                                border-color: TvTheme.qr-paper;
+                                x: (parent.width - self.width) * root.cursor-x.clamp(0.0, 1.0);
+                                y: (parent.height - self.height) * root.cursor-y.clamp(0.0, 1.0);
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 16px;
+                            TvFocusButton {
+                                horizontal-stretch: 1;
+                                text: TvStrings.cursor-click-label;
+                                primary: true;
+                                focused: !root.rail-focused && root.content-focus-index == 0;
+                                clicked => { root.activate-action(0); }
+                            }
+                            TvFocusButton {
+                                horizontal-stretch: 1;
+                                text: TvStrings.cursor-speed-label + ": \{root.cursor-speed}x";
+                                focused: !root.rail-focused && root.content-focus-index == 1;
+                                clicked => { root.activate-action(1); }
+                            }
+                        }
+                    }
+
+                    // 3: Pairing (QR + 6-digit SAS)
+                    if root.active-surface == 3 : VerticalLayout {
+                        spacing: 22px;
+                        vertical-stretch: 1;
+
+                        Text {
+                            text: TvStrings.pairing-title;
+                            color: TvTheme.text-primary;
+                            font-size: 30px;
+                            font-weight: 700;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 32px;
+                            vertical-stretch: 1;
+
+                            Rectangle {
+                                width: 240px;
+                                height: 240px;
+                                border-radius: 14px;
+                                background: TvTheme.qr-paper;
+                                border-width: 2px;
+                                border-color: TvTheme.qr-border;
+
+                                HorizontalLayout {
+                                    padding: 14px;
+                                    Image {
+                                        width: 100%;
+                                        height: 100%;
+                                        source: root.qr-image;
+                                        image-fit: contain;
+                                        image-rendering: pixelated;
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 14px;
+                                alignment: center;
+
+                                Text {
+                                    text: TvStrings.sas-label;
+                                    color: TvTheme.text-muted;
+                                    font-size: 18px;
+                                }
+                                Text {
+                                    text: root.sas-code;
+                                    color: TvTheme.accent;
+                                    font-size: 52px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: root.paired-confirmed ? "Paired ✓" : "Waiting for confirmation";
+                                    color: root.paired-confirmed ? TvTheme.success : TvTheme.warning;
+                                    font-size: 18px;
+                                    font-weight: 600;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 16px;
+                            TvFocusButton {
+                                horizontal-stretch: 1;
+                                text: TvStrings.confirm-pair-label;
+                                primary: true;
+                                focused: !root.rail-focused && root.content-focus-index == 0;
+                                clicked => { root.activate-action(0); }
+                            }
+                            TvFocusButton {
+                                horizontal-stretch: 1;
+                                text: TvStrings.new-code-label;
+                                focused: !root.rail-focused && root.content-focus-index == 1;
+                                clicked => { root.activate-action(1); }
+                            }
+                        }
+                    }
+
+                    // 4: Settings (all 7 languages + Overscan)
+                    if root.active-surface == 4 : VerticalLayout {
+                        spacing: 18px;
+                        vertical-stretch: 1;
+
+                        Text {
+                            text: TvStrings.settings-title;
+                            color: TvTheme.text-primary;
+                            font-size: 30px;
+                            font-weight: 700;
+                        }
+
+                        Text {
+                            text: TvStrings.language-label;
+                            color: TvTheme.text-muted;
+                            font-size: 18px;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            TvFocusButton { horizontal-stretch: 1; text: "English"; primary: root.locale-index == 0; focused: !root.rail-focused && root.content-focus-index == 0 && root.locale-index == 0; clicked => { root.select-locale(0); } }
+                            TvFocusButton { horizontal-stretch: 1; text: "Deutsch"; primary: root.locale-index == 1; focused: !root.rail-focused && root.content-focus-index == 0 && root.locale-index == 1; clicked => { root.select-locale(1); } }
+                            TvFocusButton { horizontal-stretch: 1; text: "Español"; primary: root.locale-index == 2; focused: !root.rail-focused && root.content-focus-index == 0 && root.locale-index == 2; clicked => { root.select-locale(2); } }
+                            TvFocusButton { horizontal-stretch: 1; text: "PT-BR"; primary: root.locale-index == 3; focused: !root.rail-focused && root.content-focus-index == 0 && root.locale-index == 3; clicked => { root.select-locale(3); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            TvFocusButton { horizontal-stretch: 1; text: "Русский"; primary: root.locale-index == 4; focused: !root.rail-focused && root.content-focus-index == 0 && root.locale-index == 4; clicked => { root.select-locale(4); } }
+                            TvFocusButton { horizontal-stretch: 1; text: "Türkçe"; primary: root.locale-index == 5; focused: !root.rail-focused && root.content-focus-index == 0 && root.locale-index == 5; clicked => { root.select-locale(5); } }
+                            TvFocusButton { horizontal-stretch: 1; text: "简体中文"; primary: root.locale-index == 6; focused: !root.rail-focused && root.content-focus-index == 0 && root.locale-index == 6; clicked => { root.select-locale(6); } }
+                        }
+
+                        TvFocusButton {
+                            text: TvStrings.overscan-label + (root.overscan-safe ? ": ON" : ": OFF");
+                            focused: !root.rail-focused && root.content-focus-index == 1;
+                            clicked => { root.activate-action(1); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

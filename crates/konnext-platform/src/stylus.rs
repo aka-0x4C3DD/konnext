@@ -300,6 +300,16 @@ pub fn probe_stylus_support() -> StylusCapabilities {
             supports_eraser: true,
         }
     }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        StylusCapabilities {
+            backend_name: "mobile-touch".to_string(),
+            injection_ready: false,
+            pressure_levels: 0,
+            supports_tilt: false,
+            supports_eraser: false,
+        }
+    }
 }
 
 /// Connect the native OS stylus injector targeting `bounds`.
@@ -320,6 +330,11 @@ pub fn connect_default_stylus_injector(
     #[cfg(target_os = "macos")]
     {
         Ok(Box::new(macos::MacOsStylusInjector::new(bounds)))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        let _ = bounds;
+        Err(stylus_err("stylus injection is unsupported on this OS"))
     }
 }
 

@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use chacha20poly1305::ChaCha20Poly1305;
 use chacha20poly1305::aead::array::Array;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 use konnext_proto::APP_ID;
 use konnext_proto::message::MAX_CLIPBOARD_IMAGE_BYTES;
 use konnext_proto::screen::MAX_DISPLAY_DIMENSION;
@@ -376,28 +377,31 @@ fn load_or_create_keyring_or_fallback(
     profile: &str,
     fallback_dir: &Path,
 ) -> Result<Zeroizing<[u8; KEY_BYTES]>, PlatformError> {
-    let user = format!("clipboard-history-{profile}");
-    if crate::keystore::is_os_keyring_available()
-        && let Ok(entry) = keyring::Entry::new(APP_ID, &user)
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     {
-        match entry.get_password() {
-            Ok(raw) => match decode_hex_key(&raw) {
-                Ok(key) => return Ok(key),
+        let user = format!("clipboard-history-{profile}");
+        if crate::keystore::is_os_keyring_available()
+            && let Ok(entry) = keyring::Entry::new(APP_ID, &user)
+        {
+            match entry.get_password() {
+                Ok(raw) => match decode_hex_key(&raw) {
+                    Ok(key) => return Ok(key),
+                    Err(err) => {
+                        tracing::warn!("invalid keyring clipboard key, regenerating: {err}");
+                    }
+                },
+                Err(keyring::Error::NoEntry) => {
+                    let mut key = Zeroizing::new([0u8; KEY_BYTES]);
+                    fill_csprng(key.as_mut())?;
+                    let hex = encode_hex(&key);
+                    if entry.set_password(&hex).is_ok() {
+                        return Ok(key);
+                    }
+                    tracing::debug!("keyring unavailable on clipboard key write; using 0600 file");
+                }
                 Err(err) => {
-                    tracing::warn!("invalid keyring clipboard key, regenerating: {err}");
+                    tracing::debug!("keyring unavailable ({err}); using 0600 clipboard key file");
                 }
-            },
-            Err(keyring::Error::NoEntry) => {
-                let mut key = Zeroizing::new([0u8; KEY_BYTES]);
-                fill_csprng(key.as_mut())?;
-                let hex = encode_hex(&key);
-                if entry.set_password(&hex).is_ok() {
-                    return Ok(key);
-                }
-                tracing::debug!("keyring unavailable on clipboard key write; using 0600 file");
-            }
-            Err(err) => {
-                tracing::debug!("keyring unavailable ({err}); using 0600 clipboard key file");
             }
         }
     }

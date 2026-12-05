@@ -10,20 +10,31 @@ use crate::error::PlatformError;
 /// trash is usable on a headless box), the `FreeDesktop` Trash spec fallback
 /// into `$XDG_DATA_HOME/Trash` is used.
 pub fn move_to_trash(path: &Path) -> Result<(), PlatformError> {
-    match trash::delete(path) {
-        Ok(()) => Ok(()),
-        #[cfg(target_os = "linux")]
-        Err(first) => freedesktop::trash_into_home(path)
-            .map(|_| ())
-            .map_err(|fallback| {
-                PlatformError::Io(std::io::Error::other(format!(
-                    "OS trash failed ({first}); FreeDesktop fallback failed ({fallback})"
-                )))
-            }),
-        #[cfg(not(target_os = "linux"))]
-        Err(err) => Err(PlatformError::Io(std::io::Error::other(format!(
-            "OS trash failed: {err}"
-        )))),
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    {
+        match trash::delete(path) {
+            Ok(()) => Ok(()),
+            #[cfg(target_os = "linux")]
+            Err(first) => freedesktop::trash_into_home(path)
+                .map(|_| ())
+                .map_err(|fallback| {
+                    PlatformError::Io(std::io::Error::other(format!(
+                        "OS trash failed ({first}); FreeDesktop fallback failed ({fallback})"
+                    )))
+                }),
+            #[cfg(not(target_os = "linux"))]
+            Err(err) => Err(PlatformError::Io(std::io::Error::other(format!(
+                "OS trash failed: {err}"
+            )))),
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        let _ = path;
+        Err(PlatformError::Io(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "OS trash on mobile requires Android/iOS platform bridge",
+        )))
     }
 }
 

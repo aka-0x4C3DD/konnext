@@ -17,6 +17,14 @@ use crate::media::{
     MAX_CAMERA_DEVICES, MAX_MIXER_APPS, MixerAppEntry, MixerUpdateCommand, MprisControlCommand,
     MprisNowPlaying, VideoFrameMeta, VideoKeyframeRequest, VideoStreamConfig,
 };
+use crate::mobile::{
+    ApkPushOffer, CallActionCommand, CallLogEntry, CallStateEvent, LaunchPhoneAppCommand,
+    MAX_CALL_LOG_ENTRIES, MAX_PHONE_APPS, MAX_SMS_MESSAGES_PER_PAGE, MAX_SMS_THREADS_PER_PAGE,
+    MessagingAppReply, MobilePeerProfile, PhoneAppInfo, PhoneNetClose, PhoneNetData, PhoneNetOpen,
+    PhoneNetStatus, PhoneStorageSummary, PhoneTouchEvent, PhotoBackupDeltaRequest,
+    PhotoBackupManifest, PhotoGalleryPage, PhotoThumbnailChunk, SendSmsCommand, SmsMessageEntry,
+    SmsThreadSummary, UsbKeyboardHidEvent, WirelessDebugPairSpec,
+};
 use crate::offnet::{OffNetAuthConfirm, OffNetSpakeHello};
 use crate::screen::{
     AppWindowList, LaserAnnotationEvent, MoveWindowCommand, ScreenFrameMeta, ScreenStreamStart,
@@ -270,6 +278,30 @@ pub enum Envelope {
     NotificationInlineReply(NotificationInlineReply),
     NotificationProgressUpdate(NotificationProgressUpdate),
     DebugTelemetry(DebugTelemetrySnapshot),
+    // Phase 3: Mobile / TV Slint apps, Telephony, Photos, PhoneNet, Touch & USB HID
+    MobileProfile(MobilePeerProfile),
+    SmsThreads(Vec<SmsThreadSummary>),
+    SmsMessages(Vec<SmsMessageEntry>),
+    SendSms(SendSmsCommand),
+    MessagingAppReply(MessagingAppReply),
+    CallLogs(Vec<CallLogEntry>),
+    CallState(CallStateEvent),
+    CallAction(CallActionCommand),
+    PhotoGalleryPage(PhotoGalleryPage),
+    PhotoThumbnail(PhotoThumbnailChunk),
+    PhotoBackupManifest(PhotoBackupManifest),
+    PhotoBackupDelta(PhotoBackupDeltaRequest),
+    PhoneStorage(PhoneStorageSummary),
+    PhoneTouch(PhoneTouchEvent),
+    PhoneApps(Vec<PhoneAppInfo>),
+    LaunchPhoneApp(LaunchPhoneAppCommand),
+    ApkPushOffer(ApkPushOffer),
+    WirelessDebugPair(WirelessDebugPairSpec),
+    PhoneNetOpen(PhoneNetOpen),
+    PhoneNetData(PhoneNetData),
+    PhoneNetClose(PhoneNetClose),
+    PhoneNetStatus(PhoneNetStatus),
+    UsbKeyboardHid(UsbKeyboardHidEvent),
 }
 
 impl Envelope {
@@ -295,14 +327,17 @@ impl Envelope {
             | Self::OffNetAuthConfirm(_)
             | Self::PeerBattery(_)
             | Self::NotificationProgressUpdate(_)
-            | Self::DebugTelemetry(_) => None,
+            | Self::DebugTelemetry(_)
+            | Self::MobileProfile(_) => None,
             Self::Kvm(_)
             | Self::StylusInput(_)
             | Self::PortalReturnPolicy(_)
             | Self::TrackpadGesture(_)
             | Self::MediaKey(_)
             | Self::NotificationActionInvoke(_)
-            | Self::NotificationInlineReply(_) => Some(Capability::Kvm),
+            | Self::NotificationInlineReply(_)
+            | Self::PhoneTouch(_)
+            | Self::UsbKeyboardHid(_) => Some(Capability::Kvm),
             Self::ClipText { .. } | Self::ClipImageMeta { .. } | Self::ClipboardPngChunk(_) => {
                 Some(Capability::Clipboard)
             }
@@ -315,7 +350,13 @@ impl Envelope {
             | Self::DriveRequest(_)
             | Self::DriveConflict(_)
             | Self::MountOffer(_)
-            | Self::MountRevoke { .. } => Some(Capability::Files),
+            | Self::MountRevoke { .. }
+            | Self::PhotoGalleryPage(_)
+            | Self::PhotoThumbnail(_)
+            | Self::PhotoBackupManifest(_)
+            | Self::PhotoBackupDelta(_)
+            | Self::PhoneStorage(_)
+            | Self::ApkPushOffer(_) => Some(Capability::Files),
             Self::ScreenStreamStart(_)
             | Self::ScreenStreamStop(_)
             | Self::ScreenFrame(_)
@@ -326,7 +367,10 @@ impl Envelope {
             | Self::MoveWindow(_)
             | Self::VideoStreamStart(_)
             | Self::VideoFrame(_)
-            | Self::VideoKeyframeRequest(_) => Some(Capability::Screen),
+            | Self::VideoKeyframeRequest(_)
+            | Self::PhoneApps(_)
+            | Self::LaunchPhoneApp(_)
+            | Self::WirelessDebugPair(_) => Some(Capability::Screen),
             Self::AudioConfig(_)
             | Self::AudioPcm(_)
             | Self::MixerState(_)
@@ -342,6 +386,17 @@ impl Envelope {
             | Self::PtyInput(_)
             | Self::PtyResize(_)
             | Self::PtyClosed(_) => Some(Capability::Terminal),
+            Self::SmsThreads(_)
+            | Self::SmsMessages(_)
+            | Self::SendSms(_)
+            | Self::MessagingAppReply(_)
+            | Self::CallLogs(_)
+            | Self::CallState(_)
+            | Self::CallAction(_) => Some(Capability::Telephony),
+            Self::PhoneNetOpen(_)
+            | Self::PhoneNetData(_)
+            | Self::PhoneNetClose(_)
+            | Self::PhoneNetStatus(_) => Some(Capability::PhoneNet),
             Self::OverviewAction(action) => Some(action.required_capability()),
             Self::EdgeDragTransfer(drag) => Some(drag.required_capability()),
         }
@@ -382,10 +437,20 @@ impl Envelope {
                 | Self::EdgeDragTransfer(_)
                 | Self::NotificationActionInvoke(_)
                 | Self::NotificationInlineReply(_)
+                | Self::SendSms(_)
+                | Self::MessagingAppReply(_)
+                | Self::CallAction(_)
+                | Self::PhotoBackupDelta(_)
+                | Self::PhoneTouch(_)
+                | Self::LaunchPhoneApp(_)
+                | Self::ApkPushOffer(_)
+                | Self::WirelessDebugPair(_)
+                | Self::PhoneNetOpen(_)
+                | Self::UsbKeyboardHid(_)
         )
     }
 
-    /// Bounds-check Phase 2 and Phase 2.5 payloads; run on both encode and decode.
+    /// Bounds-check Phase 2, Phase 2.5, and Phase 3 payloads; run on both encode and decode.
     pub fn validate(&self) -> Result<(), ProtoError> {
         match self {
             Self::ScreenStreamStart(m) => m.validate(),
@@ -434,6 +499,47 @@ impl Envelope {
             Self::NotificationInlineReply(m) => m.validate(),
             Self::NotificationProgressUpdate(m) => m.validate(),
             Self::DebugTelemetry(m) => m.validate(),
+            Self::MobileProfile(m) => m.validate(),
+            Self::SmsThreads(v) => {
+                check(
+                    v.len() <= MAX_SMS_THREADS_PER_PAGE,
+                    "too many SMS threads in page",
+                )?;
+                v.iter().try_for_each(SmsThreadSummary::validate)
+            }
+            Self::SmsMessages(v) => {
+                check(
+                    v.len() <= MAX_SMS_MESSAGES_PER_PAGE,
+                    "too many SMS messages in page",
+                )?;
+                v.iter().try_for_each(SmsMessageEntry::validate)
+            }
+            Self::SendSms(m) => m.validate(),
+            Self::MessagingAppReply(m) => m.validate(),
+            Self::CallLogs(v) => {
+                check(v.len() <= MAX_CALL_LOG_ENTRIES, "too many call log entries")?;
+                v.iter().try_for_each(CallLogEntry::validate)
+            }
+            Self::CallState(m) => m.validate(),
+            Self::CallAction(m) => m.validate(),
+            Self::PhotoGalleryPage(m) => m.validate(),
+            Self::PhotoThumbnail(m) => m.validate(),
+            Self::PhotoBackupManifest(m) => m.validate(),
+            Self::PhotoBackupDelta(m) => m.validate(),
+            Self::PhoneStorage(m) => m.validate(),
+            Self::PhoneTouch(m) => m.validate(),
+            Self::PhoneApps(v) => {
+                check(v.len() <= MAX_PHONE_APPS, "too many phone apps")?;
+                v.iter().try_for_each(PhoneAppInfo::validate)
+            }
+            Self::LaunchPhoneApp(m) => m.validate(),
+            Self::ApkPushOffer(m) => m.validate(),
+            Self::WirelessDebugPair(m) => m.validate(),
+            Self::PhoneNetOpen(m) => m.validate(),
+            Self::PhoneNetData(m) => m.validate(),
+            Self::PhoneNetClose(m) => m.validate(),
+            Self::PhoneNetStatus(m) => m.validate(),
+            Self::UsbKeyboardHid(m) => m.validate(),
             _ => Ok(()),
         }
     }

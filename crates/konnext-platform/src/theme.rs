@@ -75,6 +75,7 @@ fn parse_rgb_csv(s: &str) -> Option<Rgb> {
 
 #[cfg_attr(not(target_os = "linux"), allow(clippy::unused_async))]
 pub async fn detect_desktop_theme() -> DetectedTheme {
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     let fallback_mode = match dark_light::detect() {
         Ok(dark_light::Mode::Dark) => ColorMode::Dark,
         _ => ColorMode::Light,
@@ -99,6 +100,15 @@ pub async fn detect_desktop_theme() -> DetectedTheme {
         DetectedTheme {
             style: DesktopStyle::MacOsHig,
             mode: fallback_mode,
+            accent: None,
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        DetectedTheme {
+            style: DesktopStyle::GnomeAdwaita,
+            mode: ColorMode::Light,
             accent: None,
         }
     }

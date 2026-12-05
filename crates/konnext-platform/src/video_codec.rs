@@ -15,6 +15,7 @@ use konnext_proto::media::{
     VideoKeyframeRequest, VideoStreamConfig, negotiate_video_codec,
 };
 use konnext_proto::screen::MAX_FRAME_PAYLOAD_BYTES;
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 use openh264::formats::{RgbaSliceU8, YUVBuffer, YUVSource};
 use uuid::Uuid;
 
@@ -25,6 +26,7 @@ use crate::screen_capture::CapturedFrame;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 pub mod software;
 #[cfg(target_os = "windows")]
 pub mod windows;
@@ -220,15 +222,60 @@ pub fn rgba8_to_i420(width: u32, height: u32, rgba: &[u8]) -> Result<I420Frame, 
             rgba.len()
         )));
     }
-    let slice = RgbaSliceU8::new(rgba, (w, h));
-    let yuv = YUVBuffer::from_rgba8_source(slice);
-    Ok(I420Frame {
-        width,
-        height,
-        y: yuv.y().to_vec(),
-        u: yuv.u().to_vec(),
-        v: yuv.v().to_vec(),
-    })
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    {
+        let slice = RgbaSliceU8::new(rgba, (w, h));
+        let yuv = YUVBuffer::from_rgba8_source(slice);
+        Ok(I420Frame {
+            width,
+            height,
+            y: yuv.y().to_vec(),
+            u: yuv.u().to_vec(),
+            v: yuv.v().to_vec(),
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        let mut y = Vec::with_capacity(w * h);
+        let mut u = Vec::with_capacity((w * h) / 4);
+        let mut v = Vec::with_capacity((w * h) / 4);
+        for row in 0..h {
+            let row_slice = &rgba[row * w * 4..(row + 1) * w * 4];
+            for px in row_slice.chunks_exact(4) {
+                let (r, g, b) = (i32::from(px[0]), i32::from(px[1]), i32::from(px[2]));
+                let y_val = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+                y.push(u8::try_from(y_val.clamp(0, 255)).unwrap_or(u8::MAX));
+            }
+        }
+        for row in (0..h).step_by(2) {
+            let row0 = &rgba[row * w * 4..(row + 1) * w * 4];
+            let row1 = &rgba[(row + 1) * w * 4..(row + 2) * w * 4];
+            for col in (0..w).step_by(2) {
+                let mut sum_r = 0i32;
+                let mut sum_g = 0i32;
+                let mut sum_b = 0i32;
+                for src in [&row0[col * 4..col * 4 + 8], &row1[col * 4..col * 4 + 8]] {
+                    for px in src.chunks_exact(4) {
+                        sum_r += i32::from(px[0]);
+                        sum_g += i32::from(px[1]);
+                        sum_b += i32::from(px[2]);
+                    }
+                }
+                let (r, g, b) = ((sum_r + 2) / 4, (sum_g + 2) / 4, (sum_b + 2) / 4);
+                let cb = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+                let cr = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+                u.push(u8::try_from(cb.clamp(0, 255)).unwrap_or(u8::MAX));
+                v.push(u8::try_from(cr.clamp(0, 255)).unwrap_or(u8::MAX));
+            }
+        }
+        Ok(I420Frame {
+            width,
+            height,
+            y,
+            u,
+            v,
+        })
+    }
 }
 
 /// Convert planar `I420` (`BT.601` limited range) to tightly packed `RGBA8` with opaque alpha.
@@ -512,14 +559,29 @@ pub fn probe_codec_capabilities() -> CodecCapabilities {
         }
     }
 
-    CodecCapabilities {
-        backend: VideoCodecBackendKind::OpenH264Software,
-        backend_name: "openh264-0.9.10".to_string(),
-        hardware_accelerated: false,
-        supported_codecs: vec![VideoCodec::H264, VideoCodec::RawRgba8],
-        max_width: 3840,
-        max_height: 2160,
-        active_encoders: vec!["openh264-0.9.10".to_string()],
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    {
+        CodecCapabilities {
+            backend: VideoCodecBackendKind::OpenH264Software,
+            backend_name: "openh264-0.9.10".to_string(),
+            hardware_accelerated: false,
+            supported_codecs: vec![VideoCodec::H264, VideoCodec::RawRgba8],
+            max_width: 3840,
+            max_height: 2160,
+            active_encoders: vec!["openh264-0.9.10".to_string()],
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        CodecCapabilities {
+            backend: VideoCodecBackendKind::RawPassthrough,
+            backend_name: "raw-rgba8".to_string(),
+            hardware_accelerated: false,
+            supported_codecs: vec![VideoCodec::RawRgba8],
+            max_width: 3840,
+            max_height: 2160,
+            active_encoders: vec!["raw-rgba8".to_string()],
+        }
     }
 }
 
@@ -609,6 +671,7 @@ pub fn verify_video_frame(meta: &VideoFrameMeta, payload: &[u8]) -> bool {
 }
 
 enum EncoderInner {
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     OpenH264(Box<software::OpenH264Encoder>),
     Raw,
     #[cfg(target_os = "linux")]
@@ -679,22 +742,34 @@ impl VideoEncoder {
         max_fps: u8,
         prefer_hardware: bool,
     ) -> Result<EncoderInner, PlatformError> {
-        if prefer_hardware {
-            #[cfg(target_os = "macos")]
-            if let Ok(vt) = macos::VideoToolboxEncoder::new(VideoCodec::H264, mode, max_fps) {
-                return Ok(EncoderInner::VideoToolbox(vt));
+        let _ = (mode, max_fps, prefer_hardware);
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        {
+            if prefer_hardware {
+                #[cfg(target_os = "macos")]
+                if let Ok(vt) = macos::VideoToolboxEncoder::new(VideoCodec::H264, mode, max_fps) {
+                    return Ok(EncoderInner::VideoToolbox(vt));
+                }
+                #[cfg(target_os = "windows")]
+                if let Ok(mf) =
+                    windows::MediaFoundationEncoder::new(VideoCodec::H264, mode, max_fps)
+                {
+                    return Ok(EncoderInner::MediaFoundation(mf));
+                }
+                // Note: Linux VA-API CLI `ffmpeg` buffers one frame in streaming pipes, so default
+                // synchronous H.264 uses in-process `openh264` while `linux::VaApiEncoder` remains
+                // directly available for VA-API H.264/HEVC pipelines.
             }
-            #[cfg(target_os = "windows")]
-            if let Ok(mf) = windows::MediaFoundationEncoder::new(VideoCodec::H264, mode, max_fps) {
-                return Ok(EncoderInner::MediaFoundation(mf));
-            }
-            // Note: Linux VA-API CLI `ffmpeg` buffers one frame in streaming pipes, so default
-            // synchronous H.264 uses in-process `openh264` while `linux::VaApiEncoder` remains
-            // directly available for VA-API H.264/HEVC pipelines.
+            Ok(EncoderInner::OpenH264(Box::new(
+                software::OpenH264Encoder::new(mode, max_fps)?,
+            )))
         }
-        Ok(EncoderInner::OpenH264(Box::new(
-            software::OpenH264Encoder::new(mode, max_fps)?,
-        )))
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        {
+            Err(codec_err(
+                "H.264 software encoding requires desktop openh264 or mobile MediaCodec/VideoToolbox bridge",
+            ))
+        }
     }
 
     fn open_hevc(mode: StreamPlaybackMode, max_fps: u8) -> Result<EncoderInner, PlatformError> {
@@ -721,6 +796,12 @@ impl VideoEncoder {
                 max_fps,
             )?))
         }
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        {
+            Err(codec_err(
+                "HEVC encoding requires desktop VA-API/MediaFoundation/VideoToolbox or mobile native bridge",
+            ))
+        }
     }
 
     #[must_use]
@@ -736,6 +817,7 @@ impl VideoEncoder {
     #[must_use]
     pub const fn backend_kind(&self) -> VideoCodecBackendKind {
         match &self.inner {
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             EncoderInner::OpenH264(_) => VideoCodecBackendKind::OpenH264Software,
             EncoderInner::Raw => VideoCodecBackendKind::RawPassthrough,
             #[cfg(target_os = "linux")]
@@ -750,6 +832,7 @@ impl VideoEncoder {
     #[must_use]
     pub fn active_backend_name(&self) -> &str {
         match &self.inner {
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             EncoderInner::OpenH264(enc) => enc.backend_name(),
             EncoderInner::Raw => "raw-rgba8",
             #[cfg(target_os = "linux")]
@@ -765,6 +848,7 @@ impl VideoEncoder {
     pub fn set_playback_mode(&mut self, mode: StreamPlaybackMode) {
         self.mode = mode;
         match &mut self.inner {
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             EncoderInner::OpenH264(enc) => enc.set_playback_mode(mode),
             EncoderInner::Raw => {}
             #[cfg(target_os = "linux")]
@@ -779,6 +863,7 @@ impl VideoEncoder {
     /// Request an immediate IDR keyframe on the next encoded frame.
     pub fn force_keyframe(&mut self) {
         match &mut self.inner {
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             EncoderInner::OpenH264(enc) => enc.force_keyframe(),
             EncoderInner::Raw => {}
             #[cfg(target_os = "linux")]
@@ -804,7 +889,9 @@ impl VideoEncoder {
         rgba: &[u8],
         timestamp_ms: u64,
     ) -> Result<EncodedVideoPacket, PlatformError> {
+        let _ = timestamp_ms;
         match &mut self.inner {
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             EncoderInner::OpenH264(enc) => enc.encode_rgba8(width, height, rgba, timestamp_ms),
             EncoderInner::Raw => {
                 let (w, h) = validate_even_dimensions(width, height)?;
@@ -849,6 +936,7 @@ impl VideoEncoder {
 }
 
 enum DecoderInner {
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     OpenH264(Box<software::OpenH264Decoder>),
     Raw,
     #[cfg(target_os = "linux")]
@@ -898,19 +986,29 @@ impl VideoDecoder {
     }
 
     fn open_h264(prefer_hardware: bool) -> Result<DecoderInner, PlatformError> {
-        if prefer_hardware {
-            #[cfg(target_os = "macos")]
-            if let Ok(vt) = macos::VideoToolboxDecoder::new(VideoCodec::H264) {
-                return Ok(DecoderInner::VideoToolbox(vt));
+        let _ = prefer_hardware;
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        {
+            if prefer_hardware {
+                #[cfg(target_os = "macos")]
+                if let Ok(vt) = macos::VideoToolboxDecoder::new(VideoCodec::H264) {
+                    return Ok(DecoderInner::VideoToolbox(vt));
+                }
+                #[cfg(target_os = "windows")]
+                if let Ok(mf) = windows::MediaFoundationDecoder::new(VideoCodec::H264) {
+                    return Ok(DecoderInner::MediaFoundation(mf));
+                }
             }
-            #[cfg(target_os = "windows")]
-            if let Ok(mf) = windows::MediaFoundationDecoder::new(VideoCodec::H264) {
-                return Ok(DecoderInner::MediaFoundation(mf));
-            }
+            Ok(DecoderInner::OpenH264(Box::new(
+                software::OpenH264Decoder::new()?,
+            )))
         }
-        Ok(DecoderInner::OpenH264(Box::new(
-            software::OpenH264Decoder::new()?,
-        )))
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        {
+            Err(codec_err(
+                "H.264 software decoding requires desktop openh264 or mobile MediaCodec/VideoToolbox bridge",
+            ))
+        }
     }
 
     fn open_hevc() -> Result<DecoderInner, PlatformError> {
@@ -932,6 +1030,12 @@ impl VideoDecoder {
                 VideoCodec::Hevc,
             )?))
         }
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        {
+            Err(codec_err(
+                "HEVC decoding requires desktop VA-API/MediaFoundation/VideoToolbox or mobile native bridge",
+            ))
+        }
     }
 
     #[must_use]
@@ -942,6 +1046,7 @@ impl VideoDecoder {
     #[must_use]
     pub const fn backend_kind(&self) -> VideoCodecBackendKind {
         match &self.inner {
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             DecoderInner::OpenH264(_) => VideoCodecBackendKind::OpenH264Software,
             DecoderInner::Raw => VideoCodecBackendKind::RawPassthrough,
             #[cfg(target_os = "linux")]
@@ -956,6 +1061,7 @@ impl VideoDecoder {
     #[must_use]
     pub fn active_backend_name(&self) -> &str {
         match &self.inner {
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             DecoderInner::OpenH264(dec) => dec.backend_name(),
             DecoderInner::Raw => "raw-rgba8",
             #[cfg(target_os = "linux")]
@@ -978,6 +1084,7 @@ impl VideoDecoder {
             return Err(codec_err("empty video payload"));
         }
         match &mut self.inner {
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             DecoderInner::OpenH264(dec) => dec.decode(payload),
             DecoderInner::Raw => {
                 let (w, h) = validate_even_dimensions(width, height)?;

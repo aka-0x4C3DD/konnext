@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 use std::process::{Command, Stdio};
 
 use crate::error::PlatformError;
@@ -80,18 +81,28 @@ pub fn open_konnext_github_url(url: &str) -> Result<(), PlatformError> {
 }
 
 fn spawn_os_open(arg: &std::ffi::OsStr) -> Result<(), PlatformError> {
-    #[cfg(target_os = "linux")]
-    let program = "xdg-open";
-    #[cfg(target_os = "macos")]
-    let program = "open";
-    #[cfg(target_os = "windows")]
-    let program = "explorer.exe";
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    {
+        #[cfg(target_os = "linux")]
+        let program = "xdg-open";
+        #[cfg(target_os = "macos")]
+        let program = "open";
+        #[cfg(target_os = "windows")]
+        let program = "explorer.exe";
 
-    Command::new(program)
-        .arg(arg)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    Ok(())
+        Command::new(program)
+            .arg(arg)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        let _ = arg;
+        Err(PlatformError::SingleInstance(
+            "OS launcher requires Android/iOS platform bridge".into(),
+        ))
+    }
 }

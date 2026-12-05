@@ -1,5 +1,7 @@
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 use tokio::sync::mpsc;
 
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 use crate::error::PlatformError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,13 +27,19 @@ pub async fn is_tray_available() -> bool {
         proxy.name_has_owner(name).await.unwrap_or(false)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
         true
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        false
     }
 }
 
 pub fn send_notification(summary: &str, body: &str) {
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     if let Err(err) = notify_rust::Notification::new()
         .appname("Konnext")
         .summary(summary)
@@ -39,6 +47,11 @@ pub fn send_notification(summary: &str, body: &str) {
         .show()
     {
         tracing::debug!("desktop notification skipped: {err}");
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        let _ = body;
+        tracing::debug!("mobile notification deferred to OS bridge: {summary}");
     }
 }
 
@@ -119,11 +132,11 @@ pub async fn spawn_tray()
     Ok((KonnextTrayHandle { _handle: handle }, rx))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 #[derive(Debug, Default)]
 pub struct KonnextTrayHandle;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub fn spawn_desktop_tray()
 -> Result<(KonnextTrayHandle, mpsc::UnboundedReceiver<TrayCommand>), PlatformError> {
     use std::cell::RefCell;

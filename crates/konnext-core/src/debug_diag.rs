@@ -270,6 +270,10 @@ pub const fn default_kvm_backend_label() -> &'static str {
         "Win32 SendInput + RawInput"
     } else if cfg!(target_os = "macos") {
         "macOS CGEvent + HID"
+    } else if cfg!(target_os = "android") {
+        "Android Accessibility + Touch/HID bridge"
+    } else if cfg!(target_os = "ios") {
+        "iOS Touch + BLE HID bridge"
     } else {
         "Wayland XDG InputCapture/EIS + X11 XTest"
     }

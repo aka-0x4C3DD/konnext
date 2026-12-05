@@ -116,6 +116,13 @@ fn capture_region(x: i32, y: i32, w: u32, h: u32) -> Result<CapturedFrame, Platf
     return windows::capture_region(x, y, w, h);
     #[cfg(target_os = "macos")]
     return macos::capture_region(x, y, w, h);
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        let _ = (x, y, w, h);
+        Err(capture_err(
+            "desktop screen capture is unsupported on this OS",
+        ))
+    }
 }
 
 fn capture_window(window_id: u64) -> Result<CapturedFrame, PlatformError> {
@@ -125,4 +132,9 @@ fn capture_window(window_id: u64) -> Result<CapturedFrame, PlatformError> {
     return windows::capture_window(window_id);
     #[cfg(target_os = "macos")]
     return macos::capture_window(window_id);
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        let _ = window_id;
+        Err(capture_err("window capture is unsupported on this OS"))
+    }
 }

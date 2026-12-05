@@ -1,0 +1,26 @@
+[package]
+name = "konnext-mobile-bridge"
+description = "Android Kotlin/JNI and iOS Swift/UniFFI OS bridge for Konnext"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+jni.workspace = true
+uniffi.workspace = true
+
+[features]
+bindgen-cli = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+required-features = ["bindgen-cli"]
+
+[lints]
+workspace = true

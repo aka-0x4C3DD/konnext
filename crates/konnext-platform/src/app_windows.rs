@@ -61,6 +61,10 @@ pub fn list_windows() -> Result<Vec<AppWindowInfo>, PlatformError> {
     return windows::list_windows();
     #[cfg(target_os = "macos")]
     return macos::list_windows();
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    Err(window_err(
+        "top-level window enumeration is unsupported on this OS",
+    ))
 }
 
 /// Move a window onto `target_monitor_id` at offset (`x`, `y`) from that monitor's origin.
@@ -84,4 +88,9 @@ pub fn move_window(cmd: &MoveWindowCommand) -> Result<(), PlatformError> {
     return windows::move_window_to(cmd.window_id, abs_x, abs_y);
     #[cfg(target_os = "macos")]
     return macos::move_window_to(cmd.window_id, abs_x, abs_y);
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        let _ = (abs_x, abs_y);
+        Err(window_err("window movement is unsupported on this OS"))
+    }
 }

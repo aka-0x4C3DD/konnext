@@ -1,0 +1,20 @@
+[package]
+name = "konnext-mobile"
+description = "Konnext mobile application UI (Slint Material 3 / Cupertino)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+slint.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true
+
+[dev-dependencies]
+i-slint-backend-testing.workspace = true
+
+[lints]
+workspace = true

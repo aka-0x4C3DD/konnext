@@ -25,6 +25,14 @@ use konnext_proto::message::{
     MAX_DROP_FILE_BYTES, MAX_DROP_TEXT_BYTES, PeerOs, ScreenEdge, StylusSample, decode_datagram,
     decode_envelope, encode_datagram, encode_envelope,
 };
+use konnext_proto::mobile::{
+    ApkPushOffer, CallActionCommand, CallDirection, CallLogEntry, CallState, CallStateEvent,
+    LaunchPhoneAppCommand, MessagingAppReply, MobileApkFlavor, MobilePeerProfile, PhoneAppInfo,
+    PhoneNetClose, PhoneNetData, PhoneNetOpen, PhoneNetProtocol, PhoneNetStatus,
+    PhoneStorageSummary, PhoneTouchEvent, PhotoBackupDeltaRequest, PhotoBackupManifest,
+    PhotoGalleryPage, PhotoItemMeta, PhotoThumbnailChunk, SendSmsCommand, SmsMessageEntry,
+    SmsThreadSummary, UsbKeyboardHidEvent, WirelessDebugPairSpec,
+};
 use konnext_proto::offnet::{OffNetAuthConfirm, OffNetSpakeHello, TransportKind};
 use konnext_proto::pairing::{PairQrPayload, SpakePairing, generate_sas_code};
 use konnext_proto::screen::{
@@ -930,6 +938,281 @@ fn p25_notification_debug_samples() -> Vec<Sample> {
     ]
 }
 
+fn p3_mobile_samples() -> Vec<Sample> {
+    [
+        p3_telephony_profile_samples(),
+        p3_photo_apps_samples(),
+        p3_net_hid_samples(),
+    ]
+    .concat()
+}
+
+fn p3_telephony_profile_samples() -> Vec<Sample> {
+    let tel = Some(Capability::Telephony);
+    vec![
+        (
+            Envelope::MobileProfile(MobilePeerProfile {
+                flavor: MobileApkFlavor::Standard,
+                battery_percent: 80,
+                charging: false,
+                cellular_active: true,
+                wifi_ssid_present: true,
+                phone_to_phone_ready: true,
+            }),
+            None,
+            false,
+        ),
+        (
+            Envelope::SmsThreads(vec![SmsThreadSummary {
+                thread_id: "t1".into(),
+                contact_name: "Alice".into(),
+                address: "+1555".into(),
+                snippet: "hi".into(),
+                timestamp_ms: 1,
+                unread_count: 1,
+            }]),
+            tel,
+            false,
+        ),
+        (
+            Envelope::SmsMessages(vec![SmsMessageEntry {
+                message_id: "m1".into(),
+                thread_id: "t1".into(),
+                sender: "+1555".into(),
+                body: "hi".into(),
+                timestamp_ms: 1,
+                outgoing: false,
+                is_mms: false,
+            }]),
+            tel,
+            false,
+        ),
+        (
+            Envelope::SendSms(SendSmsCommand {
+                request_id: SID,
+                thread_id: Some("t1".into()),
+                recipient: "+1555".into(),
+                body: "ok".into(),
+            }),
+            tel,
+            true,
+        ),
+        (
+            Envelope::MessagingAppReply(MessagingAppReply {
+                package_name: "com.whatsapp".into(),
+                notification_key: "k1".into(),
+                reply_text: "ok".into(),
+            }),
+            tel,
+            true,
+        ),
+        (
+            Envelope::CallLogs(vec![CallLogEntry {
+                call_id: "c1".into(),
+                number: "+1555".into(),
+                display_name: "Alice".into(),
+                direction: CallDirection::Incoming,
+                timestamp_ms: 1,
+                duration_secs: 5,
+            }]),
+            tel,
+            false,
+        ),
+        (
+            Envelope::CallState(CallStateEvent {
+                call_id: "c1".into(),
+                state: CallState::Ringing,
+                number: "+1555".into(),
+                display_name: "Alice".into(),
+                bluetooth_hfp_active: false,
+                auto_pause_media: true,
+                timestamp_ms: 1,
+            }),
+            tel,
+            false,
+        ),
+        (
+            Envelope::CallAction(CallActionCommand::Answer {
+                call_id: "c1".into(),
+            }),
+            tel,
+            true,
+        ),
+    ]
+}
+
+fn p3_photo_apps_samples() -> Vec<Sample> {
+    let files = Some(Capability::Files);
+    let kvm = Some(Capability::Kvm);
+    let screen = Some(Capability::Screen);
+    let photo = PhotoItemMeta {
+        id: "p1".into(),
+        album: "Camera".into(),
+        filename: "p1.jpg".into(),
+        width: 100,
+        height: 100,
+        timestamp_ms: 1,
+        size: 1024,
+        blake3_hash: hash(),
+    };
+    vec![
+        (
+            Envelope::PhotoGalleryPage(PhotoGalleryPage {
+                album: Some("Camera".into()),
+                page: 0,
+                has_more: false,
+                items: vec![photo.clone()],
+            }),
+            files,
+            false,
+        ),
+        (
+            Envelope::PhotoThumbnail(PhotoThumbnailChunk {
+                photo_id: "p1".into(),
+                width: 64,
+                height: 64,
+                chunk_index: 0,
+                total_chunks: 1,
+                data: vec![1, 2, 3],
+                blake3_hash: hash(),
+            }),
+            files,
+            false,
+        ),
+        (
+            Envelope::PhotoBackupManifest(PhotoBackupManifest {
+                album: "Camera".into(),
+                part: 0,
+                last: true,
+                items: vec![photo],
+            }),
+            files,
+            false,
+        ),
+        (
+            Envelope::PhotoBackupDelta(PhotoBackupDeltaRequest {
+                album: "Camera".into(),
+                missing_photo_ids: vec!["p1".into()],
+                transfer_id: SID,
+            }),
+            files,
+            true,
+        ),
+        (
+            Envelope::PhoneStorage(PhoneStorageSummary {
+                total_bytes: 1000,
+                available_bytes: 500,
+                quiet_auto_mount_ready: true,
+            }),
+            files,
+            false,
+        ),
+        (
+            Envelope::PhoneTouch(PhoneTouchEvent::Tap {
+                x_norm: 0.5,
+                y_norm: 0.5,
+            }),
+            kvm,
+            true,
+        ),
+        (
+            Envelope::PhoneApps(vec![PhoneAppInfo {
+                package_name: "org.konnext.Konnext".into(),
+                display_name: "Konnext".into(),
+                version_name: "0.1.0".into(),
+                launchable: true,
+            }]),
+            screen,
+            false,
+        ),
+    ]
+}
+
+fn p3_net_hid_samples() -> Vec<Sample> {
+    let pnet = Some(Capability::PhoneNet);
+    let files = Some(Capability::Files);
+    let kvm = Some(Capability::Kvm);
+    let screen = Some(Capability::Screen);
+    vec![
+        (
+            Envelope::LaunchPhoneApp(LaunchPhoneAppCommand {
+                package_name: "org.konnext.Konnext".into(),
+                target_display_id: None,
+            }),
+            screen,
+            true,
+        ),
+        (
+            Envelope::ApkPushOffer(ApkPushOffer {
+                package_name: "org.konnext.Konnext".into(),
+                version_name: "0.1.0".into(),
+                size: 1024,
+                blake3_hash: hash(),
+            }),
+            files,
+            true,
+        ),
+        (
+            Envelope::WirelessDebugPair(WirelessDebugPairSpec {
+                host: "192.168.1.50".into(),
+                port: 5555,
+                pairing_port: None,
+                service_name: "adb-phone".into(),
+            }),
+            screen,
+            true,
+        ),
+        (
+            Envelope::PhoneNetOpen(PhoneNetOpen {
+                stream_id: SID,
+                protocol: PhoneNetProtocol::Tcp,
+                target_host: "example.org".into(),
+                target_port: 443,
+            }),
+            pnet,
+            true,
+        ),
+        (
+            Envelope::PhoneNetData(PhoneNetData {
+                stream_id: SID,
+                seq: 1,
+                data: vec![1, 2],
+            }),
+            pnet,
+            false,
+        ),
+        (
+            Envelope::PhoneNetClose(PhoneNetClose {
+                stream_id: SID,
+                reason: None,
+            }),
+            pnet,
+            false,
+        ),
+        (
+            Envelope::PhoneNetStatus(PhoneNetStatus {
+                active: true,
+                cellular_connected: true,
+                active_tunnels: 1,
+                bytes_tx: 10,
+                bytes_rx: 20,
+            }),
+            pnet,
+            false,
+        ),
+        (
+            Envelope::UsbKeyboardHid(UsbKeyboardHidEvent {
+                hid_usage: 0x04,
+                modifiers: 0,
+                pressed: true,
+                iso_layout: "en-US".into(),
+            }),
+            kvm,
+            true,
+        ),
+    ]
+}
+
 fn all_samples() -> Vec<Sample> {
     [
         core_samples(),
@@ -942,6 +1225,7 @@ fn all_samples() -> Vec<Sample> {
         p25_media_offnet_samples(),
         p25_desktop_deep_samples(),
         p25_notification_debug_samples(),
+        p3_mobile_samples(),
     ]
     .concat()
 }

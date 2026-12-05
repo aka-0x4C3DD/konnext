@@ -4,6 +4,7 @@ pub mod error;
 pub mod identity;
 pub mod media;
 pub mod message;
+pub mod mobile;
 pub mod offnet;
 pub mod pairing;
 pub mod screen;
@@ -30,6 +31,8 @@ pub enum Capability {
     Power = 1 << 6,
     Unlock = 1 << 7,
     Terminal = 1 << 8,
+    Telephony = 1 << 9,
+    PhoneNet = 1 << 10,
 }
 
 const KNOWN_CAPABILITY_MASK: u16 = (Capability::Kvm as u16)
@@ -40,7 +43,9 @@ const KNOWN_CAPABILITY_MASK: u16 = (Capability::Kvm as u16)
     | (Capability::Camera as u16)
     | (Capability::Power as u16)
     | (Capability::Unlock as u16)
-    | (Capability::Terminal as u16);
+    | (Capability::Terminal as u16)
+    | (Capability::Telephony as u16)
+    | (Capability::PhoneNet as u16);
 
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error("peer lacks required capability: {0:?}")]
@@ -130,7 +135,9 @@ mod tests {
         let masked = CapabilitySet::from_bits_truncate(0xFFFF);
         assert!(masked.contains(Capability::Unlock));
         assert!(masked.contains(Capability::Terminal));
-        assert_eq!(masked, CapabilitySet::from_bits_truncate(0x01FF));
+        assert!(masked.contains(Capability::Telephony));
+        assert!(masked.contains(Capability::PhoneNet));
+        assert_eq!(masked, CapabilitySet::from_bits_truncate(0x07FF));
 
         let mut caps = CapabilitySet::empty();
         caps.grant(Capability::Files);

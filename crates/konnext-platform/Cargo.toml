@@ -13,24 +13,27 @@ tokio.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 zeroize.workspace = true
-trash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
 rustls-native-certs.workspace = true
 directories = "6.0"
+blake3.workspace = true
+uuid.workspace = true
+chacha20poly1305.workspace = true
+png.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))'.dependencies]
+trash.workspace = true
 keyring = "4.2"
 rfd = "0.18"
 dark-light = "3.0"
 portable-pty.workspace = true
 cpal.workspace = true
 gilrs.workspace = true
-blake3.workspace = true
-uuid.workspace = true
 openh264.workspace = true
-chacha20poly1305.workspace = true
-png.workspace = true
+notify-rust = "4.19"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 fuser.workspace = true
@@ -43,11 +46,9 @@ libc = "0.2"
 ksni = { version = "0.3", default-features = false, features = ["async-io"] }
 reis = { version = "0.7", features = ["tokio"] }
 x11rb = { version = "0.14", features = ["xtest", "xinput", "randr"] }
-notify-rust = "4.19"
 
-[target.'cfg(not(target_os = "linux"))'.dependencies]
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 arboard = "3.7"
-notify-rust = "4.19"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.101", features = [

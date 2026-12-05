@@ -749,6 +749,8 @@ impl ShellHookDriver for UserSpaceShellHookDriver {
                 "Finder Quick Action"
             } else if cfg!(target_os = "windows") {
                 "Explorer Context Menu"
+            } else if cfg!(any(target_os = "android", target_os = "ios")) {
+                "Mobile Share Sheet"
             } else {
                 "Nautilus / Dolphin Context Hook"
             }
@@ -1023,6 +1025,8 @@ impl PlatformShellHookDriver {
             "Finder Quick Action"
         } else if cfg!(target_os = "windows") {
             "Explorer Context Menu"
+        } else if cfg!(any(target_os = "android", target_os = "ios")) {
+            "Mobile Share Sheet"
         } else {
             "Dolphin + Nautilus Context Hook"
         }

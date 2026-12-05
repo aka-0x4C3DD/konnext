@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::Path;
 
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 use konnext_proto::APP_ID;
 use konnext_proto::identity::DeviceIdentity;
 use zeroize::Zeroizing;
@@ -37,7 +38,7 @@ pub(crate) fn is_os_keyring_available() -> bool {
     .unwrap_or(false)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 pub(crate) const fn is_os_keyring_available() -> bool {
     true
 }
@@ -48,6 +49,7 @@ impl IdentityKeystore {
         common_name: &str,
         fallback_dir: &Path,
     ) -> Result<DeviceIdentity, PlatformError> {
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         if is_os_keyring_available()
             && let Ok(entry) = keyring::Entry::new(APP_ID, profile)
         {

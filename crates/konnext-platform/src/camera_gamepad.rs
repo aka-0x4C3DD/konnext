@@ -15,7 +15,9 @@
 //! Kernel ABI structs are `#[repr(C)]` and sized for 64-bit Linux (`x86_64`/`aarch64`); the Linux
 //! backend is compiled only there, other targets get the `Unsupported` backend.
 
-use std::collections::{BTreeSet, HashMap};
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -258,6 +260,10 @@ pub struct VirtualCameraStatus {
     pub height: u32,
 }
 
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "windows", target_os = "macos")),
+    allow(dead_code)
+)]
 fn clamp_name(name: &str, fallback: &str) -> String {
     let name = name.trim();
     let name = if name.is_empty() { fallback } else { name };
@@ -299,6 +305,7 @@ pub mod button {
     pub const ALL: u32 = (1 << 19) - 1;
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 const GILRS_BUTTONS: [(gilrs::Button, u32); 19] = [
     (gilrs::Button::South, button::SOUTH),
     (gilrs::Button::East, button::EAST),
@@ -395,6 +402,7 @@ impl GamepadState {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     fn from_gilrs(pad: &gilrs::Gamepad<'_>) -> Self {
         use gilrs::{Axis, Button};
         let mut buttons_mask = GILRS_BUTTONS
@@ -437,76 +445,114 @@ pub struct GamepadInfo {
     pub connected: bool,
 }
 
-/// Polls physical gamepads through `gilrs`.
-pub struct GamepadReader {
-    gilrs: gilrs::Gilrs,
-    seqs: HashMap<u8, u64>,
-}
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+mod desktop_gamepad {
+    use super::{
+        BTreeSet, CameraError, GamepadInfo, GamepadState, HashMap, KvmDatagram, clamp_name, io,
+    };
 
-fn controller_id(id: gilrs::GamepadId) -> u8 {
-    u8::try_from(usize::from(id)).unwrap_or(u8::MAX)
-}
-
-impl GamepadReader {
-    pub fn new() -> Result<Self, CameraError> {
-        match gilrs::Gilrs::new() {
-            Ok(gilrs) => Ok(Self {
-                gilrs,
-                seqs: HashMap::new(),
-            }),
-            Err(gilrs::Error::NotImplemented(_)) => Err(CameraError::Unsupported {
-                what: "gamepad input",
-            }),
-            Err(other) => Err(CameraError::Io {
-                op: "initialise gilrs",
-                source: io::Error::other(other.to_string()),
-            }),
-        }
+    /// Polls physical gamepads through `gilrs`.
+    pub struct GamepadReader {
+        gilrs: gilrs::Gilrs,
+        seqs: HashMap<u8, u64>,
     }
 
-    /// Currently connected pads (cheap; call from a UI tick).
-    #[must_use]
-    pub fn pads(&self) -> Vec<GamepadInfo> {
-        self.gilrs
-            .gamepads()
-            .map(|(id, pad)| GamepadInfo {
-                controller_id: controller_id(id),
-                name: clamp_name(pad.name(), "Gamepad"),
-                connected: pad.is_connected(),
-            })
-            .collect()
+    fn controller_id(id: gilrs::GamepadId) -> u8 {
+        u8::try_from(usize::from(id)).unwrap_or(u8::MAX)
     }
 
-    /// Drain pending events and return one `GamepadInput` datagram per pad that changed, with a
-    /// per-controller monotonically increasing `seq` (starting at 1).
-    pub fn poll(&mut self) -> Vec<KvmDatagram> {
-        let mut changed = BTreeSet::new();
-        while let Some(event) = self.gilrs.next_event() {
-            if !matches!(
-                event.event,
-                gilrs::EventType::Disconnected | gilrs::EventType::Dropped
-            ) {
-                changed.insert(usize::from(event.id));
+    impl GamepadReader {
+        pub fn new() -> Result<Self, CameraError> {
+            match gilrs::Gilrs::new() {
+                Ok(gilrs) => Ok(Self {
+                    gilrs,
+                    seqs: HashMap::new(),
+                }),
+                Err(gilrs::Error::NotImplemented(_)) => Err(CameraError::Unsupported {
+                    what: "gamepad input",
+                }),
+                Err(other) => Err(CameraError::Io {
+                    op: "initialise gilrs",
+                    source: io::Error::other(other.to_string()),
+                }),
             }
         }
-        let mut out = Vec::new();
-        for raw in changed {
-            let Some((id, pad)) = self
-                .gilrs
+
+        /// Currently connected pads (cheap; call from a UI tick).
+        #[must_use]
+        pub fn pads(&self) -> Vec<GamepadInfo> {
+            self.gilrs
                 .gamepads()
-                .find(|(id, _)| usize::from(*id) == raw)
-            else {
-                continue;
-            };
-            let state = GamepadState::from_gilrs(&pad);
-            let cid = controller_id(id);
-            let seq = self.seqs.entry(cid).or_insert(0);
-            *seq += 1;
-            out.push(state.to_datagram(cid, *seq));
+                .map(|(id, pad)| GamepadInfo {
+                    controller_id: controller_id(id),
+                    name: clamp_name(pad.name(), "Gamepad"),
+                    connected: pad.is_connected(),
+                })
+                .collect()
         }
-        out
+
+        /// Drain pending events and return one `GamepadInput` datagram per pad that changed, with a
+        /// per-controller monotonically increasing `seq` (starting at 1).
+        pub fn poll(&mut self) -> Vec<KvmDatagram> {
+            let mut changed = BTreeSet::new();
+            while let Some(event) = self.gilrs.next_event() {
+                if !matches!(
+                    event.event,
+                    gilrs::EventType::Disconnected | gilrs::EventType::Dropped
+                ) {
+                    changed.insert(usize::from(event.id));
+                }
+            }
+            let mut out = Vec::new();
+            for raw in changed {
+                let Some((id, pad)) = self
+                    .gilrs
+                    .gamepads()
+                    .find(|(id, _)| usize::from(*id) == raw)
+                else {
+                    continue;
+                };
+                let state = GamepadState::from_gilrs(&pad);
+                let cid = controller_id(id);
+                let seq = self.seqs.entry(cid).or_insert(0);
+                *seq += 1;
+                out.push(state.to_datagram(cid, *seq));
+            }
+            out
+        }
     }
 }
+
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+pub use desktop_gamepad::GamepadReader;
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+mod mobile_gamepad {
+    use super::{CameraError, GamepadInfo, KvmDatagram};
+
+    /// Gamepad polling handle (mobile controllers use Android/iOS platform bridge).
+    pub struct GamepadReader(std::convert::Infallible);
+
+    impl GamepadReader {
+        pub fn new() -> Result<Self, CameraError> {
+            Err(CameraError::Unsupported {
+                what: "gamepad input",
+            })
+        }
+
+        #[must_use]
+        pub const fn pads(&self) -> Vec<GamepadInfo> {
+            match self.0 {}
+        }
+
+        pub const fn poll(&mut self) -> Vec<KvmDatagram> {
+            match self.0 {}
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+pub use mobile_gamepad::GamepadReader;
 
 /// Default inactivity window after which held remote gamepad inputs and virtual controllers are
 /// automatically released and torn down.

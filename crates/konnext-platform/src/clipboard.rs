@@ -1,3 +1,4 @@
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 use arboard::{Clipboard, ImageData};
 
 use crate::error::PlatformError;
@@ -20,10 +21,12 @@ pub fn is_concealed_mime_list(mimes: &[&str]) -> bool {
     })
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 pub struct PlatformClipboard {
     inner: Clipboard,
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 impl PlatformClipboard {
     pub fn new() -> Result<Self, PlatformError> {
         let inner = Clipboard::new().map_err(|e| PlatformError::Clipboard(e.to_string()))?;
@@ -74,6 +77,48 @@ impl PlatformClipboard {
         self.inner
             .set_image(data)
             .map_err(|e| PlatformError::Clipboard(e.to_string()))
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+#[derive(Debug)]
+pub struct PlatformClipboard;
+
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+impl PlatformClipboard {
+    pub fn new() -> Result<Self, PlatformError> {
+        Err(PlatformError::Clipboard(
+            "system clipboard requires Android/iOS platform bridge".into(),
+        ))
+    }
+
+    pub fn get_text_guarded(&mut self) -> Result<String, PlatformError> {
+        Err(PlatformError::Clipboard(
+            "system clipboard requires Android/iOS platform bridge".into(),
+        ))
+    }
+
+    pub fn set_text(&mut self, _text: &str) -> Result<(), PlatformError> {
+        Err(PlatformError::Clipboard(
+            "system clipboard requires Android/iOS platform bridge".into(),
+        ))
+    }
+
+    pub fn get_image_rgba(&mut self) -> Result<(usize, usize, Vec<u8>), PlatformError> {
+        Err(PlatformError::Clipboard(
+            "system clipboard requires Android/iOS platform bridge".into(),
+        ))
+    }
+
+    pub fn set_image_rgba(
+        &mut self,
+        _width: usize,
+        _height: usize,
+        _rgba: Vec<u8>,
+    ) -> Result<(), PlatformError> {
+        Err(PlatformError::Clipboard(
+            "system clipboard requires Android/iOS platform bridge".into(),
+        ))
     }
 }
 

@@ -614,4 +614,11 @@ pub fn connect_default_injector() -> Result<Box<dyn KvmInjector>, PlatformError>
     {
         Ok(Box::new(MacOsKvmInjector))
     }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        Err(PlatformError::DisplayKvm(
+            "desktop KVM injection is unsupported on this OS".into(),
+        ))
+    }
 }

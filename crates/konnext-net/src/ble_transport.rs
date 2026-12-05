@@ -415,6 +415,8 @@ const fn active_ble_backend_name() -> &'static str {
         "winrt"
     } else if cfg!(target_vendor = "apple") {
         "corebluetooth"
+    } else if cfg!(target_os = "android") {
+        "android-ble"
     } else {
         "btleplug"
     }

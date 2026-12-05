@@ -2620,7 +2620,20 @@ const fn current_peer_os() -> PeerOs {
     {
         PeerOs::MacOs
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(target_os = "android")]
+    {
+        PeerOs::Android
+    }
+    #[cfg(target_os = "ios")]
+    {
+        PeerOs::Ios
+    }
+    #[cfg(not(any(
+        target_os = "windows",
+        target_os = "macos",
+        target_os = "android",
+        target_os = "ios"
+    )))]
     {
         PeerOs::Linux
     }

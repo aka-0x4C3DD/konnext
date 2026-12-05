@@ -6,6 +6,9 @@ members = [
     "crates/konnext-platform",
     "crates/konnext-core",
     "crates/konnext-desktop",
+    "crates/konnext-mobile",
+    "crates/konnext-tv",
+    "crates/konnext-mobile-bridge",
 ]
 
 [workspace.package]
@@ -76,3 +79,10 @@ objc2-av-foundation = "0.3.2"
 objc2-core-media = "0.3.2"
 objc2-core-video = "0.3.2"
 objc2-foundation = "0.3.2"
+
+# Phase 3 (Mobile / TV Slint UI & Kotlin/JNI + Swift/UniFFI bridges) pins.
+slint = { version = "1.19.1", default-features = false, features = ["compat-1-2", "std", "accessibility", "renderer-software"] }
+slint-build = "1.19.1"
+i-slint-backend-testing = { version = "1.19.1", default-features = false, features = ["renderer-software"] }
+jni = "0.22.4"
+uniffi = "0.33.0"

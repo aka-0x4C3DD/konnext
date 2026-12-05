@@ -1,0 +1,20 @@
+[package]
+name = "konnext-tv"
+description = "Konnext TV D-pad UI (Slint Android TV / living-room layout)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+slint.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true
+
+[dev-dependencies]
+i-slint-backend-testing.workspace = true
+
+[lints]
+workspace = true

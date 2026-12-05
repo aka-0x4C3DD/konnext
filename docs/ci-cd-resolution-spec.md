@@ -266,7 +266,7 @@ Create `.github/actions/setup-linux-deps/action.yml`:
    - `hil`:
      - `if: vars.KONNEXT_HIL_RUNNER_AVAILABLE == 'true'`
      - `uses: ./.github/workflows/hil.yml`
-     - `with: { os: linux }` (and optional `windows`/`macos` when `vars.KONNEXT_HIL_WINDOWS_AVAILABLE == 'true'` / `vars.KONNEXT_HIL_MACOS_AVAILABLE == 'true'`).
+     - `with: { os: linux }` (and optional separate `hil-windows` / `hil-macos` jobs gated by `vars.KONNEXT_HIL_WINDOWS_AVAILABLE == 'true'` / `vars.KONNEXT_HIL_MACOS_AVAILABLE == 'true'` passing `with: { os: windows }` / `with: { os: macos }`).
    - `hil-blocked`:
      - `name: Tier 4 - Hardware-in-the-Loop (BLOCKED without HIL runner)`
      - `if: vars.KONNEXT_HIL_RUNNER_AVAILABLE != 'true'`
@@ -278,29 +278,33 @@ Create `.github/actions/setup-linux-deps/action.yml`:
        ```
 2. **In `.github/workflows/release.yml`:**
    - Replace `hil-gate` (`lines 22-24`) with two mutually exclusive gate jobs:
-     - `hil-gate`: `if: vars.KONNEXT_HIL_RUNNER_AVAILABLE == 'true'`, calling `./.github/workflows/hil.yml` (with `{ os: linux }`).
+     - `hil-gate`: `if: vars.KONNEXT_HIL_RUNNER_AVAILABLE == 'true'`, calling `./.github/workflows/hil.yml` (`with: { os: linux }`).
      - `hil-gate-blocked`: `if: vars.KONNEXT_HIL_RUNNER_AVAILABLE != 'true' && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)`, running on `ubuntu-latest` and failing immediately with `BLOCKED / NOT EXECUTED` (`exit 1`). Thus `push` tags (`refs/tags/v*`) and `workflow_dispatch` with `dry_run=false` strictly fail when no HIL runner is online, while `workflow_dispatch` with `dry_run=true` skips `hil-gate-blocked` so `gh run watch --exit-status` reflects packaging job results cleanly.
    - Downstream build/packaging jobs (`linux`, `flatpak`, `windows`, `macos`, `android-release`, `ios-release`) must declare `needs: [hil-gate, hil-gate-blocked]` and:
      ```yaml
      if: ${{ !cancelled() && (needs.hil-gate.result == 'success' || (github.event_name == 'workflow_dispatch' && inputs.dry_run && needs.hil-gate.result == 'skipped' && needs.hil-gate-blocked.result == 'skipped')) }}
      ```
      (Explicit `!cancelled()` prevents GitHub Actions' implicit `success()` from skipping packaging jobs when `hil-gate` is skipped during `dry_run=true`.)
-   - Downstream publishing jobs must require `hil-gate` `success` (never bypassing Tier 4):
+   - Downstream publishing jobs must prepend `!cancelled() &&` (because `hil-gate-blocked` is listed in `needs:` and evaluates to `skipped` whenever `hil-gate` succeeds — without `!cancelled()`, GitHub Actions' implicit `success()` skips all three publishing jobs on every real release!), explicitly guard `!(github.event_name == 'workflow_dispatch' && inputs.dry_run)` (so even `workflow_dispatch` against a `refs/tags/v*` ref with `dry_run=true` never publishes), and explicitly check every job in `needs:`:
      - `publish-release`: `needs: [hil-gate, hil-gate-blocked, linux, flatpak, windows, macos, android-release, ios-release]` with:
        ```yaml
-       if: ${{ (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) && needs.hil-gate.result == 'success' && needs.linux.result == 'success' && needs.flatpak.result == 'success' && needs.windows.result == 'success' && needs.macos.result == 'success' && needs.android-release.result == 'success' && needs.ios-release.result == 'success' }}
+       if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) && needs.hil-gate.result == 'success' && (needs.hil-gate-blocked.result == 'skipped' || needs.hil-gate-blocked.result == 'success') && needs.linux.result == 'success' && needs.flatpak.result == 'success' && needs.windows.result == 'success' && needs.macos.result == 'success' && needs.android-release.result == 'success' && needs.ios-release.result == 'success' }}
        ```
      - `obs-publish`: `needs: [hil-gate, hil-gate-blocked, linux]` with:
        ```yaml
-       if: ${{ startsWith(github.ref, 'refs/tags/v') && vars.OBS_ENABLED == 'true' && vars.OBS_PROJECT != '' && needs.hil-gate.result == 'success' && needs.linux.result == 'success' }}
+       if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.OBS_ENABLED == 'true' && vars.OBS_PROJECT != '' && needs.hil-gate.result == 'success' && (needs.hil-gate-blocked.result == 'skipped' || needs.hil-gate-blocked.result == 'success') && needs.linux.result == 'success' }}
        ```
      - `copr-publish`: `needs: [hil-gate, hil-gate-blocked, linux]` with:
        ```yaml
-       if: ${{ startsWith(github.ref, 'refs/tags/v') && vars.COPR_ENABLED == 'true' && vars.COPR_PROJECT != '' && needs.hil-gate.result == 'success' && needs.linux.result == 'success' }}
+       if: ${{ !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.COPR_ENABLED == 'true' && vars.COPR_PROJECT != '' && needs.hil-gate.result == 'success' && (needs.hil-gate-blocked.result == 'skipped' || needs.hil-gate-blocked.result == 'success') && needs.linux.result == 'success' }}
        ```
-       (Checking `startsWith(github.ref, 'refs/tags/v')` ensures `workflow_dispatch` never publishes to OBS/COPR.)
+       (Requiring `github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')` ensures `workflow_dispatch` never publishes to OBS/COPR even if manually dispatched on a tag ref.)
 3. **In `.github/workflows/hil.yml`:**
-   - Declare identical `inputs` (`os` string default `'linux'`, `runner_labels` string/JSON default `'["self-hosted", "linux", "hil"]'`) on **both** `on.workflow_call.inputs` and `on.workflow_dispatch.inputs` (so manual `gh workflow run hil.yml` and `actionlint` never resolve `inputs.*` to empty/null; supports `[self-hosted, linux, hil]`, plus optional `[self-hosted, windows, hil]` and `[self-hosted, macos, hil]`).
+   - Declare identical `inputs` (`os` string default `'linux'`, `runner_labels` string default `''`) on **both** `on.workflow_call.inputs` and `on.workflow_dispatch.inputs` (so manual `gh workflow run hil.yml` and `actionlint` never resolve `inputs.*` to empty/null), and set:
+     ```yaml
+     runs-on: ${{ fromJSON(inputs.runner_labels != '' && inputs.runner_labels || format('["self-hosted", "{0}", "hil"]', inputs.os)) }}
+     ```
+     so callers passing `with: { os: linux }` / `windows` / `macos` automatically target `["self-hosted", "<os>", "hil"]`, while a non-empty custom `runner_labels` JSON array overrides `inputs.os` when supplied.
    - Gate Linux-only setup and session checks with `if: runner.os == 'Linux'`:
      - Invoke `./.github/actions/setup-linux-deps` (`install-tools: headless`, which includes `libfontconfig1-dev` and `adb`).
      - Log `adb version` before `cargo test` so `adb` availability is explicitly recorded.
@@ -363,12 +367,12 @@ Create genuine vector/raster icons (matching `org.konnext.Konnext` brand palette
    - Sign without deprecated `--deep` (`codesign --force --sign - stage/Konnext.app`), verify `lipo -archs` contains `x86_64` and `arm64`, verify `codesign --verify --strict stage/Konnext.app`, and verify `hdiutil verify dist/konnext-macos-universal.dmg`.
 5. **RPM / OBS / COPR (`packaging/rpm/konnext.spec`, `packaging/obs/_service`, `release.yml:190-238`):**
    - **`packaging/rpm/konnext.spec`:**
-     - Allow dynamic version override: `Version: %{?_version}%{!?_version:0.1.0}` (and pass `--define "_version ${VERSION}"` from `copr-publish` / `set_version` on OBS).
+     - Keep plain `Version: 0.1.0` in `packaging/rpm/konnext.spec` (which `obs-service-set_version` cleanly rewrites via `r'^Version:([ \t\f\v]*)[^%\n\r]*'` to `Version: <tag_version>`). **Do NOT** replace `0.1.0` with a `%`-prefixed macro such as `Version: %{?_version}%{!?_version:0.1.0}` alongside `obs-service-set_version`: `set_version`'s `_replace_tag` regex explicitly stops before `%` (`# keep inline macros for rpm`), so combining `%`-prefixed `Version:` with `set_version` prepends the tag version before the macro (`Version: 1.2.3%{?_version}%{!?_version:0.1.0}` -> `1.2.30.1.0`), breaking `Source0`/`%autosetup`.
      - Add `Source1: vendor.tar.zst` (containing `vendor/` and `.cargo/config.toml`, plus optional `Source2: cargo_config` if generated separately by `obs-service-cargo_vendor`), extract `Source1` in `%prep` via `%autosetup -n %{name}-%{version} -a 1` (and verify/create `.cargo/config.toml` pointing `crates-io` to `vendor/` in `%prep`), and change `%build` to `cargo build --release --offline --locked -p konnext-desktop`.
      - Add all 12 native C `BuildRequires`: `pkgconfig(dbus-1)`, `pkgconfig(wayland-client)`, `pkgconfig(xkbcommon)`, `pkgconfig(x11)`, `pkgconfig(xtst)`, `pkgconfig(xi)`, `pkgconfig(alsa)`, `pkgconfig(libudev)`, `pkgconfig(libpipewire-0.3)`, `pkgconfig(fontconfig)`, `clang-devel`, `gcc-c++`, plus `appstream` for `%check` (`appstreamcli validate --no-net`).
      - Install icons under `%{_datadir}/icons/hicolor/...` and list them in `%files`.
-   - **`packaging/obs/_service` & `release.yml` `obs-publish`:** Add `<service name="set_version" mode="manual"/>` to `packaging/obs/_service` (between `recompress` and `cargo_vendor`) so OBS updates `Version:` in `konnext.spec` to match the tag alongside `obs-service-cargo_vendor`'s `vendor.tar.zst` + `cargo_config` output (or rewrite `Version:` in `obs-publish` alongside `<param name="revision">` -> `${GITHUB_REF_NAME}`). Guard `obs-publish` `if:` per §4.2.2 (`startsWith(github.ref, 'refs/tags/v') && vars.OBS_ENABLED == 'true' && vars.OBS_PROJECT != '' && needs.hil-gate.result == 'success' && ...`) and run `osc service manualrun` before `osc addremove && osc ci`.
-   - **`release.yml` `copr-publish`:** Guard `if:` per §4.2.2 (`startsWith(github.ref, 'refs/tags/v') && vars.COPR_ENABLED == 'true' && vars.COPR_PROJECT != '' && needs.hil-gate.result == 'success' && ...`); generate `vendor.tar.zst` (packing `vendor/` + `.cargo/config.toml` from `cargo vendor --locked`) alongside `konnext-${VERSION}.tar.gz` before `rpmbuild -bs --define "_version ${VERSION}"`.
+   - **`packaging/obs/_service` & `release.yml` `obs-publish`:** Add `<service name="set_version" mode="manual"/>` to `packaging/obs/_service` (between `recompress` and `cargo_vendor`) so OBS rewrites plain `Version: 0.1.0` in `konnext.spec` to match the tag alongside `obs-service-cargo_vendor`'s `vendor.tar.zst` + `cargo_config` output (never mixing `%`-prefixed `Version:` macros with `set_version`), and update `<param name="revision">` -> `${GITHUB_REF_NAME}`. Guard `obs-publish` `if:` per §4.2.2 (`!cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.OBS_ENABLED == 'true' && vars.OBS_PROJECT != '' && needs.hil-gate.result == 'success' && (needs.hil-gate-blocked.result == 'skipped' || needs.hil-gate-blocked.result == 'success') && needs.linux.result == 'success'`) and run `osc service manualrun` before `osc addremove && osc ci`.
+   - **`release.yml` `copr-publish`:** Guard `if:` per §4.2.2 (`!cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.dry_run) && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.COPR_ENABLED == 'true' && vars.COPR_PROJECT != '' && needs.hil-gate.result == 'success' && (needs.hil-gate-blocked.result == 'skipped' || needs.hil-gate-blocked.result == 'success') && needs.linux.result == 'success'`); generate `vendor.tar.zst` (packing `vendor/` + `.cargo/config.toml` from `cargo vendor --locked`) alongside `konnext-${VERSION}.tar.gz`, and rewrite `Version:` in the working spec copy via `sed -i "s/^Version:.*/Version: ${VERSION}/" packaging/rpm/konnext.spec` prior to `rpmbuild -bs`.
 6. **Add Phase 3 Android & iOS Release Jobs (`release.yml:187-188`):**
    - `android-release`: builds `standard`, `full`, and `tv` APKs (`assembleStandardRelease`, `assembleFullRelease`, `assembleTvRelease` — unsigned/debug-keystore-free or CI-keystore-signed when `ANDROID_KEYSTORE_BASE64` secret exists, clearly named `-unsigned.apk` otherwise), with `arm64-v8a`, `armeabi-v7a`, `x86_64` JNI libs compiled with `--features proto-wire`, plus `./scripts/ci/validate-fdroid.sh` check.
    - `ios-release` (`macos-latest`): builds `konnext-mobile-bridge` for `aarch64-apple-ios` & `aarch64-apple-ios-sim`, packages `KonnextMobileBridge.xcframework` (`xcodebuild -create-xcframework`) + SwiftPM source bundle (and unsigned `.ipa` if Xcode project/scheme is added, else documented `KonnextMobileBridge.xcframework.zip` + `KonnextIos-swiftpm.tar.gz`).
@@ -378,10 +382,19 @@ Create genuine vector/raster icons (matching `org.konnext.Konnext` brand palette
    - Add `workflow_dispatch` inputs:
      - `dry_run` (`boolean`, default `true`): skips `hil-gate-blocked` (so `gh run watch --exit-status` reflects packaging job results) and runs all build/package/integrity checks without invoking `obs-publish`, `copr-publish`, or `publish-release`.
      - `prerelease` (`boolean`, default `false`): marks non-dry-run dispatched or tag releases as pre-release (`draft: true` when `workflow_dispatch` or `-` tag) so `/releases/latest` (queried by `crates/konnext-platform/src/updater.rs:15`) is never altered.
-     - `test_tag` (`string`, default `''`): explicit tag name for `workflow_dispatch` non-dry-run draft pre-release tests (when HIL is online), preventing `softprops/action-gh-release@v3` from failing on a branch ref (`refs/heads/...`).
-   - Configure `softprops/action-gh-release@v3` parameters explicitly:
+     - `test_tag` (`string`, default `''`): explicit tag name for `workflow_dispatch` non-dry-run draft pre-release tests (when HIL is online), preventing `softprops/action-gh-release@v3` from publishing under a branch name (`refs/heads/...`).
+   - Add a fast-fail validation step immediately before `softprops/action-gh-release@v3` refusing to publish under a branch name when `test_tag` is omitted:
+     ```yaml
+     - name: Validate workflow_dispatch test_tag
+       if: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run && inputs.test_tag == '' }}
+       run: |
+         printf 'ERROR: workflow_dispatch with dry_run=false requires a non-empty inputs.test_tag\n' >&2
+         exit 1
+     ```
+   - Configure `softprops/action-gh-release@v3` parameters explicitly (passing `target_commitish` as `github.sha` on `workflow_dispatch` so draft pre-releases tag the dispatched commit rather than defaulting to `main` @ `f94d464`):
      ```yaml
      tag_name: ${{ inputs.test_tag != '' && inputs.test_tag || github.ref_name }}
+     target_commitish: ${{ github.event_name == 'workflow_dispatch' && github.sha || '' }}
      draft: ${{ github.event_name == 'workflow_dispatch' || contains(github.ref_name, '-') }}
      prerelease: ${{ inputs.prerelease || contains(github.ref_name, '-') }}
      generate_release_notes: true

@@ -1,0 +1,389 @@
+import { MobileTheme } from "tokens.slint";
+
+export component KonnextCard inherits Rectangle {
+    in property <bool> compact: false;
+    background: MobileTheme.card-bg;
+    border-radius: MobileTheme.card-radius;
+    border-width: 1px;
+    border-color: MobileTheme.border-color;
+
+    VerticalLayout {
+        padding: root.compact ? 10px : MobileTheme.card-padding;
+        spacing: MobileTheme.row-gap;
+        @children
+    }
+}
+
+export component KonnextSectionHeader inherits Text {
+    color: MobileTheme.text-muted;
+    font-size: MobileTheme.font-caption;
+    font-weight: 700;
+    wrap: word-wrap;
+    accessible-role: text;
+}
+
+export component KonnextBadge inherits Rectangle {
+    in property <string> text;
+    in property <color> tint: MobileTheme.accent;
+
+    horizontal-stretch: 0;
+    border-radius: 999px;
+    border-width: 1px;
+    border-color: tint;
+    background: tint.with-alpha(0.14);
+    height: 24px;
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        spacing: 5px;
+        alignment: center;
+
+        Rectangle {
+            width: 6px;
+            height: 6px;
+            border-radius: 3px;
+            background: tint;
+            y: (parent.height - self.height) / 2;
+        }
+
+        Text {
+            text: root.text;
+            color: MobileTheme.text-primary;
+            font-size: MobileTheme.font-caption;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component KonnextButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> selected: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    min-height: MobileTheme.touch-min;
+    border-radius: MobileTheme.control-radius;
+    border-width: (primary && !danger) ? 0px : 1px;
+    border-color: danger ? MobileTheme.danger
+        : selected ? MobileTheme.accent
+        : MobileTheme.border-color;
+    background: !enabled ? MobileTheme.surface-alt
+        : danger ? MobileTheme.danger.with-alpha(ta.has-hover ? 0.22 : 0.14)
+        : primary ? (ta.pressed ? MobileTheme.primary-btn-bg.darker(0.15) : MobileTheme.primary-btn-bg)
+        : selected ? MobileTheme.nav-active-bg
+        : ta.has-hover ? MobileTheme.surface-alt
+        : MobileTheme.card-bg;
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        alignment: center;
+
+        Text {
+            text: root.text;
+            color: !root.enabled ? MobileTheme.text-muted
+                : root.danger ? MobileTheme.text-primary
+                : root.primary ? MobileTheme.primary-btn-text
+                : MobileTheme.text-primary;
+            font-size: MobileTheme.font-body;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component KonnextSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <string> accessible-name: "Toggle";
+    callback toggled(bool);
+
+    width: 52px;
+    height: 32px;
+    border-radius: 16px;
+    border-width: MobileTheme.is-cupertino ? 0px : 2px;
+    border-color: checked ? MobileTheme.primary-btn-bg : MobileTheme.border-color;
+    background: checked ? (MobileTheme.is-cupertino ? MobileTheme.success : MobileTheme.primary-btn-bg)
+        : MobileTheme.surface-alt;
+
+    accessible-role: switch;
+    accessible-label: root.accessible-name;
+    accessible-checked: root.checked;
+    accessible-checkable: true;
+    accessible-action-default => {
+        root.checked = !root.checked;
+        root.toggled(root.checked);
+    }
+
+    Rectangle {
+        width: MobileTheme.is-cupertino ? 26px : (root.checked ? 22px : 18px);
+        height: self.width;
+        border-radius: self.width / 2;
+        x: root.checked ? (parent.width - self.width - 4px) : 5px;
+        y: (parent.height - self.height) / 2;
+        background: root.checked && !MobileTheme.is-cupertino ? MobileTheme.primary-btn-text : #FFFFFF;
+        border-width: 1px;
+        border-color: MobileTheme.border-color;
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+export component KonnextSwitchRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in-out property <bool> checked: false;
+    callback toggled(bool);
+
+    min-height: MobileTheme.touch-min;
+
+    HorizontalLayout {
+        spacing: 12px;
+        alignment: space-between;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text {
+                text: root.title;
+                color: MobileTheme.text-primary;
+                font-size: MobileTheme.font-body;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            if root.description != "" : Text {
+                text: root.description;
+                color: MobileTheme.text-muted;
+                font-size: MobileTheme.font-caption;
+                wrap: word-wrap;
+            }
+        }
+
+        KonnextSwitch {
+            checked <=> root.checked;
+            accessible-name: root.title;
+            y: (parent.height - self.height) / 2;
+            toggled(val) => { root.toggled(val); }
+        }
+    }
+}
+
+export component KonnextSlider inherits Rectangle {
+    in-out property <float> value: 1.0;
+    in property <float> minimum: 1.0;
+    in property <float> maximum: 5.0;
+    in property <string> accessible-name: "Slider";
+    callback changed(float);
+
+    height: 36px;
+    accessible-role: slider;
+    accessible-label: root.accessible-name;
+
+    pure function clamped-ratio() -> float {
+        return ((root.value - root.minimum) / max(0.001, root.maximum - root.minimum)).clamp(0.0, 1.0);
+    }
+
+    track := Rectangle {
+        x: 12px;
+        y: (parent.height - self.height) / 2;
+        width: parent.width - 24px;
+        height: MobileTheme.is-cupertino ? 4px : 6px;
+        border-radius: 3px;
+        background: MobileTheme.surface-alt;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            height: parent.height;
+            width: parent.width * root.clamped-ratio();
+            border-radius: 3px;
+            background: MobileTheme.accent;
+        }
+    }
+
+    thumb := Rectangle {
+        width: 22px;
+        height: 22px;
+        border-radius: 11px;
+        x: track.x + (track.width - self.width) * root.clamped-ratio();
+        y: (parent.height - self.height) / 2;
+        background: MobileTheme.primary-btn-bg;
+        border-width: 2px;
+        border-color: MobileTheme.qr-paper;
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        function update-from-x(px: length) {
+            if track.width > 1px {
+                root.value = (root.minimum + ((px - track.x) / track.width).clamp(0.0, 1.0) * (root.maximum - root.minimum));
+                root.changed(root.value);
+            }
+        }
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.down {
+                self.update-from-x(self.mouse-x);
+            }
+        }
+        moved => {
+            if self.pressed {
+                self.update-from-x(self.mouse-x);
+            }
+        }
+    }
+}
+
+export component KonnextTextField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    callback edited(string);
+    callback submitted(string);
+
+    min-height: MobileTheme.touch-min;
+    border-radius: MobileTheme.control-radius;
+    border-width: 1px;
+    border-color: ti.has-focus ? MobileTheme.accent : MobileTheme.border-color;
+    background: MobileTheme.window-bg;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 60px;
+            min-height: 20px;
+            clip: true;
+
+            if root.text == "" : Text {
+                width: 100%;
+                height: 100%;
+                text: root.placeholder;
+                color: MobileTheme.text-muted;
+                font-size: MobileTheme.font-body;
+                vertical-alignment: center;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+
+            ti := TextInput {
+                width: 100%;
+                height: 100%;
+                text <=> root.text;
+                color: MobileTheme.text-primary;
+                font-size: MobileTheme.font-body;
+                single-line: true;
+                vertical-alignment: center;
+                edited => { root.edited(self.text); }
+                accepted => { root.submitted(self.text); }
+            }
+        }
+    }
+}
+
+export component KonnextQrFrame inherits Rectangle {
+    in property <image> qr-image;
+    in property <string> caption;
+
+    background: MobileTheme.qr-paper;
+    border-width: 1px;
+    border-color: MobileTheme.qr-border;
+    border-radius: 10px;
+    width: 148px;
+    height: 148px;
+
+    HorizontalLayout {
+        padding: 6px;
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.qr-image;
+            image-fit: contain;
+            image-rendering: pixelated;
+            accessible-role: image;
+            accessible-label: root.caption;
+        }
+    }
+}
+
+export component KonnextBanner inherits Rectangle {
+    in property <string> title;
+    in property <string> body;
+    in property <color> tint: MobileTheme.accent;
+    in property <string> action-label: "";
+    callback action-clicked();
+
+    border-radius: MobileTheme.control-radius;
+    border-width: 1px;
+    border-color: tint;
+    background: tint.with-alpha(0.11);
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 6px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: tint;
+                y: (parent.height - self.height) / 2;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.title;
+                color: MobileTheme.text-primary;
+                font-size: MobileTheme.font-body;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+        }
+
+        Text {
+            text: root.body;
+            color: MobileTheme.text-primary;
+            font-size: MobileTheme.font-caption;
+            wrap: word-wrap;
+        }
+
+        if root.action-label != "" : HorizontalLayout {
+            alignment: start;
+            KonnextButton {
+                text: root.action-label;
+                primary: false;
+                clicked => { root.action-clicked(); }
+            }
+        }
+    }
+}

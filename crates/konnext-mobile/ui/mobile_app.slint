@@ -1,0 +1,1283 @@
+import {
+    MobileTheme,
+    MobileStrings,
+    MobilePeerItem,
+    MobileFileItem,
+    MobileAlbumItem,
+    MobileDropNoteItem,
+    MobileDiagItem,
+} from "tokens.slint";
+import {
+    KonnextCard,
+    KonnextSectionHeader,
+    KonnextBadge,
+    KonnextButton,
+    KonnextSwitchRow,
+    KonnextSlider,
+    KonnextTextField,
+    KonnextQrFrame,
+    KonnextBanner,
+} from "components.slint";
+
+export { MobileTheme, MobileStrings, MobilePeerItem, MobileFileItem, MobileAlbumItem, MobileDropNoteItem, MobileDiagItem }
+
+component NavButtonItem inherits Rectangle {
+    in property <string> label;
+    in property <string> short-tag;
+    in property <bool> active: false;
+    in property <bool> rail-mode: false;
+    callback clicked();
+
+    min-height: root.rail-mode ? 46px : 52px;
+    border-radius: MobileTheme.pill-radius;
+    background: root.active ? MobileTheme.nav-active-bg
+        : ta.has-hover ? MobileTheme.surface-alt
+        : transparent;
+
+    accessible-role: tab;
+    accessible-label: root.label;
+    accessible-item-selected: root.active;
+    accessible-action-default => { root.clicked(); }
+
+    if root.rail-mode : HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 10px;
+
+        Rectangle {
+            width: 3px;
+            height: 22px;
+            border-radius: 2px;
+            background: root.active ? MobileTheme.accent : transparent;
+            y: (parent.height - self.height) / 2;
+        }
+
+        Rectangle {
+            width: 24px;
+            height: 24px;
+            border-radius: 12px;
+            background: root.active ? MobileTheme.primary-btn-bg : MobileTheme.surface-alt;
+            y: (parent.height - self.height) / 2;
+            Text {
+                text: root.short-tag;
+                color: root.active ? MobileTheme.primary-btn-text : MobileTheme.text-primary;
+                font-size: 11px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            color: MobileTheme.text-primary;
+            font-size: MobileTheme.font-body;
+            font-weight: 600;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+
+    if !root.rail-mode : VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        padding-left: 4px;
+        padding-right: 4px;
+        spacing: 3px;
+        alignment: center;
+
+        Rectangle {
+            width: 44px;
+            height: 22px;
+            border-radius: 11px;
+            background: root.active ? MobileTheme.nav-active-bg : transparent;
+            x: (parent.width - self.width) / 2;
+
+            Text {
+                text: root.short-tag;
+                color: MobileTheme.text-primary;
+                font-size: 11px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        Text {
+            text: root.label;
+            color: MobileTheme.text-primary;
+            font-size: MobileTheme.font-caption;
+            font-weight: 600;
+            horizontal-alignment: center;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component OverviewPrimaryColumn inherits VerticalLayout {
+    in property <bool> has-error;
+    in property <string> error-message;
+    in property <bool> empty-peers;
+    in property <string> device-name;
+    in property <string> device-os;
+    in property <string> sas-code;
+    in property <image> qr-image;
+    in-out property <bool> phone-to-phone-enabled;
+    in property <[MobilePeerItem]> peers;
+    callback retry-connection();
+    callback refresh-pairing();
+    callback toggle-phone-to-phone(bool);
+    callback select-peer(int);
+
+    spacing: MobileTheme.section-gap;
+
+    if root.has-error : KonnextBanner {
+        title: MobileStrings.error-retry-hint;
+        body: root.error-message;
+        tint: MobileTheme.danger;
+        action-label: MobileStrings.retry-label;
+        action-clicked => { root.retry-connection(); }
+    }
+
+    KonnextCard {
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 2px;
+                KonnextSectionHeader { text: MobileStrings.device-status-title; }
+                Text {
+                    text: root.device-name;
+                    color: MobileTheme.text-primary;
+                    font-size: MobileTheme.font-heading;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.device-os;
+                    color: MobileTheme.text-muted;
+                    font-size: MobileTheme.font-caption;
+                    wrap: word-wrap;
+                }
+            }
+            KonnextBadge {
+                text: MobileStrings.status-badge-text;
+                tint: root.has-error ? MobileTheme.danger : MobileTheme.success;
+            }
+        }
+
+        KonnextBanner {
+            title: MobileStrings.flavor-banner-title;
+            body: MobileStrings.flavor-hint;
+            tint: MobileTheme.accent;
+        }
+    }
+
+    KonnextCard {
+        KonnextSectionHeader { text: MobileStrings.pairing-title; }
+        HorizontalLayout {
+            spacing: 12px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 6px;
+                Text {
+                    text: MobileStrings.sas-label;
+                    color: MobileTheme.text-muted;
+                    font-size: MobileTheme.font-caption;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.sas-code;
+                    color: MobileTheme.accent;
+                    font-size: 26px;
+                    font-weight: 700;
+                }
+                KonnextButton {
+                    text: MobileStrings.refresh-pair-label;
+                    clicked => { root.refresh-pairing(); }
+                }
+            }
+
+            KonnextQrFrame {
+                qr-image: root.qr-image;
+                caption: MobileStrings.pairing-title;
+            }
+        }
+    }
+
+    KonnextCard {
+        KonnextSwitchRow {
+            title: MobileStrings.phone-to-phone-label;
+            description: MobileStrings.phone-to-phone-desc;
+            checked <=> root.phone-to-phone-enabled;
+            toggled(v) => { root.toggle-phone-to-phone(v); }
+        }
+
+        KonnextSectionHeader { text: MobileStrings.active-peer-label; }
+
+        if root.empty-peers : KonnextBanner {
+            title: MobileStrings.active-peer-label;
+            body: MobileStrings.empty-peers-hint;
+            tint: MobileTheme.warning;
+        }
+
+        for peer[idx] in root.peers : Rectangle {
+            min-height: MobileTheme.touch-min;
+            border-radius: MobileTheme.control-radius;
+            border-width: 1px;
+            border-color: peer.selected ? MobileTheme.accent : MobileTheme.border-color;
+            background: peer.selected ? MobileTheme.nav-active-bg : MobileTheme.window-bg;
+
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text {
+                        text: peer.name;
+                        color: MobileTheme.text-primary;
+                        font-size: MobileTheme.font-body;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: peer.os-label + " • " + peer.battery-text;
+                        color: MobileTheme.text-muted;
+                        font-size: MobileTheme.font-caption;
+                        wrap: word-wrap;
+                    }
+                }
+                KonnextBadge {
+                    text: peer.connected ? MobileStrings.status-badge-text : "-";
+                    tint: peer.connected ? MobileTheme.success : MobileTheme.text-muted;
+                }
+            }
+
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.select-peer(idx); }
+            }
+        }
+    }
+}
+
+component OverviewSecondaryColumn inherits VerticalLayout {
+    in property <string> quick-action-feedback;
+    in-out property <bool> phonenet-enabled;
+    in property <string> phonenet-rx-text;
+    in property <string> phonenet-tx-text;
+    in property <int> phonenet-tunnels;
+    in property <string> phonenet-mode-text;
+    callback trigger-quick-action(string);
+    callback toggle-phonenet(bool);
+
+    spacing: MobileTheme.section-gap;
+
+    KonnextCard {
+        KonnextSectionHeader { text: MobileStrings.quick-actions-title; }
+        HorizontalLayout {
+            spacing: 8px;
+            KonnextButton {
+                horizontal-stretch: 1;
+                text: MobileStrings.action-clipboard;
+                primary: true;
+                clicked => { root.trigger-quick-action("clipboard"); }
+            }
+            KonnextButton {
+                horizontal-stretch: 1;
+                text: MobileStrings.action-find;
+                clicked => { root.trigger-quick-action("find"); }
+            }
+            KonnextButton {
+                horizontal-stretch: 1;
+                text: MobileStrings.action-lock;
+                clicked => { root.trigger-quick-action("lock"); }
+            }
+        }
+        if root.quick-action-feedback != "" : Text {
+            text: root.quick-action-feedback;
+            color: MobileTheme.text-muted;
+            font-size: MobileTheme.font-caption;
+            wrap: word-wrap;
+        }
+    }
+
+    KonnextCard {
+        KonnextSwitchRow {
+            title: MobileStrings.phonenet-title;
+            description: MobileStrings.phonenet-desc;
+            checked <=> root.phonenet-enabled;
+            toggled(v) => { root.toggle-phonenet(v); }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: MobileTheme.control-radius;
+                background: MobileTheme.surface-alt;
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 2px;
+                    Text { text: MobileStrings.phonenet-rx-label; color: MobileTheme.text-muted; font-size: MobileTheme.font-caption; }
+                    Text { text: root.phonenet-rx-text; color: MobileTheme.text-primary; font-size: MobileTheme.font-body; font-weight: 700; }
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: MobileTheme.control-radius;
+                background: MobileTheme.surface-alt;
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 2px;
+                    Text { text: MobileStrings.phonenet-tx-label; color: MobileTheme.text-muted; font-size: MobileTheme.font-caption; }
+                    Text { text: root.phonenet-tx-text; color: MobileTheme.text-primary; font-size: MobileTheme.font-body; font-weight: 700; }
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: MobileTheme.control-radius;
+                background: MobileTheme.surface-alt;
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 2px;
+                    Text { text: MobileStrings.phonenet-tunnels-label; color: MobileTheme.text-muted; font-size: MobileTheme.font-caption; }
+                    Text { text: "\{root.phonenet-tunnels}"; color: MobileTheme.text-primary; font-size: MobileTheme.font-body; font-weight: 700; }
+                }
+            }
+        }
+
+        Text {
+            text: root.phonenet-mode-text;
+            color: MobileTheme.text-muted;
+            font-size: MobileTheme.font-caption;
+            wrap: word-wrap;
+        }
+    }
+
+    KonnextBanner {
+        title: MobileStrings.nav-overview;
+        body: MobileStrings.permission-hint;
+        tint: MobileTheme.text-muted;
+    }
+}
+
+component RemotePrimaryColumn inherits VerticalLayout {
+    in property <float> touch-x;
+    in property <float> touch-y;
+    in-out property <float> pinch-scale;
+    callback touch-surface-event(string, float, float);
+    callback set-pinch-zoom(float);
+
+    spacing: MobileTheme.section-gap;
+
+    KonnextCard {
+        KonnextSectionHeader { text: MobileStrings.touchpad-title; }
+
+        touchpad-surface := Rectangle {
+            height: 170px;
+            border-radius: MobileTheme.control-radius;
+            border-width: 1px;
+            border-color: MobileTheme.border-color;
+            background: MobileTheme.window-bg;
+
+            Text {
+                width: parent.width - 24px;
+                x: 12px;
+                y: 12px;
+                text: MobileStrings.touchpad-hint;
+                color: MobileTheme.text-muted;
+                font-size: MobileTheme.font-caption;
+                wrap: word-wrap;
+            }
+
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                background: MobileTheme.accent.with-alpha(0.35);
+                border-width: 2px;
+                border-color: MobileTheme.accent;
+                x: (parent.width - self.width) * root.touch-x.clamp(0.0, 1.0);
+                y: (parent.height - self.height) * root.touch-y.clamp(0.0, 1.0);
+            }
+
+            TouchArea {
+                mouse-cursor: crosshair;
+                pointer-event(ev) => {
+                    if self.width > 1px && self.height > 1px {
+                        if ev.kind == PointerEventKind.down {
+                            root.touch-surface-event("tap", (self.mouse-x / self.width).clamp(0.0, 1.0), (self.mouse-y / self.height).clamp(0.0, 1.0));
+                        } else if ev.kind == PointerEventKind.up {
+                            root.touch-surface-event("up", (self.mouse-x / self.width).clamp(0.0, 1.0), (self.mouse-y / self.height).clamp(0.0, 1.0));
+                        }
+                    }
+                }
+                moved => {
+                    if self.pressed && self.width > 1px && self.height > 1px {
+                        root.touch-surface-event("move", (self.mouse-x / self.width).clamp(0.0, 1.0), (self.mouse-y / self.height).clamp(0.0, 1.0));
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            KonnextButton {
+                horizontal-stretch: 1;
+                text: MobileStrings.left-click-label;
+                clicked => { root.touch-surface-event("tap", root.touch-x, root.touch-y); }
+            }
+            KonnextButton {
+                horizontal-stretch: 1;
+                text: MobileStrings.right-click-label;
+                clicked => { root.touch-surface-event("long-press", root.touch-x, root.touch-y); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                text: MobileStrings.pinch-zoom-label + ": \{round(root.pinch-scale * 100) / 100}x";
+                color: MobileTheme.text-primary;
+                font-size: MobileTheme.font-body;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            KonnextButton {
+                text: MobileStrings.pinch-reset-label;
+                clicked => {
+                    root.pinch-scale = 1.0;
+                    root.set-pinch-zoom(1.0);
+                }
+            }
+        }
+
+        KonnextSlider {
+            value <=> root.pinch-scale;
+            minimum: 1.0;
+            maximum: 5.0;
+            accessible-name: MobileStrings.pinch-zoom-label;
+            changed(scale) => { root.set-pinch-zoom(scale); }
+        }
+    }
+}
+
+component RemoteSecondaryColumn inherits VerticalLayout {
+    in-out property <string> key-draft;
+    in property <int> usb-layout-index;
+    in property <int> gamepad-mode-index;
+    in property <string> last-dpad-text;
+    callback send-key-input(string);
+    callback select-usb-layout(int);
+    callback select-gamepad-mode(int);
+    callback dpad-action(string);
+
+    spacing: MobileTheme.section-gap;
+
+    KonnextCard {
+        KonnextSectionHeader { text: MobileStrings.keyboard-title; }
+
+        HorizontalLayout {
+            spacing: 8px;
+            KonnextTextField {
+                horizontal-stretch: 1;
+                text <=> root.key-draft;
+                placeholder: MobileStrings.key-input-placeholder;
+                submitted(s) => { root.send-key-input(s); }
+            }
+            KonnextButton {
+                text: MobileStrings.send-key-label;
+                primary: true;
+                clicked => { root.send-key-input(root.key-draft); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            KonnextButton { horizontal-stretch: 1; text: "Esc"; clicked => { root.send-key-input("Escape"); } }
+            KonnextButton { horizontal-stretch: 1; text: "Tab"; clicked => { root.send-key-input("Tab"); } }
+            KonnextButton { horizontal-stretch: 1; text: "Space"; clicked => { root.send-key-input("Space"); } }
+            KonnextButton { horizontal-stretch: 1; text: "Enter"; clicked => { root.send-key-input("Return"); } }
+        }
+
+        Text {
+            text: MobileStrings.usb-layout-label;
+            color: MobileTheme.text-muted;
+            font-size: MobileTheme.font-caption;
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            KonnextButton { horizontal-stretch: 1; text: "ISO"; selected: root.usb-layout-index == 0; clicked => { root.select-usb-layout(0); } }
+            KonnextButton { horizontal-stretch: 1; text: "US"; selected: root.usb-layout-index == 1; clicked => { root.select-usb-layout(1); } }
+            KonnextButton { horizontal-stretch: 1; text: "DE"; selected: root.usb-layout-index == 2; clicked => { root.select-usb-layout(2); } }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            KonnextButton { horizontal-stretch: 1; text: "UK"; selected: root.usb-layout-index == 3; clicked => { root.select-usb-layout(3); } }
+            KonnextButton { horizontal-stretch: 1; text: "FR"; selected: root.usb-layout-index == 4; clicked => { root.select-usb-layout(4); } }
+            KonnextButton { horizontal-stretch: 1; text: "JP"; selected: root.usb-layout-index == 5; clicked => { root.select-usb-layout(5); } }
+        }
+    }
+
+    KonnextCard {
+        KonnextSectionHeader { text: MobileStrings.dpad-title; }
+
+        Text {
+            text: MobileStrings.gamepad-mode-label;
+            color: MobileTheme.text-primary;
+            font-size: MobileTheme.font-caption;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            KonnextButton {
+                horizontal-stretch: 1;
+                text: MobileStrings.gamepad-quic-label;
+                selected: root.gamepad-mode-index == 0;
+                clicked => { root.select-gamepad-mode(0); }
+            }
+            KonnextButton {
+                horizontal-stretch: 1;
+                text: MobileStrings.gamepad-bt-label;
+                selected: root.gamepad-mode-index == 1;
+                clicked => { root.select-gamepad-mode(1); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            KonnextButton { horizontal-stretch: 1; text: "Left"; clicked => { root.dpad-action("left"); } }
+            KonnextButton { horizontal-stretch: 1; text: "Up"; clicked => { root.dpad-action("up"); } }
+            KonnextButton { horizontal-stretch: 1; text: "OK"; primary: true; clicked => { root.dpad-action("select"); } }
+            KonnextButton { horizontal-stretch: 1; text: "Down"; clicked => { root.dpad-action("down"); } }
+            KonnextButton { horizontal-stretch: 1; text: "Right"; clicked => { root.dpad-action("right"); } }
+        }
+
+        if root.last-dpad-text != "" : Text {
+            text: root.last-dpad-text;
+            color: MobileTheme.text-muted;
+            font-size: MobileTheme.font-caption;
+        }
+    }
+}
+
+component FilesPrimaryColumn inherits VerticalLayout {
+    in property <[MobileFileItem]> files;
+    in property <[MobileAlbumItem]> albums;
+    in property <bool> backup-running;
+    in property <int> backup-synced;
+    in property <int> backup-pending;
+    in property <float> backup-progress;
+    callback trigger-share-sheet();
+    callback toggle-photo-backup();
+    callback toggle-album(int);
+
+    spacing: MobileTheme.section-gap;
+
+    KonnextCard {
+        HorizontalLayout {
+            spacing: 8px;
+            KonnextSectionHeader { horizontal-stretch: 1; text: MobileStrings.file-shelf-title; }
+            KonnextButton {
+                text: MobileStrings.share-sheet-label;
+                primary: true;
+                clicked => { root.trigger-share-sheet(); }
+            }
+        }
+
+        if root.files.length == 0 : KonnextBanner {
+            title: MobileStrings.file-shelf-title;
+            body: MobileStrings.empty-files-hint;
+            tint: MobileTheme.text-muted;
+        }
+
+        for file in root.files : Rectangle {
+            border-radius: MobileTheme.control-radius;
+            border-width: 1px;
+            border-color: MobileTheme.border-color;
+            background: MobileTheme.window-bg;
+
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text {
+                        text: file.name;
+                        color: MobileTheme.text-primary;
+                        font-size: MobileTheme.font-body;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: file.meta + " • " + file.status;
+                        color: MobileTheme.text-muted;
+                        font-size: MobileTheme.font-caption;
+                        wrap: word-wrap;
+                    }
+                }
+                KonnextBadge {
+                    text: file.verified ? "BLAKE3 ✓" : "\{file.progress}%";
+                    tint: file.verified ? MobileTheme.success : MobileTheme.accent;
+                }
+            }
+        }
+    }
+
+    KonnextCard {
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 2px;
+                KonnextSectionHeader { text: MobileStrings.photo-backup-title; }
+                Text {
+                    text: MobileStrings.backup-synced-label + ": \{root.backup-synced} • " + MobileStrings.backup-pending-label + ": \{root.backup-pending}";
+                    color: MobileTheme.text-primary;
+                    font-size: MobileTheme.font-body;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+            }
+            KonnextButton {
+                text: root.backup-running ? MobileStrings.backup-pause-label : MobileStrings.backup-start-label;
+                primary: !root.backup-running;
+                clicked => { root.toggle-photo-backup(); }
+            }
+        }
+
+        Rectangle {
+            height: 8px;
+            border-radius: 4px;
+            background: MobileTheme.surface-alt;
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                height: parent.height;
+                width: parent.width * root.backup-progress.clamp(0.0, 1.0);
+                border-radius: 4px;
+                background: MobileTheme.accent;
+            }
+        }
+
+        VerticalLayout {
+            spacing: 6px;
+            for album[idx] in root.albums : KonnextButton {
+                text: (album.selected ? "✓ " : "") + album.name + " (" + album.count-label + ")";
+                selected: album.selected;
+                clicked => { root.toggle-album(idx); }
+            }
+        }
+    }
+}
+
+component FilesSecondaryColumn inherits VerticalLayout {
+    in-out property <bool> share-screen;
+    in-out property <bool> share-camera;
+    in-out property <bool> share-audio;
+    in-out property <string> clipboard-draft;
+    in property <[MobileDropNoteItem]> drop-notes;
+    callback toggle-capability(string, bool);
+    callback post-drop-note(string);
+    callback sync-clipboard();
+
+    spacing: MobileTheme.section-gap;
+
+    KonnextCard {
+        KonnextSectionHeader { text: MobileStrings.media-sharing-title; }
+        KonnextSwitchRow {
+            title: MobileStrings.share-screen-label;
+            description: "H.264 / MediaCodec / ReplayKit";
+            checked <=> root.share-screen;
+            toggled(v) => { root.toggle-capability("screen", v); }
+        }
+        KonnextSwitchRow {
+            title: MobileStrings.share-camera-label;
+            description: "Virtual Webcam Stream";
+            checked <=> root.share-camera;
+            toggled(v) => { root.toggle-capability("camera", v); }
+        }
+        KonnextSwitchRow {
+            title: MobileStrings.share-audio-label;
+            description: "Low-Latency PCM / Mic";
+            checked <=> root.share-audio;
+            toggled(v) => { root.toggle-capability("audio", v); }
+        }
+    }
+
+    KonnextCard {
+        KonnextSectionHeader { text: MobileStrings.clipboard-drop-title; }
+        KonnextTextField {
+            text <=> root.clipboard-draft;
+            placeholder: MobileStrings.drop-placeholder;
+            submitted(s) => { root.post-drop-note(s); }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            KonnextButton {
+                horizontal-stretch: 1;
+                text: MobileStrings.post-drop-label;
+                primary: true;
+                clicked => { root.post-drop-note(root.clipboard-draft); }
+            }
+            KonnextButton {
+                horizontal-stretch: 1;
+                text: MobileStrings.sync-clipboard-label;
+                clicked => { root.sync-clipboard(); }
+            }
+        }
+        for note in root.drop-notes : Rectangle {
+            border-radius: MobileTheme.control-radius;
+            background: MobileTheme.surface-alt;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 2px;
+                Text { text: note.text; color: MobileTheme.text-primary; font-size: MobileTheme.font-body; wrap: word-wrap; }
+                Text { text: note.meta; color: MobileTheme.text-muted; font-size: MobileTheme.font-caption; wrap: word-wrap; }
+            }
+        }
+    }
+}
+
+component SettingsPrimaryColumn inherits VerticalLayout {
+    in property <int> locale-index;
+    in property <int> theme-style-index;
+    in property <int> color-mode-index;
+    callback select-locale(int);
+    callback select-theme(int);
+    callback select-color-mode(int);
+
+    spacing: MobileTheme.section-gap;
+
+    KonnextCard {
+        KonnextSectionHeader { text: MobileStrings.language-label; }
+        HorizontalLayout {
+            spacing: 6px;
+            KonnextButton { horizontal-stretch: 1; text: "English"; selected: root.locale-index == 0; clicked => { root.select-locale(0); } }
+            KonnextButton { horizontal-stretch: 1; text: "Deutsch"; selected: root.locale-index == 1; clicked => { root.select-locale(1); } }
+            KonnextButton { horizontal-stretch: 1; text: "Español"; selected: root.locale-index == 2; clicked => { root.select-locale(2); } }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            KonnextButton { horizontal-stretch: 1; text: "PT-BR"; selected: root.locale-index == 3; clicked => { root.select-locale(3); } }
+            KonnextButton { horizontal-stretch: 1; text: "Русский"; selected: root.locale-index == 4; clicked => { root.select-locale(4); } }
+            KonnextButton { horizontal-stretch: 1; text: "Türkçe"; selected: root.locale-index == 5; clicked => { root.select-locale(5); } }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            KonnextButton { horizontal-stretch: 1; text: "简体中文"; selected: root.locale-index == 6; clicked => { root.select-locale(6); } }
+        }
+    }
+
+    KonnextCard {
+        KonnextSectionHeader { text: MobileStrings.theme-label; }
+        HorizontalLayout {
+            spacing: 8px;
+            KonnextButton {
+                horizontal-stretch: 1;
+                text: MobileStrings.theme-m3-label;
+                selected: root.theme-style-index == 0;
+                clicked => { root.select-theme(0); }
+            }
+            KonnextButton {
+                horizontal-stretch: 1;
+                text: MobileStrings.theme-cupertino-label;
+                selected: root.theme-style-index == 1;
+                clicked => { root.select-theme(1); }
+            }
+        }
+
+        KonnextSectionHeader { text: MobileStrings.color-mode-label; }
+        HorizontalLayout {
+            spacing: 8px;
+            KonnextButton {
+                horizontal-stretch: 1;
+                text: MobileStrings.mode-system-label;
+                selected: root.color-mode-index == 0;
+                clicked => { root.select-color-mode(0); }
+            }
+            KonnextButton {
+                horizontal-stretch: 1;
+                text: MobileStrings.mode-light-label;
+                selected: root.color-mode-index == 1;
+                clicked => { root.select-color-mode(1); }
+            }
+            KonnextButton {
+                horizontal-stretch: 1;
+                text: MobileStrings.mode-dark-label;
+                selected: root.color-mode-index == 2;
+                clicked => { root.select-color-mode(2); }
+            }
+        }
+    }
+}
+
+component SettingsSecondaryColumn inherits VerticalLayout {
+    in-out property <bool> biometric-locked;
+    in property <string> security-backend-text;
+    in property <string> fingerprint-text;
+    in property <[MobileDiagItem]> diag-items;
+    in property <string> diagnostics-copied-text;
+    callback toggle-biometric-lock(bool);
+    callback refresh-diagnostics();
+    callback copy-diagnostics();
+
+    spacing: MobileTheme.section-gap;
+
+    KonnextCard {
+        KonnextSectionHeader { text: MobileStrings.security-title; }
+        KonnextSwitchRow {
+            title: MobileStrings.biometric-lock-label;
+            description: root.security-backend-text;
+            checked <=> root.biometric-locked;
+            toggled(v) => { root.toggle-biometric-lock(v); }
+        }
+        Text {
+            text: root.fingerprint-text;
+            color: MobileTheme.text-muted;
+            font-size: MobileTheme.font-caption;
+            wrap: word-wrap;
+        }
+    }
+
+    KonnextCard {
+        HorizontalLayout {
+            spacing: 8px;
+            KonnextSectionHeader { horizontal-stretch: 1; text: MobileStrings.diagnostics-title; }
+            KonnextButton { text: MobileStrings.refresh-diag-label; clicked => { root.refresh-diagnostics(); } }
+            KonnextButton { text: MobileStrings.copy-diag-label; primary: true; clicked => { root.copy-diagnostics(); } }
+        }
+        if root.diagnostics-copied-text != "" : Text {
+            text: root.diagnostics-copied-text;
+            color: MobileTheme.success;
+            font-size: MobileTheme.font-caption;
+            wrap: word-wrap;
+        }
+        for line in root.diag-items : Rectangle {
+            border-radius: 6px;
+            background: MobileTheme.surface-alt;
+            HorizontalLayout {
+                padding: 8px;
+                spacing: 8px;
+                KonnextBadge {
+                    text: line.level;
+                    tint: MobileTheme.accent;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: line.text;
+                    color: MobileTheme.text-primary;
+                    font-size: MobileTheme.font-caption;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+export component KonnextMobileWindow inherits Window {
+    preferred-width: 390px;
+    preferred-height: 844px;
+    title: "Konnext";
+    background: MobileTheme.window-bg;
+
+    out property <bool> tablet-layout: root.width >= 600px;
+
+    in-out property <string> status-text: "Konnext Mobile";
+    in-out property <int> active-tab: 0; // 0: Overview, 1: Remote, 2: Files, 3: Settings
+    in-out property <bool> has-error: false;
+    in-out property <string> error-message: "";
+    in-out property <bool> empty-peers: false;
+    in-out property <string> device-name: "Konnext Pixel";
+    in-out property <string> device-os: "Android 15 • Standard";
+    in-out property <string> sas-code: "482 915";
+    in-out property <image> qr-image;
+    in-out property <bool> phone-to-phone-enabled: false;
+    in-out property <[MobilePeerItem]> peers;
+    in-out property <string> quick-action-feedback: "";
+    in-out property <bool> phonenet-enabled: false;
+    in-out property <string> phonenet-rx-text: "0 B";
+    in-out property <string> phonenet-tx-text: "0 B";
+    in-out property <int> phonenet-tunnels: 0;
+    in-out property <string> phonenet-mode-text: "SOCKS5 + HTTP CONNECT";
+
+    in-out property <float> touch-x: 0.5;
+    in-out property <float> touch-y: 0.5;
+    in-out property <float> pinch-scale: 1.0;
+    in-out property <int> usb-layout-index: 0;
+    in-out property <int> gamepad-mode-index: 0;
+    in-out property <string> last-dpad-text: "";
+    in-out property <string> key-draft: "";
+
+    in-out property <[MobileFileItem]> files;
+    in-out property <[MobileAlbumItem]> albums;
+    in-out property <bool> backup-running: false;
+    in-out property <int> backup-synced: 0;
+    in-out property <int> backup-pending: 0;
+    in-out property <float> backup-progress: 0.0;
+    in-out property <bool> share-screen: false;
+    in-out property <bool> share-camera: false;
+    in-out property <bool> share-audio: false;
+    in-out property <string> clipboard-draft: "";
+    in-out property <[MobileDropNoteItem]> drop-notes;
+
+    in-out property <int> locale-index: 0;
+    in-out property <int> theme-style-index: 0;
+    in-out property <int> color-mode-index: 0;
+    in-out property <bool> biometric-locked: true;
+    in-out property <string> security-backend-text: "AndroidKeyStore + BiometricPrompt";
+    in-out property <string> fingerprint-text: "Ed25519 • 7a:c4:e1:09";
+    in-out property <[MobileDiagItem]> diag-items;
+    in-out property <string> diagnostics-copied-text: "";
+
+    callback select-tab(int);
+    callback retry-connection();
+    callback refresh-pairing();
+    callback toggle-phone-to-phone(bool);
+    callback select-peer(int);
+    callback trigger-quick-action(string);
+    callback toggle-phonenet(bool);
+    callback touch-surface-event(string, float, float);
+    callback set-pinch-zoom(float);
+    callback send-key-input(string);
+    callback select-usb-layout(int);
+    callback select-gamepad-mode(int);
+    callback dpad-action(string);
+    callback trigger-share-sheet();
+    callback toggle-photo-backup();
+    callback toggle-album(int);
+    callback toggle-capability(string, bool);
+    callback post-drop-note(string);
+    callback sync-clipboard();
+    callback select-locale(int);
+    callback select-theme(int);
+    callback select-color-mode(int);
+    callback toggle-biometric-lock(bool);
+    callback refresh-diagnostics();
+    callback copy-diagnostics();
+
+    if root.tablet-layout : tablet-rail := Rectangle {
+        x: 0px;
+        y: 0px;
+        width: MobileTheme.rail-width;
+        height: root.height;
+        background: MobileTheme.chrome-bg;
+        border-width: 1px;
+        border-color: MobileTheme.border-color;
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+
+            Text {
+                text: MobileStrings.app-title;
+                color: MobileTheme.text-primary;
+                font-size: MobileTheme.font-title;
+                font-weight: 700;
+            }
+            KonnextBadge {
+                text: MobileStrings.style-badge;
+                tint: MobileTheme.accent;
+            }
+
+            Rectangle { height: 6px; }
+
+            NavButtonItem { label: MobileStrings.nav-overview; short-tag: "OV"; active: root.active-tab == 0; rail-mode: true; clicked => { root.active-tab = 0; root.select-tab(0); } }
+            NavButtonItem { label: MobileStrings.nav-remote; short-tag: "RM"; active: root.active-tab == 1; rail-mode: true; clicked => { root.active-tab = 1; root.select-tab(1); } }
+            NavButtonItem { label: MobileStrings.nav-files; short-tag: "FL"; active: root.active-tab == 2; rail-mode: true; clicked => { root.active-tab = 2; root.select-tab(2); } }
+            NavButtonItem { label: MobileStrings.nav-settings; short-tag: "ST"; active: root.active-tab == 3; rail-mode: true; clicked => { root.active-tab = 3; root.select-tab(3); } }
+
+            Rectangle { vertical-stretch: 1; }
+
+            Text {
+                text: root.status-text;
+                color: MobileTheme.text-muted;
+                font-size: MobileTheme.font-caption;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    main-pane := VerticalLayout {
+        x: root.tablet-layout ? MobileTheme.rail-width : 0px;
+        y: 0px;
+        width: root.width - self.x;
+        height: root.height;
+
+        // Top App Bar
+        Rectangle {
+            height: 54px;
+            background: MobileTheme.chrome-bg;
+            border-width: 1px;
+            border-color: MobileTheme.border-color;
+
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 10px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.active-tab == 0 ? MobileStrings.overview-title
+                        : root.active-tab == 1 ? MobileStrings.remote-title
+                        : root.active-tab == 2 ? MobileStrings.files-title
+                        : MobileStrings.settings-title;
+                    color: MobileTheme.text-primary;
+                    font-size: MobileTheme.font-title;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                VerticalLayout {
+                    horizontal-stretch: 0;
+                    alignment: center;
+                    KonnextBadge {
+                        text: MobileStrings.style-badge;
+                        tint: MobileTheme.accent;
+                    }
+                }
+            }
+        }
+
+        // Main adaptive scrollable surface
+        Flickable {
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: inner-host.preferred-height;
+
+            inner-host := VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                padding: root.tablet-layout ? 16px : 12px;
+                spacing: MobileTheme.section-gap;
+
+                    if root.tablet-layout : tablet-two-col := HorizontalLayout {
+                        spacing: 14px;
+
+                        if root.active-tab == 0 : OverviewPrimaryColumn {
+                            horizontal-stretch: 1;
+                            has-error: root.has-error;
+                            error-message: root.error-message;
+                            empty-peers: root.empty-peers;
+                            device-name: root.device-name;
+                            device-os: root.device-os;
+                            sas-code: root.sas-code;
+                            qr-image: root.qr-image;
+                            phone-to-phone-enabled <=> root.phone-to-phone-enabled;
+                            peers: root.peers;
+                            retry-connection => { root.retry-connection(); }
+                            refresh-pairing => { root.refresh-pairing(); }
+                            toggle-phone-to-phone(v) => { root.toggle-phone-to-phone(v); }
+                            select-peer(i) => { root.select-peer(i); }
+                        }
+                        if root.active-tab == 0 : OverviewSecondaryColumn {
+                            horizontal-stretch: 1;
+                            quick-action-feedback: root.quick-action-feedback;
+                            phonenet-enabled <=> root.phonenet-enabled;
+                            phonenet-rx-text: root.phonenet-rx-text;
+                            phonenet-tx-text: root.phonenet-tx-text;
+                            phonenet-tunnels: root.phonenet-tunnels;
+                            phonenet-mode-text: root.phonenet-mode-text;
+                            trigger-quick-action(a) => { root.trigger-quick-action(a); }
+                            toggle-phonenet(v) => { root.toggle-phonenet(v); }
+                        }
+
+                        if root.active-tab == 1 : RemotePrimaryColumn {
+                            horizontal-stretch: 1;
+                            touch-x: root.touch-x;
+                            touch-y: root.touch-y;
+                            pinch-scale <=> root.pinch-scale;
+                            touch-surface-event(k, x, y) => { root.touch-surface-event(k, x, y); }
+                            set-pinch-zoom(s) => { root.set-pinch-zoom(s); }
+                        }
+                        if root.active-tab == 1 : RemoteSecondaryColumn {
+                            horizontal-stretch: 1;
+                            key-draft <=> root.key-draft;
+                            usb-layout-index: root.usb-layout-index;
+                            gamepad-mode-index: root.gamepad-mode-index;
+                            last-dpad-text: root.last-dpad-text;
+                            send-key-input(k) => { root.send-key-input(k); }
+                            select-usb-layout(i) => { root.select-usb-layout(i); }
+                            select-gamepad-mode(i) => { root.select-gamepad-mode(i); }
+                            dpad-action(a) => { root.dpad-action(a); }
+                        }
+
+                        if root.active-tab == 2 : FilesPrimaryColumn {
+                            horizontal-stretch: 1;
+                            files: root.files;
+                            albums: root.albums;
+                            backup-running: root.backup-running;
+                            backup-synced: root.backup-synced;
+                            backup-pending: root.backup-pending;
+                            backup-progress: root.backup-progress;
+                            trigger-share-sheet => { root.trigger-share-sheet(); }
+                            toggle-photo-backup => { root.toggle-photo-backup(); }
+                            toggle-album(i) => { root.toggle-album(i); }
+                        }
+                        if root.active-tab == 2 : FilesSecondaryColumn {
+                            horizontal-stretch: 1;
+                            share-screen <=> root.share-screen;
+                            share-camera <=> root.share-camera;
+                            share-audio <=> root.share-audio;
+                            clipboard-draft <=> root.clipboard-draft;
+                            drop-notes: root.drop-notes;
+                            toggle-capability(c, v) => { root.toggle-capability(c, v); }
+                            post-drop-note(s) => { root.post-drop-note(s); }
+                            sync-clipboard => { root.sync-clipboard(); }
+                        }
+
+                        if root.active-tab == 3 : SettingsPrimaryColumn {
+                            horizontal-stretch: 1;
+                            locale-index: root.locale-index;
+                            theme-style-index: root.theme-style-index;
+                            color-mode-index: root.color-mode-index;
+                            select-locale(i) => { root.select-locale(i); }
+                            select-theme(i) => { root.select-theme(i); }
+                            select-color-mode(i) => { root.select-color-mode(i); }
+                        }
+                        if root.active-tab == 3 : SettingsSecondaryColumn {
+                            horizontal-stretch: 1;
+                            biometric-locked <=> root.biometric-locked;
+                            security-backend-text: root.security-backend-text;
+                            fingerprint-text: root.fingerprint-text;
+                            diag-items: root.diag-items;
+                            diagnostics-copied-text: root.diagnostics-copied-text;
+                            toggle-biometric-lock(v) => { root.toggle-biometric-lock(v); }
+                            refresh-diagnostics => { root.refresh-diagnostics(); }
+                            copy-diagnostics => { root.copy-diagnostics(); }
+                        }
+                    }
+
+                    if !root.tablet-layout : VerticalLayout {
+                        spacing: MobileTheme.section-gap;
+
+                        if root.active-tab == 0 : OverviewPrimaryColumn {
+                            has-error: root.has-error;
+                            error-message: root.error-message;
+                            empty-peers: root.empty-peers;
+                            device-name: root.device-name;
+                            device-os: root.device-os;
+                            sas-code: root.sas-code;
+                            qr-image: root.qr-image;
+                            phone-to-phone-enabled <=> root.phone-to-phone-enabled;
+                            peers: root.peers;
+                            retry-connection => { root.retry-connection(); }
+                            refresh-pairing => { root.refresh-pairing(); }
+                            toggle-phone-to-phone(v) => { root.toggle-phone-to-phone(v); }
+                            select-peer(i) => { root.select-peer(i); }
+                        }
+                        if root.active-tab == 0 : OverviewSecondaryColumn {
+                            quick-action-feedback: root.quick-action-feedback;
+                            phonenet-enabled <=> root.phonenet-enabled;
+                            phonenet-rx-text: root.phonenet-rx-text;
+                            phonenet-tx-text: root.phonenet-tx-text;
+                            phonenet-tunnels: root.phonenet-tunnels;
+                            phonenet-mode-text: root.phonenet-mode-text;
+                            trigger-quick-action(a) => { root.trigger-quick-action(a); }
+                            toggle-phonenet(v) => { root.toggle-phonenet(v); }
+                        }
+
+                        if root.active-tab == 1 : RemotePrimaryColumn {
+                            touch-x: root.touch-x;
+                            touch-y: root.touch-y;
+                            pinch-scale <=> root.pinch-scale;
+                            touch-surface-event(k, x, y) => { root.touch-surface-event(k, x, y); }
+                            set-pinch-zoom(s) => { root.set-pinch-zoom(s); }
+                        }
+                        if root.active-tab == 1 : RemoteSecondaryColumn {
+                            key-draft <=> root.key-draft;
+                            usb-layout-index: root.usb-layout-index;
+                            gamepad-mode-index: root.gamepad-mode-index;
+                            last-dpad-text: root.last-dpad-text;
+                            send-key-input(k) => { root.send-key-input(k); }
+                            select-usb-layout(i) => { root.select-usb-layout(i); }
+                            select-gamepad-mode(i) => { root.select-gamepad-mode(i); }
+                            dpad-action(a) => { root.dpad-action(a); }
+                        }
+
+                        if root.active-tab == 2 : FilesPrimaryColumn {
+                            files: root.files;
+                            albums: root.albums;
+                            backup-running: root.backup-running;
+                            backup-synced: root.backup-synced;
+                            backup-pending: root.backup-pending;
+                            backup-progress: root.backup-progress;
+                            trigger-share-sheet => { root.trigger-share-sheet(); }
+                            toggle-photo-backup => { root.toggle-photo-backup(); }
+                            toggle-album(i) => { root.toggle-album(i); }
+                        }
+                        if root.active-tab == 2 : FilesSecondaryColumn {
+                            share-screen <=> root.share-screen;
+                            share-camera <=> root.share-camera;
+                            share-audio <=> root.share-audio;
+                            clipboard-draft <=> root.clipboard-draft;
+                            drop-notes: root.drop-notes;
+                            toggle-capability(c, v) => { root.toggle-capability(c, v); }
+                            post-drop-note(s) => { root.post-drop-note(s); }
+                            sync-clipboard => { root.sync-clipboard(); }
+                        }
+
+                        if root.active-tab == 3 : SettingsPrimaryColumn {
+                            locale-index: root.locale-index;
+                            theme-style-index: root.theme-style-index;
+                            color-mode-index: root.color-mode-index;
+                            select-locale(i) => { root.select-locale(i); }
+                            select-theme(i) => { root.select-theme(i); }
+                            select-color-mode(i) => { root.select-color-mode(i); }
+                        }
+                        if root.active-tab == 3 : SettingsSecondaryColumn {
+                            biometric-locked <=> root.biometric-locked;
+                            security-backend-text: root.security-backend-text;
+                            fingerprint-text: root.fingerprint-text;
+                            diag-items: root.diag-items;
+                            diagnostics-copied-text: root.diagnostics-copied-text;
+                            toggle-biometric-lock(v) => { root.toggle-biometric-lock(v); }
+                            refresh-diagnostics => { root.refresh-diagnostics(); }
+                            copy-diagnostics => { root.copy-diagnostics(); }
+                        }
+                    }
+                }
+            }
+
+            if !root.tablet-layout : bottom-nav := Rectangle {
+                height: 64px;
+                background: MobileTheme.chrome-bg;
+                border-width: 1px;
+                border-color: MobileTheme.border-color;
+
+                HorizontalLayout {
+                    width: parent.width;
+                    height: parent.height;
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    spacing: 4px;
+
+                    NavButtonItem { width: (parent.width - 24px) / 4; label: MobileStrings.nav-overview; short-tag: "OV"; active: root.active-tab == 0; rail-mode: false; clicked => { root.active-tab = 0; root.select-tab(0); } }
+                    NavButtonItem { width: (parent.width - 24px) / 4; label: MobileStrings.nav-remote; short-tag: "RM"; active: root.active-tab == 1; rail-mode: false; clicked => { root.active-tab = 1; root.select-tab(1); } }
+                    NavButtonItem { width: (parent.width - 24px) / 4; label: MobileStrings.nav-files; short-tag: "FL"; active: root.active-tab == 2; rail-mode: false; clicked => { root.active-tab = 2; root.select-tab(2); } }
+                    NavButtonItem { width: (parent.width - 24px) / 4; label: MobileStrings.nav-settings; short-tag: "ST"; active: root.active-tab == 3; rail-mode: false; clicked => { root.active-tab = 3; root.select-tab(3); } }
+                }
+            }
+    }
+}

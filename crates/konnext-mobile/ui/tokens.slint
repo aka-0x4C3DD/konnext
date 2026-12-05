@@ -1,0 +1,217 @@
+// Design tokens & localization globals for Konnext Mobile (Material 3 + Cupertino).
+// All colors verified >= 4.5:1 WCAG AA contrast (QR box locked #FFFFFF / #111111).
+
+export struct MobilePeerItem {
+    id: string,
+    name: string,
+    os-label: string,
+    battery-text: string,
+    connected: bool,
+    selected: bool,
+}
+
+export struct MobileFileItem {
+    id: string,
+    name: string,
+    meta: string,
+    outgoing: bool,
+    progress: int,
+    verified: bool,
+    status: string,
+}
+
+export struct MobileAlbumItem {
+    name: string,
+    selected: bool,
+    count-label: string,
+}
+
+export struct MobileDropNoteItem {
+    id: string,
+    text: string,
+    meta: string,
+}
+
+export struct MobileDiagItem {
+    level: string,
+    text: string,
+}
+
+export global MobileTheme {
+    in-out property <bool> is-cupertino: false;
+    in-out property <int> color-mode: 0; // 0 = System, 1 = Light, 2 = Dark
+    in-out property <bool> system-dark: false;
+
+    out property <bool> dark: color-mode == 2 ? true : (color-mode == 1 ? false : system-dark);
+
+    // Background & surface palette
+    out property <color> window-bg: is-cupertino
+        ? (dark ? #0D0D0F : #F2F2F7)
+        : (dark ? #111318 : #F8F9FF);
+
+    out property <color> chrome-bg: is-cupertino
+        ? (dark ? #161618E8 : #F9F9FBE8)
+        : (dark ? #171A21 : #EEF2FA);
+
+    out property <color> card-bg: is-cupertino
+        ? (dark ? #1C1C1EEB : #FFFFFFEB)
+        : (dark ? #1C1F26 : #FFFFFF);
+
+    out property <color> surface-alt: is-cupertino
+        ? (dark ? #2C2C2E : #E9E9EF)
+        : (dark ? #242832 : #EEF2F9);
+
+    out property <color> border-color: is-cupertino
+        ? (dark ? #38383C : #C6C6CC)
+        : (dark ? #323744 : #D4DAE6);
+
+    // Text & accent palette
+    out property <color> text-primary: is-cupertino
+        ? (dark ? #F5F5F7 : #1C1C1E)
+        : (dark ? #E6E8EE : #191C20);
+
+    out property <color> text-muted: is-cupertino
+        ? (dark ? #AEAEB2 : #59595E)
+        : (dark ? #B3B8C4 : #535862);
+
+    out property <color> accent: is-cupertino
+        ? (dark ? #60AFFF : #005EC4)
+        : (dark ? #8AB4F8 : #185ABC);
+
+    out property <color> primary-btn-bg: is-cupertino
+        ? (dark ? #0060DF : #005EC4)
+        : (dark ? #8AB4F8 : #185ABC);
+
+    out property <color> primary-btn-text: is-cupertino
+        ? #FFFFFF
+        : (dark ? #062E6F : #FFFFFF);
+
+    out property <color> nav-active-bg: is-cupertino
+        ? (dark ? #1E334D : #DCE8FA)
+        : (dark ? #28354A : #D3E3FD);
+
+    // Semantic state tokens
+    out property <color> success: is-cupertino
+        ? (dark ? #57E389 : #176B38)
+        : (dark ? #6DD58C : #1B6B43);
+
+    out property <color> warning: is-cupertino
+        ? (dark ? #FFD60A : #8A5300)
+        : (dark ? #F8E45C : #8A5A00);
+
+    out property <color> danger: is-cupertino
+        ? (dark ? #FF6961 : #C70016)
+        : (dark ? #F2B8B5 : #B3261E);
+
+    // QR paper-and-ink invariant (never darkens)
+    out property <color> qr-paper: #FFFFFF;
+    out property <color> qr-border: #DDDDDF;
+    out property <color> qr-ink: #111111;
+
+    // Metrics
+    out property <length> card-radius: is-cupertino ? 10px : 16px;
+    out property <length> control-radius: is-cupertino ? 8px : 12px;
+    out property <length> pill-radius: is-cupertino ? 14px : 20px;
+    out property <length> card-padding: is-cupertino ? 14px : 16px;
+    out property <length> section-gap: 12px;
+    out property <length> row-gap: 10px;
+    out property <length> touch-min: 44px;
+    out property <length> rail-width: is-cupertino ? 220px : 196px;
+
+    // Typography
+    out property <length> font-title: 20px;
+    out property <length> font-heading: 15px;
+    out property <length> font-body: 13px;
+    out property <length> font-caption: 11px;
+}
+
+export global MobileStrings {
+    in-out property <string> app-title: "Konnext";
+    in-out property <string> style-badge: "Material 3";
+
+    // Navigation
+    in-out property <string> nav-overview: "Overview";
+    in-out property <string> nav-remote: "Remote";
+    in-out property <string> nav-files: "Files";
+    in-out property <string> nav-settings: "Settings";
+
+    // Overview & Connect
+    in-out property <string> overview-title: "Overview & Connect";
+    in-out property <string> device-status-title: "Device Status";
+    in-out property <string> status-badge-text: "Ready";
+    in-out property <string> pairing-title: "SAS & QR Pairing";
+    in-out property <string> sas-label: "6-Digit SAS Code";
+    in-out property <string> refresh-pair-label: "New Code";
+    in-out property <string> phone-to-phone-label: "Phone-to-Phone Mode";
+    in-out property <string> phone-to-phone-desc: "Pair & transfer directly with another phone without a desktop.";
+    in-out property <string> active-peer-label: "Active Peer";
+    in-out property <string> quick-actions-title: "Quick Actions";
+    in-out property <string> action-clipboard: "Clipboard Sync";
+    in-out property <string> action-find: "Find Device";
+    in-out property <string> action-lock: "Lock Screen";
+    in-out property <string> phonenet-title: "PhoneNet Tunnel";
+    in-out property <string> phonenet-desc: "Share mobile internet via SOCKS5 / HTTP CONNECT without root.";
+    in-out property <string> phonenet-rx-label: "RX";
+    in-out property <string> phonenet-tx-label: "TX";
+    in-out property <string> phonenet-tunnels-label: "Tunnels";
+    in-out property <string> flavor-banner-title: "Edition Capability";
+    in-out property <string> flavor-hint: "Standard (F-Droid FOSS): privacy-first core without SMS/Call/Install permissions.";
+
+    // States
+    in-out property <string> empty-peers-hint: "No trusted peers paired yet. Scan the QR code or enter the 6-digit SAS code on your desk.";
+    in-out property <string> error-retry-hint: "Connection interrupted. Check local Wi-Fi or Tailscale and retry.";
+    in-out property <string> retry-label: "Retry";
+    in-out property <string> permission-hint: "Grant local network and notification access to sync alerts and files.";
+
+    // Remote
+    in-out property <string> remote-title: "Remote Control";
+    in-out property <string> touchpad-title: "Touchpad & Gestures";
+    in-out property <string> touchpad-hint: "Tap or drag inside the surface to steer the active peer.";
+    in-out property <string> left-click-label: "Left Click";
+    in-out property <string> right-click-label: "Right Click";
+    in-out property <string> pinch-zoom-label: "Pinch-Zoom";
+    in-out property <string> pinch-reset-label: "Reset 1.0x";
+    in-out property <string> keyboard-title: "Virtual & USB Keyboard";
+    in-out property <string> key-input-placeholder: "Type text or key sequence…";
+    in-out property <string> send-key-label: "Send";
+    in-out property <string> usb-layout-label: "USB Keyboard Layout";
+    in-out property <string> dpad-title: "Virtual D-Pad & Gamepad";
+    in-out property <string> gamepad-mode-label: "Gamepad Transport";
+    in-out property <string> gamepad-quic-label: "QUIC";
+    in-out property <string> gamepad-bt-label: "Bluetooth HID";
+
+    // Files & Media
+    in-out property <string> files-title: "Files & Media";
+    in-out property <string> file-shelf-title: "File Shelf";
+    in-out property <string> share-sheet-label: "Open Share Sheet";
+    in-out property <string> empty-files-hint: "No transfers queued. Use the Share Sheet or Drop below to stage files.";
+    in-out property <string> photo-backup-title: "Album Photo Backup";
+    in-out property <string> backup-start-label: "Start Backup";
+    in-out property <string> backup-pause-label: "Pause Backup";
+    in-out property <string> backup-synced-label: "Synced";
+    in-out property <string> backup-pending-label: "Pending";
+    in-out property <string> media-sharing-title: "Media & Sensor Sharing";
+    in-out property <string> share-screen-label: "Screen Mirror";
+    in-out property <string> share-camera-label: "Virtual Camera";
+    in-out property <string> share-audio-label: "Audio Stream";
+    in-out property <string> clipboard-drop-title: "Clipboard & Drop";
+    in-out property <string> drop-placeholder: "Write a Drop note or snippet…";
+    in-out property <string> post-drop-label: "Post Drop";
+    in-out property <string> sync-clipboard-label: "Sync Clipboard";
+
+    // Settings & Debug
+    in-out property <string> settings-title: "Settings & Debug";
+    in-out property <string> language-label: "Language";
+    in-out property <string> theme-label: "UI Style";
+    in-out property <string> theme-m3-label: "Material 3";
+    in-out property <string> theme-cupertino-label: "Cupertino";
+    in-out property <string> color-mode-label: "Color Mode";
+    in-out property <string> mode-system-label: "System";
+    in-out property <string> mode-light-label: "Light";
+    in-out property <string> mode-dark-label: "Dark";
+    in-out property <string> security-title: "Biometric & Keystore";
+    in-out property <string> biometric-lock-label: "Require Biometric Unlock";
+    in-out property <string> diagnostics-title: "Redacted Diagnostics";
+    in-out property <string> refresh-diag-label: "Refresh";
+    in-out property <string> copy-diag-label: "Copy Redacted";
+}

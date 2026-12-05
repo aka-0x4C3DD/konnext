@@ -1,3 +1,9 @@
+pub mod i18n;
+pub mod model;
+pub mod qr;
+pub mod snapshot;
+pub mod theme;
+
 #[allow(clippy::all, clippy::pedantic)]
 mod generated {
     slint::include_modules!();

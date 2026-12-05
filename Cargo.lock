@@ -4815,9 +4815,13 @@ dependencies = [
 name = "konnext-mobile"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "i-slint-backend-testing",
+ "konnext-proto",
+ "png 0.18.1",
  "slint",
  "slint-build",
+ "uuid",
 ]
 
 [[package]]
@@ -4951,9 +4955,13 @@ dependencies = [
 name = "konnext-tv"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "i-slint-backend-testing",
+ "konnext-proto",
+ "png 0.18.1",
  "slint",
  "slint-build",
+ "uuid",
 ]
 
 [[package]]

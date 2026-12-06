@@ -596,3 +596,108 @@ async fn verify_camera_frame_and_revocation(
                 && !granted_to_peer.contains(Capability::Audio)
     ));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pinned_accept_survives_concurrent_commands_without_cancellation() {
+    let host_dir = TempDir::new().expect("host dir");
+    let client_dir = TempDir::new().expect("client dir");
+    let (host, mut host_rx, host_snap) =
+        KonnextEngine::spawn(host_dir.path().to_path_buf(), Some(0))
+            .await
+            .expect("spawn host");
+    let (client, mut client_rx, client_snap) =
+        KonnextEngine::spawn(client_dir.path().to_path_buf(), Some(0))
+            .await
+            .expect("spawn client");
+
+    host.send(EngineCommand::StartPairingHost {
+        granted_caps: CapabilitySet::default_desk(),
+    })
+    .expect("start host pairing");
+    let sas = recv_until(&mut host_rx, |ev| match ev {
+        EngineEvent::PairingHostReady { sas_code, .. } => Some(sas_code.clone()),
+        _ => None,
+    })
+    .await;
+    client
+        .send(EngineCommand::PairWithPeer {
+            addr: host_snap.quic_addr,
+            sas_code: sas,
+            requested_caps: CapabilitySet::default_desk(),
+        })
+        .expect("pair with host");
+    let () = recv_until(&mut client_rx, |ev| match ev {
+        EngineEvent::PeerPaired(_) => Some(()),
+        _ => None,
+    })
+    .await;
+    let () = recv_until(&mut host_rx, |ev| match ev {
+        EngineEvent::PeerPaired(_) => Some(()),
+        _ => None,
+    })
+    .await;
+
+    // Hammer the host command channel while connecting so an unpinned
+    // `accept_pinned_session()` inside `tokio::select!` would be cancelled mid-TLS.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_flag = std::sync::Arc::clone(&stop);
+    let host_spam = host.clone();
+    let spammer = tokio::spawn(async move {
+        let mut toggle = false;
+        while !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+            toggle = !toggle;
+            if host_spam
+                .send(EngineCommand::SetAllowIncomingTerminal(toggle))
+                .is_err()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_micros(200)).await;
+        }
+    });
+
+    for _ in 0..5 {
+        client
+            .send(EngineCommand::ConnectPeer {
+                peer_fp: host_snap.identity_fp,
+                addr: host_snap.quic_addr,
+            })
+            .expect("connect peer");
+        let () = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match client_rx.recv().await {
+                    Some(EngineEvent::SessionConnected(fp)) if fp == host_snap.identity_fp => {
+                        break;
+                    }
+                    Some(EngineEvent::Error(err)) => {
+                        panic!("connect failed under concurrent host commands: {err}");
+                    }
+                    Some(_) => {}
+                    None => panic!("client channel closed"),
+                }
+            }
+        })
+        .await
+        .expect("client SessionConnected must not stall or cancel");
+        let () = recv_until(&mut host_rx, |ev| match ev {
+            EngineEvent::SessionConnected(fp) if *fp == client_snap.identity_fp => Some(()),
+            _ => None,
+        })
+        .await;
+        client
+            .send(EngineCommand::DisconnectPeer {
+                peer_fp: host_snap.identity_fp,
+            })
+            .expect("disconnect peer");
+        let () = recv_until(&mut client_rx, |ev| match ev {
+            EngineEvent::SessionDisconnected(fp) if *fp == host_snap.identity_fp => Some(()),
+            _ => None,
+        })
+        .await;
+    }
+
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = spammer.await;
+    let _ = client.send(EngineCommand::Shutdown);
+    let _ = host.send(EngineCommand::Shutdown);
+}

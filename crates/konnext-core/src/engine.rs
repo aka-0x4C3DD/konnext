@@ -1114,30 +1114,34 @@ impl EngineRuntime {
             }
 
             let ep = self.endpoint.clone();
-            tokio::select! {
-                res = ep.accept_pinned_session() => {
-                    self.handle_internal(InternalEvent::AcceptedPinned(res)).await;
-                }
-                Some(cmd) = cmd_rx.recv() => {
-                    if matches!(cmd, EngineCommand::Shutdown) {
-                        break;
+            let mut accept_fut = Box::pin(ep.accept_pinned_session());
+            while active_pairing.is_none() {
+                tokio::select! {
+                    res = &mut accept_fut => {
+                        self.handle_internal(InternalEvent::AcceptedPinned(res)).await;
+                        accept_fut = Box::pin(ep.accept_pinned_session());
                     }
-                    self.handle_command(cmd, &mut active_pairing).await;
-                }
-                Some(int) = int_rx.recv() => self.handle_internal(int).await,
-                _ = gamepad_idle_tick.tick() => {
-                    self.phase2.sweep_idle_gamepads();
-                }
-                Ok((ann, from)) = recv_discovery(self.discovery.as_ref()) => {
-                    if ann.fingerprint != self.identity.fingerprint() {
-                        self.discovered_os.insert(ann.fingerprint, ann.os);
-                        let _ = self.ev_tx.send(EngineEvent::PeerDiscovered(DiscoveredPeer {
-                            device_id: ann.device_id,
-                            device_name: ann.device_name,
-                            os: ann.os,
-                            addr: SocketAddr::new(from.ip(), ann.quic_port),
-                            fingerprint: ann.fingerprint,
-                        }));
+                    Some(cmd) = cmd_rx.recv() => {
+                        if matches!(cmd, EngineCommand::Shutdown) {
+                            return;
+                        }
+                        self.handle_command(cmd, &mut active_pairing).await;
+                    }
+                    Some(int) = int_rx.recv() => self.handle_internal(int).await,
+                    _ = gamepad_idle_tick.tick() => {
+                        self.phase2.sweep_idle_gamepads();
+                    }
+                    Ok((ann, from)) = recv_discovery(self.discovery.as_ref()) => {
+                        if ann.fingerprint != self.identity.fingerprint() {
+                            self.discovered_os.insert(ann.fingerprint, ann.os);
+                            let _ = self.ev_tx.send(EngineEvent::PeerDiscovered(DiscoveredPeer {
+                                device_id: ann.device_id,
+                                device_name: ann.device_name,
+                                os: ann.os,
+                                addr: SocketAddr::new(from.ip(), ann.quic_port),
+                                fingerprint: ann.fingerprint,
+                            }));
+                        }
                     }
                 }
             }

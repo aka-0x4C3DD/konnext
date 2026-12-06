@@ -336,7 +336,8 @@ pub fn export_redacted_diagnostic_bundle(
         )));
     }
     fs::create_dir_all(dest_dir)?;
-    set_dir_owner_only_perms(dest_dir)?;
+    #[cfg(unix)]
+    set_owner_only_mode(dest_dir, 0o700)?;
 
     let dest_path = dest_dir.join(file_name);
     reject_symlink_if_exists(&dest_path)?;
@@ -454,7 +455,8 @@ fn write_atomic_owner_only(
             return Err(DiagnosticExportError::Io(err));
         }
 
-        if let Err(err) = set_file_owner_only_perms(&tmp_path) {
+        #[cfg(unix)]
+        if let Err(err) = set_owner_only_mode(&tmp_path, 0o600) {
             let _ = fs::remove_file(&tmp_path);
             return Err(err);
         }
@@ -477,29 +479,10 @@ fn write_atomic_owner_only(
     )))
 }
 
-fn set_dir_owner_only_perms(path: &Path) -> Result<(), DiagnosticExportError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-    }
-    Ok(())
-}
-
-fn set_file_owner_only_perms(path: &Path) -> Result<(), DiagnosticExportError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-    }
+#[cfg(unix)]
+fn set_owner_only_mode(path: &Path, mode: u32) -> Result<(), DiagnosticExportError> {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
     Ok(())
 }
 

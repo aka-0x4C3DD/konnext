@@ -1,0 +1,60 @@
+name: Feature Request
+description: Propose an enhancement, module improvement, or platform capability for Konnext
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check the repository roadmap (`docs/plan.md`) and [existing issues](https://github.com/aka-0x4C3DD/konnext/issues) first. Note that **Konnext Web** (`TwinDesk Web`) and legacy Electron/WebRTC wire compatibility are intentionally out of scope.
+
+  - type: input
+    id: summary
+    attributes:
+      label: Summary
+      description: Short title describing the requested feature or enhancement.
+      placeholder: e.g. Add per-display scaling override in Mirroring viewer
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of Konnext does this request apply to?
+      options:
+        - Desktop UI (iced)
+        - Mobile / TV UI (Slint)
+        - Core Engine & Protocols
+        - Platform Drivers & OS Integration
+        - Security & Diagnostics
+        - Packaging & CI/CD
+        - Documentation
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case
+      description: Describe the workflow gap or friction you encountered.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Behavior
+      description: Describe the desired UX, capability flags, or platform behavior (including desktop/mobile/TV expectations).
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Environment & Redacted Context (Optional)
+      description: Optional OS/version details or redacted `konnext-diagnostics-redacted.txt` snippet. Never paste raw `konnext.log`, tokens, SAS/OTP codes, or private keys.
+      render: text
+    validations:
+      required: false

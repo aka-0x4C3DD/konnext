@@ -1,0 +1,80 @@
+name: Bug Report
+description: Report a bug in Konnext desktop, mobile, or TV (attach only redacted diagnostics — never raw logs or secrets)
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do NOT report security vulnerabilities here.** Submit security bugs privately via [GitHub Security Advisories](https://github.com/aka-0x4C3DD/konnext/security/advisories/new).
+
+        Never paste raw `logs/konnext.log` / `konnext.log.1`, `konnext://pair?...` URIs, 6-digit SAS codes, 2FA OTPs, tokens, or PEM private keys.
+
+  - type: input
+    id: summary
+    attributes:
+      label: Summary
+      description: Concise summary of the bug and observed impact.
+      placeholder: e.g. Pointer stops crossing monitor edge after resume on Wayland
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os_platform
+    attributes:
+      label: OS / Platform
+      description: Operating system or target runtime where the bug occurred.
+      options:
+        - Linux
+        - Windows
+        - macOS
+        - Android
+        - Android TV
+        - iOS
+    validations:
+      required: true
+
+  - type: input
+    id: konnext_version
+    attributes:
+      label: Konnext Version / Commit
+      description: Output of `konnext --version`, package tag, APK flavor (`standard`/`full`/`tv`), or commit SHA.
+      placeholder: e.g. 0.1.0 (Linux Flatpak) or Android standard 0.1.0
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce & Expected vs. Actual Behavior
+      description: Describe the exact steps, connected peer OSes, enabled capabilities, expected behavior, and actual behavior.
+      placeholder: |
+        1. Pair Linux desktop with ...
+        2. Enable ...
+        3. Expected: ... Actual: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Redacted Diagnostics
+      description: Paste redacted output from in-app **Copy Redacted Report** or **Export Redacted Bundle** (`konnext-diagnostics-redacted.txt`). Do NOT paste raw `konnext.log`.
+      render: text
+      placeholder: |
+        Engines in use:
+          - ...
+        Logs (redacted):
+          - ...
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: redaction_confirmed
+    attributes:
+      label: Privacy & Redaction Confirmation
+      description: Public GitHub issues are visible to everyone.
+      options:
+        - label: I confirm I did NOT paste raw `konnext.log` / `konnext.log.1`, auth tokens, `konnext://pair?...` URIs, SAS/OTP codes, PEM private keys, or sensitive clipboard/SMS data, and only attached redacted diagnostics.
+          required: true

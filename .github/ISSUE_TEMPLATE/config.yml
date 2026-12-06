@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security Vulnerability Disclosure
+    url: https://github.com/aka-0x4C3DD/konnext/security/advisories/new
+    about: Report security bugs privately via GitHub Security Advisories — NEVER open a public issue.

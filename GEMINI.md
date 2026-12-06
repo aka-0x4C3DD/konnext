@@ -2,7 +2,7 @@
 
 - **App ID:** `org.konnext.Konnext` (binary `konnext`, daemon `konnextd`)
 - **Repository:** `aka-0x4C3DD/konnext` (`GPL-3.0-or-later`, Rust Edition `2024`, Rust & Cargo latest stable `1.100`)
-- **Active Plan & Roadmap:** [docs/plan.md](docs/plan.md) (7 phases targeting TwinDesk v3.3.2 parity excluding Web & legacy Electron wire interop: Phase 0 Scaffold ✓ → Phase 1 Desktop Core ✓ → Phase 2 Media/Virtual ✓ → Phase 2.5 Desktop Deep Parity & Cross-OS Drivers → Phase 3 Mobile/TV Slint → Phase 4 Mesh/Full-KVM/AirPlay/SMB/iOS-Signer → Phase 5 Release Distribution)
+- **Active Plan & Roadmap:** [docs/plan.md](docs/plan.md) (7 phases targeting TwinDesk v3.3.2 parity excluding Web & legacy Electron wire interop: Phase 0 ✓ → Phase 1 ✓ → Phase 2 ✓ → Phase 2.5 ✓ → Phase 3 ✓ → CI/CD Hardening ✓ → Phase 4 next (Mesh/Full-KVM/AirPlay/SMB/iOS-Signer) → Phase 5 Release Distribution)
 
 ## Agent Skill and Tool Usage
 
@@ -29,14 +29,17 @@
 
 | When you are… | Rule that applies | Open before acting |
 |---|---|---|
+| Starting a session or loading repo rules | Read master agent instructions & current roadmap before planning (`CLAUDE.md` imports `@AGENTS.md`) | [AGENTS.md](AGENTS.md) + [docs/plan.md](docs/plan.md) |
 | Writing, fixing, refactoring, or choosing deps | Read touched code first; write the shortest complete diff; delete bloat; use latest stable crates (`cargo info`/`cargo update`); verify crate APIs via `context7` | `ponytail` + `rust-pro` |
-| Adding or changing behavior | Strict TDD with **real** tests (zero mocks): write failing unit/integration test first, watch red, then implement | `test-driven-development` |
-| Touching crypto, auth, pairing, IPC, files, or daemon | Verify STRIDE mitigations, ACL enforcement, OS keyring, and path sandboxing | [docs/security/threat-model.md](docs/security/threat-model.md) + `threat-modeling-expert` + `cc-skill-security-review` + `auth-implementation-patterns` |
+| Adding or changing behavior | Strict TDD with **real** tests (zero mocks): write failing unit/integration test first, watch red, then implement | `test-driven-development` + [CONTRIBUTING.md](CONTRIBUTING.md) |
+| Touching crypto, auth, pairing, IPC, files, or daemon | Verify STRIDE mitigations, ACL enforcement, OS keyring, and path sandboxing | [docs/security/threat-model.md](docs/security/threat-model.md) + [SECURITY.md](SECURITY.md) + `threat-modeling-expert` + `cc-skill-security-review` + `auth-implementation-patterns` |
+| Touching diagnostic redaction, log export, URL validation, or issue reporting | Enforce `user_consented` default `false`, pure-`std` secret/PII/path redaction, `0600` atomic write, RFC 3986 `%XX` + `REPO_URL_PREFIX` checks, and tokenless `issues/new` links | [docs/security/threat-model.md](docs/security/threat-model.md) + [SECURITY.md](SECURITY.md) + [.github/ISSUE_TEMPLATE/bug_report.yml](.github/ISSUE_TEMPLATE/bug_report.yml) |
 | Building or styling desktop/mobile screens or themes | Check the Jobs Map, use native OS tokens (KDE/GNOME/Win/macOS/Android/iOS), measure contrast with `color.py`, cover all UI states | [design/README.md](design/README.md) + `ui-design` + `ui-states` + `ui-a11y` |
+| Editing docs, README, issue/PR templates, or agent instructions | Keep must-follow entry rules in first 32 KiB, preserve all owner rules, keep `CLAUDE.md` strictly `@AGENTS.md`, verify YAML, links, and `check_reachable.py` | [AGENTS.md](AGENTS.md) + [CONTRIBUTING.md](CONTRIBUTING.md) + [SECURITY.md](SECURITY.md) |
 | Starting a task or saving work in Git | Branch per milestone, Conventional Commits via `git commit -F -` (never commit/push directly to `main`) | `create-branch` + `commit` |
 | Finishing a run or completing a phase | Update [docs/plan.md](docs/plan.md) status, append **Before / During / End** to [docs/journal.md](docs/journal.md), commit verified work, push branch to `origin`, and `gh run watch --exit-status` to 100% green across all OS runners | [docs/journal.md](docs/journal.md) + `commit` + `git-pushing` |
-| Reviewing changes or a PR | Full plain-English quality & lean review with concrete failure cases | `ponytail-review` |
-| Editing CI/CD workflows or packaging | Keep toolchain floor `1.100`, latest stable Action tags, zero warnings, and all gates (`fmt`, `clippy`, `test`, `cargo-deny`, `packaging-lint`) | `ci-cd-and-automation` |
+| Reviewing changes or a PR | Full plain-English quality & lean review with concrete failure cases | `ponytail-review` + [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) |
+| Editing CI/CD workflows or packaging | Keep toolchain floor `1.100`, latest stable Action tags, zero warnings, and all gates (`fmt`, `clippy`, `test`, `cargo-deny`, `packaging-lint`) | [docs/ci-cd-resolution-spec.md](docs/ci-cd-resolution-spec.md) + `ci-cd-and-automation` |
 
 ## Real CI Tiers (every tier is a mandatory merge/release gate)
 

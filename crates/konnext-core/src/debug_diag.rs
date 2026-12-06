@@ -8,6 +8,12 @@ use konnext_proto::desktop_deep::{
     DebugTelemetrySnapshot, MAX_DIAGNOSTIC_ENGINES, MAX_DIAGNOSTIC_LINES,
     MAX_DIAGNOSTIC_TEXT_BYTES, PeerDiagnosticLine,
 };
+pub use konnext_proto::diagnostics::{
+    DiagnosticExportError, GITHUB_ISSUES_NEW_BASE, IssueReportInput, IssueReportKind,
+    MAX_GITHUB_ISSUE_URL_BYTES, REDACTED_BUNDLE_FILENAME, build_github_issue_url,
+    default_os_platform, export_redacted_diagnostic_bundle, percent_encode_rfc3986,
+    redact_diagnostics,
+};
 use konnext_proto::media::VideoCodec;
 use konnext_proto::offnet::TransportKind;
 use konnext_proto::screen::MAX_NAME_BYTES;
@@ -280,136 +286,26 @@ pub const fn default_kvm_backend_label() -> &'static str {
 }
 
 #[must_use]
-pub fn redact_diagnostics(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut in_pem_block = false;
-    for line in input.lines() {
-        let trimmed = line.trim();
-        if trimmed.contains("-----BEGIN ") && trimmed.contains("KEY-----") {
-            in_pem_block = true;
-            out.push_str("[REDACTED_KEY]\n");
-            continue;
-        }
-        if in_pem_block {
-            if trimmed.contains("-----END ") && trimmed.contains("KEY-----") {
-                in_pem_block = false;
-            }
-            continue;
-        }
-        let scrubbed = redact_line(line);
-        out.push_str(&scrubbed);
-        out.push('\n');
-    }
-    if !input.ends_with('\n') && out.ends_with('\n') {
-        out.pop();
-    }
-    out
-}
-
-fn redact_line(line: &str) -> String {
-    let mut current = line.to_string();
-    for (needle, tag) in [
-        ("clipboard_text=", "[REDACTED_CONTENT]"),
-        ("drop_text=", "[REDACTED_CONTENT]"),
-        ("clip_draft=", "[REDACTED_CONTENT]"),
-        ("drop_draft=", "[REDACTED_CONTENT]"),
-        ("auth_token=", "[REDACTED_TOKEN]"),
-        ("token=", "[REDACTED_TOKEN]"),
-        ("token:", "[REDACTED_TOKEN]"),
-        ("Bearer ", "[REDACTED_TOKEN]"),
-        ("password=", "[REDACTED_SECRET]"),
-        ("shared_secret=", "[REDACTED_SECRET]"),
-        ("secret=", "[REDACTED_SECRET]"),
-        ("sas_code=", "[REDACTED_SAS]"),
-        ("SAS:", "[REDACTED_SAS]"),
-        ("sas=", "[REDACTED_SAS]"),
-        ("otp=", "[REDACTED_OTP]"),
-        ("OTP:", "[REDACTED_OTP]"),
-    ] {
-        current = scrub_keyed_value(&current, needle, tag);
-    }
-    scrub_digit_secrets(&current)
-}
-
-fn scrub_keyed_value(input: &str, needle: &str, replacement: &str) -> String {
-    let lower = input.to_ascii_lowercase();
-    let needle_lc = needle.to_ascii_lowercase();
-    let mut result = String::with_capacity(input.len());
-    let mut pos = 0;
-
-    while let Some(rel) = lower[pos..].find(&needle_lc) {
-        let match_start = pos + rel;
-        result.push_str(&input[pos..match_start]);
-        result.push_str(needle);
-        let val_start = match_start + needle.len();
-        let rest = &input[val_start..];
-        let trimmed_ws = rest.len() - rest.trim_start_matches(' ').len();
-        if trimmed_ws > 0 {
-            result.push_str(&rest[..trimmed_ws]);
-        }
-        let after_ws = &rest[trimmed_ws..];
-        let consumed = if let Some(quoted_rest) = after_ws.strip_prefix('"') {
-            if let Some(end_quote) = quoted_rest.find('"') {
-                1 + end_quote + 1
-            } else {
-                after_ws.len()
-            }
-        } else {
-            after_ws
-                .find(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ')'))
-                .unwrap_or(after_ws.len())
-        };
-        result.push_str(replacement);
-        pos = val_start + trimmed_ws + consumed;
-    }
-    result.push_str(&input[pos..]);
-    result
-}
-
-fn scrub_digit_secrets(line: &str) -> String {
-    let lower = line.to_ascii_lowercase();
-    let has_sas = lower.contains("sas") || lower.contains("pairing");
-    let has_otp = lower.contains("otp")
-        || lower.contains("verification")
-        || lower.contains("passcode")
-        || lower.contains("2fa");
-    if !has_sas && !has_otp {
-        return line.to_string();
-    }
-
-    let mut out = String::with_capacity(line.len());
-    let bytes = line.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i].is_ascii_digit() {
-            let start = i;
-            while i < bytes.len() && bytes[i].is_ascii_digit() {
-                i += 1;
-            }
-            let len = i - start;
-            if has_sas && len == 6 {
-                out.push_str("[REDACTED_SAS]");
-            } else if has_otp && (4..=8).contains(&len) {
-                out.push_str("[REDACTED_OTP]");
-            } else {
-                out.push_str(&line[start..i]);
-            }
-        } else {
-            let ch = line[i..].chars().next().unwrap_or(' ');
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    out
-}
-
-#[must_use]
 pub fn read_redacted_log_tail(config_dir: &Path, max_lines: usize) -> String {
-    let log_path = config_dir.join("logs").join("konnext.log");
-    let Ok(raw) = fs::read_to_string(log_path) else {
+    if max_lines == 0 {
         return String::new();
-    };
-    let lines: Vec<&str> = raw.lines().collect();
+    }
+    let logs_dir = config_dir.join("logs");
+    let mut combined = String::new();
+    for name in ["konnext.log.1", "konnext.log"] {
+        let log_path = logs_dir.join(name);
+        if let Ok(bytes) = fs::read(log_path) {
+            let text = String::from_utf8_lossy(&bytes);
+            if !combined.is_empty() && !combined.ends_with('\n') && !text.is_empty() {
+                combined.push('\n');
+            }
+            combined.push_str(&text);
+        }
+    }
+    if combined.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<&str> = combined.lines().collect();
     let start = lines.len().saturating_sub(max_lines);
     let tail = lines[start..].join("\n");
     redact_diagnostics(&tail)
@@ -437,15 +333,12 @@ pub fn build_redacted_report(
             .map(|l| format!("[{:?}] {}: {}", l.severity, l.subsystem, l.message))
             .collect::<Vec<_>>()
             .join("\n");
-        sections.push(format!("Peer diagnostics:\n{}", redact_diagnostics(&diag)));
+        sections.push(format!("Peer diagnostics:\n{diag}"));
     }
     if !log_tail.trim().is_empty() {
-        sections.push(format!(
-            "Logs (redacted):\n{}",
-            redact_diagnostics(log_tail)
-        ));
+        sections.push(format!("Logs (redacted):\n{log_tail}"));
     }
-    sections.join("\n\n")
+    redact_diagnostics(&sections.join("\n\n"))
 }
 
 fn truncate_utf8(s: &str, max_bytes: usize) -> String {

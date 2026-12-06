@@ -1,4 +1,5 @@
 pub mod desktop_deep;
+pub mod diagnostics;
 pub mod drive;
 pub mod error;
 pub mod identity;

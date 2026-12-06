@@ -716,11 +716,11 @@ impl Phase2DesktopState {
         let debug = DebugViewState {
             engines: snap.engines_status.clone(),
             peer_telemetry: Vec::new(),
-            redacted_logs: konnext_core::debug_diag::read_redacted_log_tail(
-                &snap.config_dir.join("logs"),
-                80,
-            ),
+            redacted_logs: konnext_core::debug_diag::read_redacted_log_tail(&snap.config_dir, 80),
             last_copied_notice: None,
+            consent_verbose_export: false,
+            last_exported_bundle: None,
+            last_opened_issue_url: None,
         };
         Self {
             drive: DriveViewModel {
@@ -1236,6 +1236,21 @@ impl KonnextApp {
         self.selected_peer
             .and_then(|fp| self.peers.iter().find(|p| p.fingerprint == fp))
             .or_else(|| self.peers.first())
+    }
+
+    pub fn prepare_github_issue_url(
+        &mut self,
+        kind: konnext_core::debug_diag::IssueReportKind,
+    ) -> String {
+        let os_platform = konnext_core::debug_diag::default_os_platform();
+        let url = self.phase2.debug.build_issue_url(
+            kind,
+            os_platform,
+            env!("CARGO_PKG_VERSION"),
+            &self.config_dir,
+        );
+        self.phase2.debug.last_opened_issue_url = Some(url.clone());
+        url
     }
 
     #[must_use]

@@ -4,11 +4,13 @@ use iced::widget::{column, container, row, scrollable, text, toggler};
 use iced::{
     Alignment, Background, Border, Color, Element, Fill, Point, Rectangle, Renderer, Size, Theme,
 };
+use konnext_core::debug_diag::IssueReportKind;
 use konnext_core::i18n::{TextKey, t};
 use konnext_proto::APP_ID;
 
-use crate::state::{KonnextApp, Message};
+use crate::state::{KonnextApp, Message, Page};
 use crate::theme::ThemeTokens;
+use crate::views::debug::DebugMsg;
 use crate::views::{
     badge, card, page_header, primary_btn, secondary_btn, section_card, settings_row,
 };
@@ -142,10 +144,39 @@ fn view_updates(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
 }
 
 fn view_project(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
+    let locale = app.locale();
     section_card(
         tokens,
         Some("Project & Logs"),
         vec![
+            settings_row(
+                tokens,
+                t(locale, TextKey::AboutReportRowTitle),
+                t(locale, TextKey::AboutReportRowDesc),
+                row![
+                    primary_btn(
+                        tokens,
+                        t(locale, TextKey::DebugReportIssue),
+                        Some(Message::Debug(DebugMsg::ReportGitHubIssue(
+                            IssueReportKind::BugReport,
+                        ))),
+                    ),
+                    secondary_btn(
+                        tokens,
+                        t(locale, TextKey::DebugSendFeedback),
+                        Some(Message::Debug(DebugMsg::ReportGitHubIssue(
+                            IssueReportKind::Feedback,
+                        ))),
+                    ),
+                    secondary_btn(
+                        tokens,
+                        t(locale, TextKey::AboutRedactedDiagnostics),
+                        Some(Message::Navigate(Page::Debug)),
+                    ),
+                ]
+                .spacing(8)
+                .wrap(),
+            ),
             settings_row(
                 tokens,
                 "Source code",
@@ -169,7 +200,11 @@ fn view_project(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
             settings_row(
                 tokens,
                 "Log files",
-                format!("{}/logs/konnext.log", app.config_dir.display()),
+                format!(
+                    "{}/logs/konnext.log — {}",
+                    app.config_dir.display(),
+                    t(locale, TextKey::AboutRawLogWarning)
+                ),
                 secondary_btn(tokens, "Open log folder", Some(Message::OpenLogFolder)),
             ),
         ],

@@ -414,6 +414,13 @@ fn issue_reporter_validates_github_urls_and_redacts_secrets_across_bridge_and_un
     assert!(!redacted.contains("a@b.com"));
     assert!(redacted.contains("ok=1"));
 
+    let hash_redacted = redact_diagnostic_text(
+        "pairing sha256=ab123456cd otp_ref=cd9876ef sas: 619 304".to_string(),
+    );
+    assert!(hash_redacted.contains("sha256=ab123456cd"));
+    assert!(hash_redacted.contains("otp_ref=cd9876ef"));
+    assert!(hash_redacted.contains("[REDACTED_SAS]"));
+
     let built = validate_and_format_issue_url(
         "bug",
         "Crash on pairing",
@@ -423,12 +430,18 @@ fn issue_reporter_validates_github_urls_and_redacts_secrets_across_bridge_and_un
     )
     .expect("valid pre-filled bug URL");
     assert!(built.starts_with("https://github.com/aka-0x4C3DD/konnext/issues/new?"));
+    assert!(built.contains("&summary=Crash%20on%20pairing&"));
     assert!(!built.contains("mysecret"));
     assert!(!built.contains("/Users/bob"));
     assert_eq!(
         validate_github_issue_url(built.clone()).expect("validate built URL"),
         built
     );
+
+    let feedback_built =
+        validate_and_format_issue_url("feedback", "Idea title", "iOS", "0.1.0", "")
+            .expect("valid pre-filled feedback URL");
+    assert!(feedback_built.contains("&summary=Idea%20title&"));
 
     // Reject untrusted hosts, wrong subpaths, malformed %XX triplets, whitespace, and oversized URLs
     assert!(

@@ -166,6 +166,22 @@ fn mobile_redaction_strips_all_pems_secrets_uris_paths_macs_emails_and_otps() {
 }
 
 #[test]
+fn mobile_redaction_preserves_alphanumeric_hex_ids_while_scrubbing_sas_and_otp() {
+    let hash_line = "pairing sha256=ab123456cd otp_ref=cd9876ef and sas: 619 304";
+    let hash_scrubbed = redact_mobile_diagnostics(hash_line);
+    assert!(
+        hash_scrubbed.contains("sha256=ab123456cd"),
+        "hex digest corrupted: {hash_scrubbed}"
+    );
+    assert!(
+        hash_scrubbed.contains("otp_ref=cd9876ef"),
+        "alphanumeric ref corrupted: {hash_scrubbed}"
+    );
+    assert!(hash_scrubbed.contains("[REDACTED_SAS]"));
+    assert!(!hash_scrubbed.contains("619 304"));
+}
+
+#[test]
 fn build_mobile_issue_url_encodes_rfc3986_bounds_length_and_scrubs_secrets() {
     let bug_url = build_mobile_issue_url(&IssueReportInput {
         kind: IssueReportKind::BugReport,
@@ -183,6 +199,7 @@ fn build_mobile_issue_url_encodes_rfc3986_bounds_length_and_scrubs_secrets() {
         "unexpected bug URL prefix: {bug_url}"
     );
     assert!(bug_url.len() <= 6144, "URL length {} > 6144", bug_url.len());
+    assert!(bug_url.contains("&summary=Sync%20stall"));
     assert!(bug_url.contains("os_platform=Android"));
     assert!(bug_url.contains("konnext_version=0.1.0"));
     assert!(!bug_url.contains("secret123"));
@@ -213,6 +230,7 @@ fn build_mobile_issue_url_encodes_rfc3986_bounds_length_and_scrubs_secrets() {
     assert!(fb_url.starts_with(
         "https://github.com/aka-0x4C3DD/konnext/issues/new?template=feature_request.yml&labels=enhancement&"
     ));
+    assert!(fb_url.contains("&summary=Add%20battery%20indicator&"));
     assert!(!fb_url.contains("user@example.com"));
 }
 
@@ -286,10 +304,9 @@ fn mobile_slint_settings_consent_export_report_and_seven_locales_work_end_to_end
     let tmp = TestTempDir::new("konnext-mobile-export-tdd");
     let mut state = MobileAppState::sample();
     state.diagnostics_export_dir = tmp.path().join("mobile_exports");
-    state
-        .diagnostics
-        .raw_logs
-        .push("token=secret_ui_tok /home/alice/secret.key mail=a@b.org".to_string());
+    state.diagnostics.raw_logs.push(
+        "token=secret_ui_tok UNCONSENTED_MARKER /home/alice/secret.key mail=a@b.org".to_string(),
+    );
 
     let ctrl = MobileController::mount(
         MobileUiConfig {
@@ -302,13 +319,28 @@ fn mobile_slint_settings_consent_export_report_and_seven_locales_work_end_to_end
     ctrl.window.show().expect("show window");
     ctrl.window.invoke_select_tab(MobileTab::Settings.index());
 
-    // Default consent is false; export must not write any file.
+    // Default consent is false; export must not write any file and notice must mark warning=true.
     assert!(!ctrl.window.get_diagnostics_consent_checked());
     assert!(!ctrl.state.borrow().diagnostics_consent_checked);
     ctrl.window.invoke_export_diagnostics();
     assert!(!tmp.path().join("mobile_exports").exists());
     assert!(ctrl.window.get_diagnostics_export_path().is_empty());
     assert!(!ctrl.window.get_diagnostics_copied_text().is_empty());
+    assert!(ctrl.window.get_diagnostics_notice_warning());
+
+    // Reporting an issue BEFORE consent must omit verbose raw_logs!
+    ctrl.window.invoke_report_issue();
+    let unconsented_bug_url = ctrl.window.get_last_issue_url().to_string();
+    assert!(unconsented_bug_url.contains("&summary="));
+    assert!(
+        !unconsented_bug_url.contains("UNCONSENTED_MARKER"),
+        "verbose raw_logs leaked into issue URL before consent: {unconsented_bug_url}"
+    );
+    assert!(!ctrl.window.get_diagnostics_notice_warning());
+
+    // Even after last_issue_url is populated, unconsented export must still show warning=true!
+    ctrl.window.invoke_export_diagnostics();
+    assert!(ctrl.window.get_diagnostics_notice_warning());
 
     // Toggle consent via real Slint switch element in phone layout, then click export button.
     let consent_label = t(MobileLocale::En, MobileTextKey::DiagnosticsConsentLabel);
@@ -318,6 +350,7 @@ fn mobile_slint_settings_consent_export_report_and_seven_locales_work_end_to_end
     consent_switch.invoke_accessible_default_action();
     assert!(ctrl.window.get_diagnostics_consent_checked());
     assert!(ctrl.state.borrow().diagnostics_consent_checked);
+    assert!(!ctrl.window.get_diagnostics_notice_warning());
 
     let export_label = t(MobileLocale::En, MobileTextKey::ExportDiagLabel);
     let export_btn = ElementHandle::find_by_accessible_label(&ctrl.window, export_label)
@@ -334,17 +367,20 @@ fn mobile_slint_settings_consent_export_report_and_seven_locales_work_end_to_end
     assert!(!exported_text.contains("secret_ui_tok"));
     assert!(!exported_text.contains("/home/alice"));
     assert!(!exported_text.contains("a@b.org"));
+    assert!(!ctrl.window.get_diagnostics_notice_warning());
     assert_eq!(
         ctrl.window.get_diagnostics_export_path().as_str(),
         exported.display().to_string()
     );
 
-    // Report issue + Send feedback build redacted URLs, update state/UI, and invoke launcher.
+    // Report issue + Send feedback WITH consent include redacted logs, summary, and invoke launcher.
     ctrl.window.invoke_report_issue();
     let bug_url = ctrl.window.get_last_issue_url().to_string();
     assert!(bug_url.starts_with(
         "https://github.com/aka-0x4C3DD/konnext/issues/new?template=bug_report.yml&labels=bug&"
     ));
+    assert!(bug_url.contains("UNCONSENTED_MARKER"));
+    assert!(bug_url.contains("&summary="));
     assert!(bug_url.contains("os_platform=iOS"));
     assert!(!bug_url.contains("secret_ui_tok"));
 
@@ -353,7 +389,8 @@ fn mobile_slint_settings_consent_export_report_and_seven_locales_work_end_to_end
     assert!(fb_url.starts_with(
         "https://github.com/aka-0x4C3DD/konnext/issues/new?template=feature_request.yml&labels=enhancement&"
     ));
-    assert_eq!(ctrl.state.borrow().opened_issue_urls.len(), 2);
+    assert!(fb_url.contains("&summary="));
+    assert_eq!(ctrl.state.borrow().opened_issue_urls.len(), 3);
 
     // Tablet split layout (>= 600dp) also mounts Settings controls cleanly and updates 7 locales.
     ctrl.window

@@ -837,6 +837,7 @@ component SettingsSecondaryColumn inherits VerticalLayout {
     in property <string> fingerprint-text;
     in property <[MobileDiagItem]> diag-items;
     in property <string> diagnostics-copied-text;
+    in property <bool> diagnostics-notice-warning: false;
     in-out property <bool> diagnostics-consent-checked: false;
     in property <string> diagnostics-export-path;
     in property <string> last-issue-url;
@@ -899,7 +900,7 @@ component SettingsSecondaryColumn inherits VerticalLayout {
         }
         if root.diagnostics-copied-text != "" : Text {
             text: root.diagnostics-copied-text;
-            color: root.diagnostics-consent-checked || root.last-issue-url != "" ? MobileTheme.success : MobileTheme.warning;
+            color: root.diagnostics-notice-warning ? MobileTheme.warning : MobileTheme.success;
             font-size: MobileTheme.font-caption;
             wrap: word-wrap;
         }
@@ -993,6 +994,7 @@ export component KonnextMobileWindow inherits Window {
     in-out property <string> diagnostics-copied-text: "";
     in-out property <bool> diagnostics-consent-checked: false;
     in-out property <string> diagnostics-export-path: "";
+    in-out property <bool> diagnostics-notice-warning: false;
     in-out property <string> last-issue-url: "";
 
     callback select-tab(int);
@@ -1212,6 +1214,7 @@ export component KonnextMobileWindow inherits Window {
                             fingerprint-text: root.fingerprint-text;
                             diag-items: root.diag-items;
                             diagnostics-copied-text: root.diagnostics-copied-text;
+                            diagnostics-notice-warning: root.diagnostics-notice-warning;
                             diagnostics-consent-checked <=> root.diagnostics-consent-checked;
                             diagnostics-export-path: root.diagnostics-export-path;
                             last-issue-url: root.last-issue-url;
@@ -1308,6 +1311,7 @@ export component KonnextMobileWindow inherits Window {
                             fingerprint-text: root.fingerprint-text;
                             diag-items: root.diag-items;
                             diagnostics-copied-text: root.diagnostics-copied-text;
+                            diagnostics-notice-warning: root.diagnostics-notice-warning;
                             diagnostics-consent-checked <=> root.diagnostics-consent-checked;
                             diagnostics-export-path: root.diagnostics-export-path;
                             last-issue-url: root.last-issue-url;

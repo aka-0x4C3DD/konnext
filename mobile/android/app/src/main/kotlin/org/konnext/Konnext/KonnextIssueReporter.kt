@@ -148,8 +148,8 @@ object KonnextIssueReporter {
     private fun redactLineFallback(line: String): String {
         var s = line.replace(Regex("(?i)konnext://pair\\?[^\\s\"',;)>\\]}]+"), "konnext://pair?[REDACTED_PAIR_URI]")
         s = s.replace(
-            Regex("(?i)\\b(auth_token|token|api_key|session_key|cookie|authorization|password|secret|shared_secret|passphrase|private_key|psk|spake2|sas_code|sas|otp|clipboard_text|drop_text|clip_draft|drop_draft|sms_body|message_body|phone_number|caller_id)\\s*([=:])\\s*(\"[^\"]*\"|'[^']*'|[^\\s,;\\)&\\}]+)"),
-            "$1$2[REDACTED]",
+            Regex("(?i)(?:^|(?<=[^A-Za-z0-9_]))((?:\"|')?(?:auth_token|token|api_key|session_key|cookie|authorization|password|secret|shared_secret|passphrase|private_key|psk|spake2|sas_code|sas|otp|clipboard_text|drop_text|clip_draft|drop_draft|sms_body|message_body|phone_number|caller_id)(?:\"|')?\\s*[=:]\\s*)(?:\\[REDACTED(?:_[A-Z]+)?\\]|\"[^\"]*\"|'[^']*'|[^\\s,;\\)&\\}\\]]+)"),
+            "$1[REDACTED]",
         )
         s = s.replace(Regex("(?i)\\bbearer\\s+[^\\s,;\\)&\\}]+"), "Bearer [REDACTED_TOKEN]")
         s = s.replace(Regex("(/home/|/Users/|[A-Za-z]:\\\\\\\\Users\\\\\\\\|[A-Za-z]:\\\\Users\\\\|[A-Za-z]:/Users/)[^\\s/\\\\\"',;\\)\\]&:]+"), "$1[REDACTED_USER]")
@@ -176,15 +176,20 @@ object KonnextIssueReporter {
         val cleanVer = redactDiagnosticsFallback(konnextVersion.trim()).take(48)
         val cleanDiag = redactDiagnosticsFallback(diagnostics.trim())
 
+        val encodedTitle = percentEncodeRfc3986(cleanTitle)
         val prefix = StringBuilder(512)
         prefix.append(ISSUE_NEW_PREFIX)
         if (isFeedback) {
             prefix.append("?template=feature_request.yml&labels=enhancement&title=")
-            prefix.append(percentEncodeRfc3986(cleanTitle))
+            prefix.append(encodedTitle)
+            prefix.append("&summary=")
+            prefix.append(encodedTitle)
             prefix.append("&diagnostics=")
         } else {
             prefix.append("?template=bug_report.yml&labels=bug&title=")
-            prefix.append(percentEncodeRfc3986(cleanTitle))
+            prefix.append(encodedTitle)
+            prefix.append("&summary=")
+            prefix.append(encodedTitle)
             prefix.append("&os_platform=")
             prefix.append(percentEncodeRfc3986(cleanOs))
             prefix.append("&konnext_version=")

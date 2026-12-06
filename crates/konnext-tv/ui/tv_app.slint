@@ -199,6 +199,7 @@ export component KonnextTvWindow inherits Window {
     in-out property <bool> diagnostics-consent-checked: false;
     in-out property <string> diagnostics-export-path: "";
     in-out property <string> diagnostics-feedback-text: "";
+    in-out property <bool> diagnostics-notice-warning: false;
     in-out property <string> redacted-diag-summary: "";
     in-out property <string> last-issue-url: "";
     in-out property <string> issue-qr-url: "";
@@ -715,7 +716,7 @@ export component KonnextTvWindow inherits Window {
 
                                     if root.diagnostics-feedback-text != "" : Text {
                                         text: root.diagnostics-feedback-text;
-                                        color: root.diagnostics-consent-checked || root.last-issue-url != "" ? TvTheme.success : TvTheme.warning;
+                                        color: root.diagnostics-notice-warning ? TvTheme.warning : TvTheme.success;
                                         font-size: 13px;
                                         wrap: word-wrap;
                                     }

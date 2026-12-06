@@ -118,16 +118,21 @@ pub fn validate_and_format_issue_url(
     let clean_ver = redact_diagnostics(truncate_utf8_bytes(konnext_version.trim(), 48));
     let clean_diag = redact_diagnostics(diagnostics.trim());
 
+    let encoded_title = percent_encode_rfc3986(&clean_title);
     let mut url = String::with_capacity(1024);
     if is_feedback {
         url.push_str(ISSUE_NEW_PREFIX);
         url.push_str("?template=feature_request.yml&labels=enhancement&title=");
-        url.push_str(&percent_encode_rfc3986(&clean_title));
+        url.push_str(&encoded_title);
+        url.push_str("&summary=");
+        url.push_str(&encoded_title);
         url.push_str("&diagnostics=");
     } else {
         url.push_str(ISSUE_NEW_PREFIX);
         url.push_str("?template=bug_report.yml&labels=bug&title=");
-        url.push_str(&percent_encode_rfc3986(&clean_title));
+        url.push_str(&encoded_title);
+        url.push_str("&summary=");
+        url.push_str(&encoded_title);
         url.push_str("&os_platform=");
         url.push_str(&percent_encode_rfc3986(&clean_os));
         url.push_str("&konnext_version=");
@@ -597,18 +602,21 @@ fn scrub_digit_secrets(line: &str) -> String {
                 i += 1;
             }
             let len = i - start;
+            let left_alpha = start > 0 && bytes[start - 1].is_ascii_alphabetic();
+            let right_alpha = i < bytes.len() && bytes[i].is_ascii_alphabetic();
             if has_sas
+                && !left_alpha
                 && len == 3
                 && i + 4 <= bytes.len()
                 && bytes[i] == b' '
                 && bytes[i + 1..i + 4].iter().all(u8::is_ascii_digit)
-                && (i + 4 == bytes.len() || !bytes[i + 4].is_ascii_digit())
+                && (i + 4 == bytes.len() || !bytes[i + 4].is_ascii_alphanumeric())
             {
                 out.push_str("[REDACTED_SAS]");
                 i += 4;
-            } else if has_sas && len == 6 {
+            } else if has_sas && !left_alpha && !right_alpha && len == 6 {
                 out.push_str("[REDACTED_SAS]");
-            } else if has_otp && (4..=8).contains(&len) {
+            } else if has_otp && !left_alpha && !right_alpha && (4..=8).contains(&len) {
                 out.push_str("[REDACTED_OTP]");
             } else {
                 out.push_str(&line[start..i]);

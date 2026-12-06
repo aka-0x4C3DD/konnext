@@ -138,7 +138,8 @@ class BridgeContractTest {
             includeLogsWithConsent = false,
         )
         assertNotNull(unconsentedUrl)
-        assertFalse(unconsentedUrl!!.contains("SHOULD_NOT_APPEAR_WITHOUT_CONSENT"))
+        assertTrue(unconsentedUrl!!.contains("&summary=Touchpad%20glitch&"))
+        assertFalse(unconsentedUrl.contains("SHOULD_NOT_APPEAR_WITHOUT_CONSENT"))
 
         val consentedUrl = KonnextIssueReporter.buildValidatedIssueUrl(
             kind = "bug",
@@ -147,9 +148,14 @@ class BridgeContractTest {
             includeLogsWithConsent = true,
         )
         assertNotNull(consentedUrl)
-        assertFalse(consentedUrl!!.contains("secret1"))
+        assertTrue(consentedUrl!!.contains("&summary=Touchpad%20glitch&"))
+        assertFalse(consentedUrl.contains("secret1"))
         assertFalse(consentedUrl.contains("/home/alice"))
         assertFalse(consentedUrl.contains("AA:BB:CC:DD:EE:FF"))
         assertFalse(consentedUrl.contains("a@b.org"))
+
+        val jsonRedacted = KonnextIssueReporter.redactDiagnosticsFallback("{\"auth_token\": \"secret_json\", \"ok\": 1}")
+        assertFalse(jsonRedacted.contains("secret_json"))
+        assertTrue(jsonRedacted.contains("\"ok\": 1"))
     }
 }

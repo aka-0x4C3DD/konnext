@@ -116,6 +116,12 @@ fn tv_redaction_strips_all_secrets_pems_paths_macs_emails_and_pair_uris() {
     assert!(scrubbed.contains("[REDACTED_USER]"));
     assert!(scrubbed.contains("[REDACTED_MAC]"));
     assert!(scrubbed.contains("[REDACTED_EMAIL]"));
+
+    let hash_line = "pairing sha256=ab123456cd otp_ref=cd9876ef sas: 619 304";
+    let hash_scrubbed = redact_tv_diagnostics(hash_line);
+    assert!(hash_scrubbed.contains("sha256=ab123456cd"));
+    assert!(hash_scrubbed.contains("otp_ref=cd9876ef"));
+    assert!(hash_scrubbed.contains("[REDACTED_SAS]"));
 }
 
 #[test]
@@ -133,6 +139,7 @@ fn tv_issue_url_and_consented_bundle_export_enforce_bounds_and_safety() {
         "https://github.com/aka-0x4C3DD/konnext/issues/new?template=bug_report.yml&labels=bug&"
     ));
     assert!(url.len() <= 6144);
+    assert!(url.contains("&summary=TV%20D-pad%20focus%20issue&"));
     assert!(url.contains("os_platform=Android%20TV"));
     assert!(!url.contains("secret_tv"));
     assert!(!url.contains("/home/alice"));
@@ -164,7 +171,7 @@ fn tv_dpad_settings_consent_export_report_qr_and_seven_locales() {
     state.diagnostics_export_dir = tmp.path().join("tv_ui_exports");
     state
         .diagnostic_logs
-        .push("token=secret_tv_ui mail=tv@example.com".to_string());
+        .push("token=secret_tv_ui TV_UNCONSENTED_LOG mail=tv@example.com".to_string());
 
     let ctrl = TvController::mount(TvUiConfig::default(), state).expect("mount TV controller");
     ctrl.window.show().expect("show TV window");
@@ -184,17 +191,31 @@ fn tv_dpad_settings_consent_export_report_qr_and_seven_locales() {
     send_key(&ctrl.window, Key::DownArrow); // 2: consent
     assert_eq!(ctrl.state.borrow().content_focus_index, 2);
 
-    // Move Down to index 3 (Export) BEFORE consenting -> must not touch disk!
-    send_key(&ctrl.window, Key::DownArrow);
-    assert_eq!(ctrl.state.borrow().content_focus_index, 3);
+    // Trigger Report Bug (index 4) BEFORE consent: verbose diagnostic_logs must NOT leak!
+    send_key(&ctrl.window, Key::DownArrow); // 3: export
     send_key(&ctrl.window, Key::Return);
     assert!(!tmp.path().join("tv_ui_exports").exists());
     assert!(ctrl.window.get_diagnostics_export_path().is_empty());
+    assert!(ctrl.window.get_diagnostics_notice_warning());
+
+    send_key(&ctrl.window, Key::DownArrow); // 4: report bug without consent
+    send_key(&ctrl.window, Key::Return);
+    let unconsented_bug_url = ctrl.window.get_last_issue_url().to_string();
+    assert!(unconsented_bug_url.contains("&summary="));
+    assert!(!unconsented_bug_url.contains("TV_UNCONSENTED_LOG"));
+    assert!(!ctrl.window.get_diagnostics_notice_warning());
+
+    // Even with last_issue_url populated, unconsented Export (index 3) still sets warning=true!
+    send_key(&ctrl.window, Key::UpArrow); // 3: export
+    send_key(&ctrl.window, Key::Return);
+    assert!(!tmp.path().join("tv_ui_exports").exists());
+    assert!(ctrl.window.get_diagnostics_notice_warning());
 
     // Move Up to consent (index 2), toggle ON, then Down to Export (index 3) and Return -> exports!
     send_key(&ctrl.window, Key::UpArrow);
     send_key(&ctrl.window, Key::Return);
     assert!(ctrl.window.get_diagnostics_consent_checked());
+    assert!(!ctrl.window.get_diagnostics_notice_warning());
     send_key(&ctrl.window, Key::DownArrow);
     send_key(&ctrl.window, Key::Return);
     let exported = tmp
@@ -205,8 +226,9 @@ fn tv_dpad_settings_consent_export_report_qr_and_seven_locales() {
     let exported_body = std::fs::read_to_string(&exported).expect("read exported bundle");
     assert!(!exported_body.contains("secret_tv_ui"));
     assert!(!exported_body.contains("tv@example.com"));
+    assert!(!ctrl.window.get_diagnostics_notice_warning());
 
-    // Down to index 4 (Report Bug) -> builds URL + scannable QR PNG
+    // Down to index 4 (Report Bug) WITH consent -> includes redacted logs + scannable QR PNG
     send_key(&ctrl.window, Key::DownArrow);
     assert_eq!(ctrl.state.borrow().content_focus_index, 4);
     send_key(&ctrl.window, Key::Return);
@@ -214,6 +236,8 @@ fn tv_dpad_settings_consent_export_report_qr_and_seven_locales() {
     assert!(bug_url.starts_with(
         "https://github.com/aka-0x4C3DD/konnext/issues/new?template=bug_report.yml&labels=bug&"
     ));
+    assert!(bug_url.contains("TV_UNCONSENTED_LOG"));
+    assert!(bug_url.contains("&summary="));
     assert!(!bug_url.contains("secret_tv_ui"));
     let qr_png = ctrl.state.borrow().issue_qr_png.clone();
     assert!(qr_png.starts_with(b"\x89PNG\r\n\x1a\n"));
@@ -241,7 +265,8 @@ fn tv_dpad_settings_consent_export_report_qr_and_seven_locales() {
     assert!(fb_url.starts_with(
         "https://github.com/aka-0x4C3DD/konnext/issues/new?template=feature_request.yml&labels=enhancement&"
     ));
-    assert_eq!(ctrl.state.borrow().opened_issue_urls.len(), 2);
+    assert!(fb_url.contains("&summary="));
+    assert_eq!(ctrl.state.borrow().opened_issue_urls.len(), 3);
 
     // 7-locale coverage for new TV strings
     let mut report_labels = HashSet::new();

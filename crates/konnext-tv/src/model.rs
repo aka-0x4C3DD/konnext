@@ -109,6 +109,7 @@ pub struct TvAppState {
     pub diagnostics_export_dir: PathBuf,
     pub diagnostics_export_path: String,
     pub diagnostics_feedback_text: String,
+    pub diagnostics_notice_warning: bool,
     pub last_issue_url: String,
     pub opened_issue_urls: Vec<String>,
     pub issue_qr_payload: String,
@@ -224,6 +225,7 @@ impl TvAppState {
             diagnostics_export_dir: std::env::temp_dir().join("konnext-tv-exports"),
             diagnostics_export_path: String::new(),
             diagnostics_feedback_text: String::new(),
+            diagnostics_notice_warning: false,
             last_issue_url: String::new(),
             opened_issue_urls: Vec::new(),
             issue_qr_payload: ISSUE_BUG_TEMPLATE_SHORT_URL.to_string(),
@@ -254,10 +256,14 @@ impl TvAppState {
     }
 }
 
-#[must_use]
-pub fn build_tv_diagnostic_report_text(state: &TvAppState) -> String {
+fn build_tv_diagnostic_report_text_scoped(state: &TvAppState, include_logs: bool) -> String {
+    let logs_section = if include_logs {
+        state.diagnostic_logs.join("\n")
+    } else {
+        "(omitted — user consent not granted)".to_string()
+    };
     let raw = format!(
-        "Konnext TV Diagnostics\nPeer: {}\nStream: {} ({})\nEngines:\n{}\nLogs:\n{}",
+        "Konnext TV Diagnostics\nPeer: {}\nStream: {} ({})\nEngines:\n{}\nLogs:\n{logs_section}",
         state.peer_name,
         state.stream_resolution,
         state.stream_quality,
@@ -267,9 +273,13 @@ pub fn build_tv_diagnostic_report_text(state: &TvAppState) -> String {
             .map(|e| format!("  - {e}"))
             .collect::<Vec<_>>()
             .join("\n"),
-        state.diagnostic_logs.join("\n"),
     );
     redact_tv_diagnostics(&raw)
+}
+
+#[must_use]
+pub fn build_tv_diagnostic_report_text(state: &TvAppState) -> String {
+    build_tv_diagnostic_report_text_scoped(state, true)
 }
 
 pub fn export_tv_diagnostic_bundle_for_state(
@@ -296,7 +306,7 @@ pub fn build_tv_issue_report_url(
         IssueReportKind::BugReport => format!("TV bug report ({})", state.stream_resolution),
         IssueReportKind::Feedback => "TV feature feedback".to_string(),
     };
-    let diag = build_tv_diagnostic_report_text(state);
+    let diag = build_tv_diagnostic_report_text_scoped(state, state.diagnostics_consent_checked);
     build_tv_issue_url(&IssueReportInput {
         kind,
         title: &title,
@@ -631,6 +641,7 @@ fn apply_tv_consent(state: &mut TvAppState, consented: bool) {
         state.diagnostics_export_path.clear();
     }
     state.diagnostics_feedback_text.clear();
+    state.diagnostics_notice_warning = false;
 }
 
 fn run_tv_export_diagnostics(state: &mut TvAppState, locale: TvLocale) {
@@ -642,14 +653,17 @@ fn run_tv_export_diagnostics(state: &mut TvAppState, locale: TvLocale) {
             state.diagnostics_export_path.clone_from(&display);
             state.diagnostics_feedback_text =
                 format!("{}: {display}", t(locale, TvTextKey::ExportedBundleLabel));
+            state.diagnostics_notice_warning = false;
         }
         Err(DiagnosticExportError::ConsentRequired) => {
             state.diagnostics_export_path.clear();
             state.diagnostics_feedback_text = t(locale, TvTextKey::ConsentRequiredHint).to_string();
+            state.diagnostics_notice_warning = true;
         }
         Err(err) => {
             state.diagnostics_export_path.clear();
             state.diagnostics_feedback_text = format!("Export failed: {err}");
+            state.diagnostics_notice_warning = true;
         }
     }
 }
@@ -663,6 +677,7 @@ fn run_tv_issue_report(
         Ok(url) => {
             state.last_issue_url.clone_from(&url);
             state.diagnostics_feedback_text = t(locale, TvTextKey::IssueUrlReadyLabel).to_string();
+            state.diagnostics_notice_warning = false;
             let short_fallback = match kind {
                 IssueReportKind::BugReport => ISSUE_BUG_TEMPLATE_SHORT_URL,
                 IssueReportKind::Feedback => ISSUE_FEEDBACK_TEMPLATE_SHORT_URL,
@@ -678,6 +693,7 @@ fn run_tv_issue_report(
         }
         Err(err) => {
             state.diagnostics_feedback_text = format!("Issue URL failed: {err}");
+            state.diagnostics_notice_warning = true;
             None
         }
     }
@@ -819,6 +835,7 @@ pub(crate) fn sync_tv_state(win: &KonnextTvWindow, config: &TvUiConfig, state: &
     win.set_diagnostics_consent_checked(state.diagnostics_consent_checked);
     win.set_diagnostics_export_path(state.diagnostics_export_path.as_str().into());
     win.set_diagnostics_feedback_text(state.diagnostics_feedback_text.as_str().into());
+    win.set_diagnostics_notice_warning(state.diagnostics_notice_warning);
     win.set_redacted_diag_summary(build_tv_diagnostic_report_text(state).into());
     win.set_last_issue_url(state.last_issue_url.as_str().into());
     win.set_issue_qr_url(state.issue_qr_payload.as_str().into());

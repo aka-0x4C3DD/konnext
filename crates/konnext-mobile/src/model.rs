@@ -439,6 +439,7 @@ pub struct MobileAppState {
     pub drop_notes: Vec<(String, String)>,
     pub diagnostics: DiagnosticsState,
     pub diagnostics_copied_text: String,
+    pub diagnostics_notice_warning: bool,
     pub diagnostics_consent_checked: bool,
     pub diagnostics_export_dir: PathBuf,
     pub diagnostics_export_path: String,
@@ -579,6 +580,7 @@ impl MobileAppState {
             )],
             diagnostics: DiagnosticsState::default(),
             diagnostics_copied_text: String::new(),
+            diagnostics_notice_warning: false,
             diagnostics_consent_checked: false,
             diagnostics_export_dir: std::env::temp_dir().join("konnext-mobile-exports"),
             diagnostics_export_path: String::new(),
@@ -591,10 +593,17 @@ impl MobileAppState {
     }
 }
 
-#[must_use]
-pub fn build_mobile_diagnostic_report_text(state: &MobileAppState) -> String {
+fn build_mobile_diagnostic_report_text_scoped(
+    state: &MobileAppState,
+    include_logs: bool,
+) -> String {
+    let logs_section = if include_logs {
+        state.diagnostics.raw_logs.join("\n")
+    } else {
+        "(omitted — user consent not granted)".to_string()
+    };
     let raw = format!(
-        "Konnext Mobile Diagnostics\nDevice: {} ({})\nSecurity: {} (biometric_locked={})\nFingerprint: {}\nPhoneNet: enabled={} tunnels={} rx={} tx={}\nLogs:\n{}",
+        "Konnext Mobile Diagnostics\nDevice: {} ({})\nSecurity: {} (biometric_locked={})\nFingerprint: {}\nPhoneNet: enabled={} tunnels={} rx={} tx={}\nLogs:\n{logs_section}",
         state.device_name,
         state.device_os,
         state.diagnostics.security_backend,
@@ -604,9 +613,13 @@ pub fn build_mobile_diagnostic_report_text(state: &MobileAppState) -> String {
         state.phonenet.active_tunnels,
         state.phonenet.rx_bytes,
         state.phonenet.tx_bytes,
-        state.diagnostics.raw_logs.join("\n"),
     );
     redact_mobile_diagnostics(&raw)
+}
+
+#[must_use]
+pub fn build_mobile_diagnostic_report_text(state: &MobileAppState) -> String {
+    build_mobile_diagnostic_report_text_scoped(state, true)
 }
 
 pub fn export_mobile_diagnostic_bundle_for_state(
@@ -641,7 +654,7 @@ pub fn build_mobile_issue_report_url(
         IssueReportKind::BugReport => format!("Mobile bug report ({})", state.device_os),
         IssueReportKind::Feedback => format!("Mobile feedback ({})", state.device_os),
     };
-    let diag = build_mobile_diagnostic_report_text(state);
+    let diag = build_mobile_diagnostic_report_text_scoped(state, state.diagnostics_consent_checked);
     build_mobile_issue_url(&IssueReportInput {
         kind,
         title: &title,
@@ -1155,6 +1168,7 @@ impl MobileController {
                 let scrubbed = build_mobile_diagnostic_report_text(&st);
                 st.diagnostics_copied_text =
                     format!("Redacted report ready ({} bytes)", scrubbed.len());
+                st.diagnostics_notice_warning = false;
                 if let Some(win) = weak.upgrade() {
                     sync_state_to_window(&win, &config.borrow(), &st);
                 }
@@ -1172,6 +1186,7 @@ impl MobileController {
                     st.diagnostics_export_path.clear();
                 }
                 st.diagnostics_copied_text.clear();
+                st.diagnostics_notice_warning = false;
                 if let Some(win) = weak.upgrade() {
                     sync_state_to_window(&win, &config.borrow(), &st);
                 }
@@ -1199,15 +1214,18 @@ impl MobileController {
                             "{}: {display}",
                             t(cfg.locale, MobileTextKey::ExportedBundleLabel)
                         );
+                        st.diagnostics_notice_warning = false;
                     }
                     Err(DiagnosticExportError::ConsentRequired) => {
                         st.diagnostics_export_path.clear();
                         st.diagnostics_copied_text =
                             t(cfg.locale, MobileTextKey::ConsentRequiredHint).to_string();
+                        st.diagnostics_notice_warning = true;
                     }
                     Err(err) => {
                         st.diagnostics_export_path.clear();
                         st.diagnostics_copied_text = format!("Export failed: {err}");
+                        st.diagnostics_notice_warning = true;
                     }
                 }
                 if let Some(win) = weak.upgrade() {
@@ -1245,9 +1263,11 @@ impl MobileController {
                             st.last_issue_url.clone_from(url);
                             st.diagnostics_copied_text =
                                 t(cfg.locale, MobileTextKey::IssueUrlReadyLabel).to_string();
+                            st.diagnostics_notice_warning = false;
                         }
                         Err(err) => {
                             st.diagnostics_copied_text = format!("Issue URL failed: {err}");
+                            st.diagnostics_notice_warning = true;
                         }
                     }
                     if let Some(win) = weak.upgrade() {
@@ -1428,6 +1448,7 @@ fn sync_settings_props(win: &KonnextMobileWindow, config: &MobileUiConfig, state
         .collect();
     win.set_diag_items(ModelRc::new(VecModel::from(diag_model)));
     win.set_diagnostics_copied_text(state.diagnostics_copied_text.as_str().into());
+    win.set_diagnostics_notice_warning(state.diagnostics_notice_warning);
     win.set_diagnostics_consent_checked(state.diagnostics_consent_checked);
     win.set_diagnostics_export_path(state.diagnostics_export_path.as_str().into());
     win.set_last_issue_url(state.last_issue_url.as_str().into());

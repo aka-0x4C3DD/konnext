@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 
 use iced::Task;
-use konnext_core::debug_diag::{build_redacted_report, read_redacted_log_tail};
+use konnext_core::debug_diag::{DiagnosticExportError, read_redacted_log_tail};
 use konnext_core::engine::{EngineCommand, EngineEvent, now_millis};
+use konnext_core::i18n::{TextKey, t};
 use konnext_core::store::AllowIncomingTerminal;
 use konnext_platform::audio_media::{
     AudioError, apply_mixer_update, control_now_playing, list_mixer_apps, list_now_playing,
@@ -10,7 +11,7 @@ use konnext_platform::audio_media::{
 use konnext_platform::camera_gamepad::{VirtualCameraWriter, find_virtual_cameras, rgba_to_yuyv};
 use konnext_platform::display_kvm::enumerate_monitors;
 use konnext_platform::mount_fs::{self, MountCommand};
-use konnext_platform::os_open::open_dir_in_os;
+use konnext_platform::os_open::{open_dir_in_os, open_konnext_github_url};
 use konnext_proto::Capability;
 use konnext_proto::drive::MountProtocol;
 use konnext_proto::identity::CertFingerprint;
@@ -669,8 +670,7 @@ fn handle_apps_msg(app: &mut KonnextApp, msg: AppsMsg) -> Task<Message> {
 fn handle_debug_msg(app: &mut KonnextApp, msg: DebugMsg) {
     match msg {
         DebugMsg::RefreshDiagnostics => {
-            app.phase2.debug.redacted_logs =
-                read_redacted_log_tail(&app.config_dir.join("logs"), 80);
+            app.phase2.debug.redacted_logs = read_redacted_log_tail(&app.config_dir, 80);
             let _ = app.engine.send(EngineCommand::RefreshEnginesStatus);
             if let Some(peer_fp) = active_connected_fp(app) {
                 let _ = app
@@ -689,21 +689,43 @@ fn handle_debug_msg(app: &mut KonnextApp, msg: DebugMsg) {
             }
         }
         DebugMsg::CopyRedactedReport => {
-            let lines: Vec<_> = app
-                .phase2
-                .debug
-                .peer_telemetry
-                .iter()
-                .flat_map(|(_, snap)| snap.lines.iter().cloned())
-                .collect();
-            let report = build_redacted_report(
-                &app.phase2.debug.engines,
-                &lines,
-                &app.phase2.debug.redacted_logs,
-            );
+            let report = app.phase2.debug.redacted_report(true);
             copy_without_rebroadcast(app, &report);
             app.phase2.debug.last_copied_notice = Some("Copied redacted diagnostics".into());
             app.banner = Some((false, "Copied redacted diagnostic report.".into()));
+        }
+        DebugMsg::ToggleVerboseConsent(on) => {
+            app.phase2.debug.consent_verbose_export = on;
+        }
+        DebugMsg::ExportRedactedBundle => match app.phase2.debug.export_bundle(&app.config_dir) {
+            Ok(path) => {
+                let msg = format!("Exported redacted diagnostic bundle to {}", path.display());
+                app.phase2.debug.last_copied_notice = Some(msg.clone());
+                app.banner = Some((false, msg));
+            }
+            Err(DiagnosticExportError::ConsentRequired) => {
+                app.banner = Some((
+                    true,
+                    t(app.locale(), TextKey::DebugConsentRequiredNotice).to_string(),
+                ));
+            }
+            Err(err) => {
+                app.banner = Some((true, format!("Could not export diagnostic bundle: {err}")));
+            }
+        },
+        DebugMsg::ReportGitHubIssue(kind) => {
+            let url = app.prepare_github_issue_url(kind);
+            if let Err(err) = open_konnext_github_url(&url) {
+                app.banner = Some((
+                    true,
+                    format!("Prepared GitHub report URL, but could not launch browser: {err}"),
+                ));
+            } else {
+                app.banner = Some((
+                    false,
+                    "Opened pre-filled GitHub report form in browser.".into(),
+                ));
+            }
         }
     }
 }

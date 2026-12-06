@@ -37,9 +37,11 @@ const fn page_keywords(page: Page) -> &'static str {
         Page::Audio => "audio sound microphone mixer volume mpris now playing media",
         Page::CameraController => "camera controller webcam virtual camera v4l2 gamepad idle",
         Page::Terminal => "terminal shell pty ssh console",
-        Page::Debug => "debug telemetry engines diagnostics logs redact",
+        Page::Debug => {
+            "debug telemetry engines diagnostics logs redact export bundle issue bug report feedback"
+        }
         Page::General => "general settings theme appearance language modules tray",
-        Page::About => "about version updates logs editions",
+        Page::About => "about version updates logs editions report issue bug feedback",
     }
 }
 

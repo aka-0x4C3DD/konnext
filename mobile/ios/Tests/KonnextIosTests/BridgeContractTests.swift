@@ -106,4 +106,38 @@ final class BridgeContractTests: XCTestCase {
         XCTAssertNil(KonnextShortcutDispatcher.validateAndFormat(action: "rm -rf /", argument: nil))
         XCTAssertEqual(KonnextBridgeConstants.bleServiceUUID, BleWakeEnvelope.serviceUuidString)
     }
+
+    func testIssueReporterValidatesGithubUrlsAndRedactsViaRustUniFFI() throws {
+        let raw = "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----\ntoken=abc&ok=1 /Users/alice/app AA:BB:CC:DD:EE:FF user@example.org"
+        let scrubbed = KonnextIssueReporter.redactDiagnostics(raw)
+        XCTAssertFalse(scrubbed.contains("SECRET"))
+        XCTAssertFalse(scrubbed.contains("=abc"))
+        XCTAssertFalse(scrubbed.contains("/Users/alice"))
+        XCTAssertFalse(scrubbed.contains("AA:BB:CC:DD:EE:FF"))
+        XCTAssertFalse(scrubbed.contains("user@example.org"))
+        XCTAssertTrue(scrubbed.contains("ok=1"))
+
+        let unconsented = try KonnextIssueReporter.buildValidatedIssueUrl(
+            kind: "bug",
+            title: "ReplayKit drop",
+            diagnostics: "SHOULD_NOT_BE_SENT token=secret",
+            includeLogsWithConsent: false
+        )
+        XCTAssertFalse(unconsented.absoluteString.contains("SHOULD_NOT_BE_SENT"))
+        XCTAssertTrue(unconsented.absoluteString.hasPrefix("https://github.com/aka-0x4C3DD/konnext/issues/new?"))
+
+        let consented = try KonnextIssueReporter.buildValidatedIssueUrl(
+            kind: "feedback",
+            title: "Shortcut action",
+            diagnostics: "token=secret /Users/bob/app",
+            includeLogsWithConsent: true
+        )
+        XCTAssertFalse(consented.absoluteString.contains("secret"))
+        XCTAssertFalse(consented.absoluteString.contains("/Users/bob"))
+        XCTAssertEqual(try KonnextIssueReporter.validateIssueUrl(consented.absoluteString), consented)
+
+        XCTAssertThrowsError(try KonnextIssueReporter.validateIssueUrl("https://evil.example/aka-0x4C3DD/konnext/issues/new"))
+        XCTAssertThrowsError(try KonnextIssueReporter.validateIssueUrl("https://github.com/aka-0x4C3DD/konnext/issues/new?title=%ZZ"))
+        XCTAssertThrowsError(try KonnextIssueReporter.validateIssueUrl("https://github.com/aka-0x4C3DD/konnext/issues/new?title=bad space"))
+    }
 }

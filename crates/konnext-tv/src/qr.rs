@@ -197,31 +197,19 @@ pub fn encode_qr(payload: &str) -> Result<QrMatrix, QrEncodeError> {
     })
 }
 
-#[must_use]
-pub fn render_tv_qr_image(payload: &str, scale: usize) -> Image {
+fn rasterize_qr_rgb(qr: &QrMatrix, scale: usize) -> (u32, Vec<Rgb8Pixel>) {
     let scale = scale.max(1);
-    let Ok(qr) = encode_qr(payload) else {
-        let mut fallback = SharedPixelBuffer::<Rgb8Pixel>::new(32, 32);
-        for px in fallback.make_mut_slice() {
-            *px = Rgb8Pixel {
-                r: 0xFF,
-                g: 0xFF,
-                b: 0xFF,
-            };
-        }
-        return Image::from_rgb8(fallback);
-    };
     let padded = qr.size + 2 * QUIET_MODULES;
     let px_size = u32::try_from(padded * scale).unwrap_or(u32::MAX);
-    let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(px_size, px_size);
-    let slice = buffer.make_mut_slice();
-    for px in slice.iter_mut() {
-        *px = Rgb8Pixel {
+    let total = (px_size as usize) * (px_size as usize);
+    let mut pixels = vec![
+        Rgb8Pixel {
             r: 0xFF,
             g: 0xFF,
             b: 0xFF,
         };
-    }
+        total
+    ];
     let ink = Rgb8Pixel {
         r: 0x11,
         g: 0x11,
@@ -236,12 +224,52 @@ pub fn render_tv_qr_image(payload: &str, scale: usize) -> Image {
                 for dx in 0..scale {
                     let y = (r + QUIET_MODULES) * scale + dy;
                     let x = (c + QUIET_MODULES) * scale + dx;
-                    slice[y * (px_size as usize) + x] = ink;
+                    pixels[y * (px_size as usize) + x] = ink;
                 }
             }
         }
     }
+    (px_size, pixels)
+}
+
+#[must_use]
+pub fn render_tv_qr_image(payload: &str, scale: usize) -> Image {
+    let Ok(qr) = encode_qr(payload) else {
+        let mut fallback = SharedPixelBuffer::<Rgb8Pixel>::new(32, 32);
+        for px in fallback.make_mut_slice() {
+            *px = Rgb8Pixel {
+                r: 0xFF,
+                g: 0xFF,
+                b: 0xFF,
+            };
+        }
+        return Image::from_rgb8(fallback);
+    };
+    let (px_size, pixels) = rasterize_qr_rgb(&qr, scale);
+    let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(px_size, px_size);
+    buffer.make_mut_slice().copy_from_slice(&pixels);
     Image::from_rgb8(buffer)
+}
+
+/// Encode `payload` into a scannable ISO-18004 QR PNG byte buffer (`#FFFFFF` quiet zone,
+/// `#111111` ink modules).
+pub fn render_tv_qr_png(payload: &str, scale: usize) -> Result<Vec<u8>, QrEncodeError> {
+    let qr = encode_qr(payload)?;
+    let (px_size, pixels) = rasterize_qr_rgb(&qr, scale);
+    let mut rgb = Vec::with_capacity(pixels.len() * 3);
+    for px in pixels {
+        rgb.push(px.r);
+        rgb.push(px.g);
+        rgb.push(px.b);
+    }
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, px_size, px_size);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    if let Ok(mut writer) = encoder.write_header() {
+        let _ = writer.write_image_data(&rgb);
+    }
+    Ok(out)
 }
 
 fn select_spec_for_bytes(byte_len: usize) -> Result<&'static QrSpec, QrEncodeError> {

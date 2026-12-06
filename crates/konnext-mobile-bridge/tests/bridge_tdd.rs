@@ -398,3 +398,81 @@ fn uniffi_ios_bridge_shortcuts_ble_phonenet_and_p2p() {
     assert!(res_b.established);
     assert_eq!(res_a.session_key_blake3_hex, res_b.session_key_blake3_hex);
 }
+
+#[test]
+fn issue_reporter_validates_github_urls_and_redacts_secrets_across_bridge_and_uniffi() {
+    use konnext_mobile_bridge::{
+        redact_diagnostic_text, validate_and_format_issue_url, validate_github_issue_url,
+    };
+
+    let raw = "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----\ntoken=abc&ok=1 /home/alice/x AA:BB:CC:DD:EE:FF a@b.com";
+    let redacted = redact_diagnostic_text(raw.to_string());
+    assert!(!redacted.contains("SECRET"));
+    assert!(!redacted.contains("=abc"));
+    assert!(!redacted.contains("/home/alice"));
+    assert!(!redacted.contains("AA:BB:CC:DD:EE:FF"));
+    assert!(!redacted.contains("a@b.com"));
+    assert!(redacted.contains("ok=1"));
+
+    let hash_redacted = redact_diagnostic_text(
+        "pairing sha256=ab123456cd otp_ref=cd9876ef sas: 619 304".to_string(),
+    );
+    assert!(hash_redacted.contains("sha256=ab123456cd"));
+    assert!(hash_redacted.contains("otp_ref=cd9876ef"));
+    assert!(hash_redacted.contains("[REDACTED_SAS]"));
+
+    let built = validate_and_format_issue_url(
+        "bug",
+        "Crash on pairing",
+        "Android",
+        "0.1.0",
+        "token=mysecret /Users/bob/app",
+    )
+    .expect("valid pre-filled bug URL");
+    assert!(built.starts_with("https://github.com/aka-0x4C3DD/konnext/issues/new?"));
+    assert!(built.contains("&summary=Crash%20on%20pairing&"));
+    assert!(!built.contains("mysecret"));
+    assert!(!built.contains("/Users/bob"));
+    assert_eq!(
+        validate_github_issue_url(built.clone()).expect("validate built URL"),
+        built
+    );
+
+    let feedback_built =
+        validate_and_format_issue_url("feedback", "Idea title", "iOS", "0.1.0", "")
+            .expect("valid pre-filled feedback URL");
+    assert!(feedback_built.contains("&summary=Idea%20title&"));
+
+    // Reject untrusted hosts, wrong subpaths, malformed %XX triplets, whitespace, and oversized URLs
+    assert!(
+        validate_github_issue_url("https://evil.example/aka-0x4C3DD/konnext/issues/new".into())
+            .is_err()
+    );
+    assert!(
+        validate_github_issue_url("https://github.com/aka-0x4C3DD/konnext/issues/new.evil".into())
+            .is_err()
+    );
+    assert!(
+        validate_github_issue_url(
+            "https://github.com/aka-0x4C3DD/konnext/issues/new?title=%ZZ".into()
+        )
+        .is_err()
+    );
+    assert!(
+        validate_github_issue_url(
+            "https://github.com/aka-0x4C3DD/konnext/issues/new?title=a%2".into()
+        )
+        .is_err()
+    );
+    assert!(
+        validate_github_issue_url(
+            "https://github.com/aka-0x4C3DD/konnext/issues/new?title=bad space".into()
+        )
+        .is_err()
+    );
+    let oversized = format!(
+        "https://github.com/aka-0x4C3DD/konnext/issues/new?title={}",
+        "a".repeat(6200)
+    );
+    assert!(validate_github_issue_url(oversized).is_err());
+}

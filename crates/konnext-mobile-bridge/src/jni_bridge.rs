@@ -347,3 +347,64 @@ pub extern "system" fn Java_org_konnext_Konnext_KonnextBridge_nativeVerifySasTok
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_konnext_Konnext_KonnextIssueReporter_nativeValidateIssueUrl<
+    'caller,
+>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    url: JString<'caller>,
+) -> JString<'caller> {
+    unowned_env
+        .with_env(|env| -> JniResult<JString<'caller>> {
+            let raw_url = url.try_to_string(env)?;
+            let validated =
+                crate::diagnostics::validate_github_issue_url(&raw_url).map_err(|e| jni_err(&e))?;
+            JString::from_str(env, validated)
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_konnext_Konnext_KonnextIssueReporter_nativeRedactDiagnostics<
+    'caller,
+>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    raw: JString<'caller>,
+) -> JString<'caller> {
+    unowned_env
+        .with_env(|env| -> JniResult<JString<'caller>> {
+            let input = raw.try_to_string(env)?;
+            let redacted = crate::diagnostics::redact_diagnostics(&input);
+            JString::from_str(env, redacted)
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_org_konnext_Konnext_KonnextIssueReporter_nativeBuildIssueUrl<
+    'caller,
+>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    kind: JString<'caller>,
+    title: JString<'caller>,
+    os_platform: JString<'caller>,
+    konnext_version: JString<'caller>,
+    diagnostics: JString<'caller>,
+) -> JString<'caller> {
+    unowned_env
+        .with_env(|env| -> JniResult<JString<'caller>> {
+            let k = kind.try_to_string(env)?;
+            let t = title.try_to_string(env)?;
+            let os = os_platform.try_to_string(env)?;
+            let ver = konnext_version.try_to_string(env)?;
+            let diag = diagnostics.try_to_string(env)?;
+            let url = crate::diagnostics::validate_and_format_issue_url(&k, &t, &os, &ver, &diag)
+                .map_err(|e| jni_err(&e))?;
+            JString::from_str(env, url)
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}

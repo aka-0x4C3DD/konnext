@@ -1,9 +1,16 @@
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use slint::{ComponentHandle, ModelRc, VecModel};
 
-use crate::i18n::{MobileLocale, apply_strings_to_window};
+use crate::diagnostics::write_consented_redacted_bundle;
+pub use crate::diagnostics::{
+    DiagnosticExportError, ISSUE_NEW_PREFIX, IssueReportInput, IssueReportKind, IssueUrlError,
+    MAX_ISSUE_URL_BYTES, REDACTED_BUNDLE_FILENAME, REPO_BASE_URL, build_mobile_issue_url,
+    redact_mobile_diagnostics, validate_github_issue_url,
+};
+use crate::i18n::{MobileLocale, MobileTextKey, apply_strings_to_window, t};
 use crate::qr::render_qr_slint_image;
 use crate::snapshot::MobileUiError;
 use crate::{
@@ -432,6 +439,12 @@ pub struct MobileAppState {
     pub drop_notes: Vec<(String, String)>,
     pub diagnostics: DiagnosticsState,
     pub diagnostics_copied_text: String,
+    pub diagnostics_notice_warning: bool,
+    pub diagnostics_consent_checked: bool,
+    pub diagnostics_export_dir: PathBuf,
+    pub diagnostics_export_path: String,
+    pub last_issue_url: String,
+    pub opened_issue_urls: Vec<String>,
     pub share_sheet_triggers: u32,
     pub emitted_touch_events: Vec<MobileTouchEvent>,
     pub sent_key_inputs: Vec<String>,
@@ -562,11 +575,17 @@ impl MobileAppState {
             },
             clipboard_draft: String::new(),
             drop_notes: vec![(
-                "https://konnext.org/docs".to_string(),
+                REPO_BASE_URL.to_string(),
                 "Pinned • Workstation-KDE".to_string(),
             )],
             diagnostics: DiagnosticsState::default(),
             diagnostics_copied_text: String::new(),
+            diagnostics_notice_warning: false,
+            diagnostics_consent_checked: false,
+            diagnostics_export_dir: std::env::temp_dir().join("konnext-mobile-exports"),
+            diagnostics_export_path: String::new(),
+            last_issue_url: String::new(),
+            opened_issue_urls: Vec::new(),
             share_sheet_triggers: 0,
             emitted_touch_events: Vec::new(),
             sent_key_inputs: Vec::new(),
@@ -574,63 +593,75 @@ impl MobileAppState {
     }
 }
 
-#[must_use]
-pub fn redact_mobile_diagnostics(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut in_pem = false;
-    for line in input.lines() {
-        let trimmed = line.trim();
-        if trimmed.contains("-----BEGIN ") && trimmed.contains("KEY-----") {
-            in_pem = true;
-            out.push_str("[REDACTED_KEY]\n");
-            continue;
-        }
-        if in_pem {
-            if trimmed.contains("-----END ") && trimmed.contains("KEY-----") {
-                in_pem = false;
-            }
-            continue;
-        }
-        let mut cur = line.to_string();
-        for (needle, tag) in [
-            ("token=", "[REDACTED_TOKEN]"),
-            ("auth_token=", "[REDACTED_TOKEN]"),
-            ("password=", "[REDACTED_SECRET]"),
-            ("secret=", "[REDACTED_SECRET]"),
-            ("sas=", "[REDACTED_SAS]"),
-            ("otp=", "[REDACTED_OTP]"),
-            ("Bearer ", "[REDACTED_TOKEN]"),
-        ] {
-            cur = scrub_key_value(&cur, needle, tag);
-        }
-        out.push_str(&cur);
-        out.push('\n');
-    }
-    if !input.ends_with('\n') && out.ends_with('\n') {
-        out.pop();
-    }
-    out
+fn build_mobile_diagnostic_report_text_scoped(
+    state: &MobileAppState,
+    include_logs: bool,
+) -> String {
+    let logs_section = if include_logs {
+        state.diagnostics.raw_logs.join("\n")
+    } else {
+        "(omitted — user consent not granted)".to_string()
+    };
+    let raw = format!(
+        "Konnext Mobile Diagnostics\nDevice: {} ({})\nSecurity: {} (biometric_locked={})\nFingerprint: {}\nPhoneNet: enabled={} tunnels={} rx={} tx={}\nLogs:\n{logs_section}",
+        state.device_name,
+        state.device_os,
+        state.diagnostics.security_backend,
+        state.diagnostics.biometric_locked,
+        state.diagnostics.fingerprint_short,
+        state.phonenet.enabled,
+        state.phonenet.active_tunnels,
+        state.phonenet.rx_bytes,
+        state.phonenet.tx_bytes,
+    );
+    redact_mobile_diagnostics(&raw)
 }
 
-fn scrub_key_value(input: &str, needle: &str, replacement: &str) -> String {
-    let lower = input.to_ascii_lowercase();
-    let needle_lc = needle.to_ascii_lowercase();
-    let mut out = String::with_capacity(input.len());
-    let mut pos = 0;
-    while let Some(rel) = lower[pos..].find(&needle_lc) {
-        let start = pos + rel;
-        out.push_str(&input[pos..start]);
-        out.push_str(needle);
-        let val_start = start + needle.len();
-        let rest = &input[val_start..];
-        let consumed = rest
-            .find(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ')'))
-            .unwrap_or(rest.len());
-        out.push_str(replacement);
-        pos = val_start + consumed;
+#[must_use]
+pub fn build_mobile_diagnostic_report_text(state: &MobileAppState) -> String {
+    build_mobile_diagnostic_report_text_scoped(state, true)
+}
+
+pub fn export_mobile_diagnostic_bundle_for_state(
+    state: &MobileAppState,
+    dest_dir: &Path,
+    user_consented: bool,
+) -> Result<PathBuf, DiagnosticExportError> {
+    let report = build_mobile_diagnostic_report_text(state);
+    write_consented_redacted_bundle(dest_dir, user_consented, &report)
+}
+
+pub fn export_mobile_diagnostic_bundle(
+    dest_dir: &Path,
+    user_consented: bool,
+) -> Result<PathBuf, DiagnosticExportError> {
+    export_mobile_diagnostic_bundle_for_state(&MobileAppState::sample(), dest_dir, user_consented)
+}
+
+fn mobile_os_platform_label(flavor: MobileFlavor) -> &'static str {
+    match flavor {
+        MobileFlavor::Ios => "iOS",
+        MobileFlavor::Standard | MobileFlavor::Full => "Android",
     }
-    out.push_str(&input[pos..]);
-    out
+}
+
+pub fn build_mobile_issue_report_url(
+    state: &MobileAppState,
+    config: &MobileUiConfig,
+    kind: IssueReportKind,
+) -> Result<String, IssueUrlError> {
+    let title = match kind {
+        IssueReportKind::BugReport => format!("Mobile bug report ({})", state.device_os),
+        IssueReportKind::Feedback => format!("Mobile feedback ({})", state.device_os),
+    };
+    let diag = build_mobile_diagnostic_report_text_scoped(state, state.diagnostics_consent_checked);
+    build_mobile_issue_url(&IssueReportInput {
+        kind,
+        title: &title,
+        os_platform: mobile_os_platform_label(config.flavor),
+        konnext_version: env!("CARGO_PKG_VERSION"),
+        diagnostics: &diag,
+    })
 }
 
 #[must_use]
@@ -701,6 +732,7 @@ impl MobileController {
         self.bind_files_callbacks();
         self.bind_drop_and_theme_callbacks();
         self.bind_security_and_diag_callbacks();
+        self.bind_issue_reporting_callbacks();
     }
 
     fn bind_overview_callbacks(&self) {
@@ -1133,14 +1165,127 @@ impl MobileController {
             let config = Rc::clone(&self.config);
             w.on_copy_diagnostics(move || {
                 let mut st = state.borrow_mut();
-                let joined = st.diagnostics.raw_logs.join("\n");
-                let scrubbed = redact_mobile_diagnostics(&joined);
+                let scrubbed = build_mobile_diagnostic_report_text(&st);
                 st.diagnostics_copied_text =
                     format!("Redacted report ready ({} bytes)", scrubbed.len());
+                st.diagnostics_notice_warning = false;
                 if let Some(win) = weak.upgrade() {
                     sync_state_to_window(&win, &config.borrow(), &st);
                 }
             });
+        }
+
+        {
+            let weak = w.as_weak();
+            let state = Rc::clone(&self.state);
+            let config = Rc::clone(&self.config);
+            w.on_toggle_diagnostics_consent(move |consented| {
+                let mut st = state.borrow_mut();
+                st.diagnostics_consent_checked = consented;
+                if !consented {
+                    st.diagnostics_export_path.clear();
+                }
+                st.diagnostics_copied_text.clear();
+                st.diagnostics_notice_warning = false;
+                if let Some(win) = weak.upgrade() {
+                    sync_state_to_window(&win, &config.borrow(), &st);
+                }
+            });
+        }
+    }
+
+    fn bind_issue_reporting_callbacks(&self) {
+        let w = &self.window;
+
+        {
+            let weak = w.as_weak();
+            let state = Rc::clone(&self.state);
+            let config = Rc::clone(&self.config);
+            w.on_export_diagnostics(move || {
+                let mut st = state.borrow_mut();
+                let cfg = config.borrow();
+                let export_dir = st.diagnostics_export_dir.clone();
+                let consented = st.diagnostics_consent_checked;
+                match export_mobile_diagnostic_bundle_for_state(&st, &export_dir, consented) {
+                    Ok(path) => {
+                        let display = path.display().to_string();
+                        st.diagnostics_export_path.clone_from(&display);
+                        st.diagnostics_copied_text = format!(
+                            "{}: {display}",
+                            t(cfg.locale, MobileTextKey::ExportedBundleLabel)
+                        );
+                        st.diagnostics_notice_warning = false;
+                    }
+                    Err(DiagnosticExportError::ConsentRequired) => {
+                        st.diagnostics_export_path.clear();
+                        st.diagnostics_copied_text =
+                            t(cfg.locale, MobileTextKey::ConsentRequiredHint).to_string();
+                        st.diagnostics_notice_warning = true;
+                    }
+                    Err(err) => {
+                        st.diagnostics_export_path.clear();
+                        st.diagnostics_copied_text = format!("Export failed: {err}");
+                        st.diagnostics_notice_warning = true;
+                    }
+                }
+                if let Some(win) = weak.upgrade() {
+                    sync_state_to_window(&win, &cfg, &st);
+                }
+            });
+        }
+
+        {
+            let state = Rc::clone(&self.state);
+            w.on_open_issue_url(move |url| {
+                let clean = url.to_string();
+                if validate_github_issue_url(&clean).is_ok() {
+                    state.borrow_mut().opened_issue_urls.push(clean);
+                }
+            });
+        }
+
+        for (is_feedback, bind) in [(false, true), (true, false)] {
+            let weak = w.as_weak();
+            let state = Rc::clone(&self.state);
+            let config = Rc::clone(&self.config);
+            let kind = if is_feedback {
+                IssueReportKind::Feedback
+            } else {
+                IssueReportKind::BugReport
+            };
+            let handler = move || {
+                let url_res = {
+                    let mut st = state.borrow_mut();
+                    let cfg = config.borrow();
+                    let built = build_mobile_issue_report_url(&st, &cfg, kind);
+                    match &built {
+                        Ok(url) => {
+                            st.last_issue_url.clone_from(url);
+                            st.diagnostics_copied_text =
+                                t(cfg.locale, MobileTextKey::IssueUrlReadyLabel).to_string();
+                            st.diagnostics_notice_warning = false;
+                        }
+                        Err(err) => {
+                            st.diagnostics_copied_text = format!("Issue URL failed: {err}");
+                            st.diagnostics_notice_warning = true;
+                        }
+                    }
+                    if let Some(win) = weak.upgrade() {
+                        sync_state_to_window(&win, &cfg, &st);
+                    }
+                    built
+                };
+                if let Ok(url) = url_res
+                    && let Some(win) = weak.upgrade()
+                {
+                    win.invoke_open_issue_url(url.into());
+                }
+            };
+            if bind {
+                w.on_report_issue(handler);
+            } else {
+                w.on_send_feedback(handler);
+            }
         }
     }
 }
@@ -1303,4 +1448,8 @@ fn sync_settings_props(win: &KonnextMobileWindow, config: &MobileUiConfig, state
         .collect();
     win.set_diag_items(ModelRc::new(VecModel::from(diag_model)));
     win.set_diagnostics_copied_text(state.diagnostics_copied_text.as_str().into());
+    win.set_diagnostics_notice_warning(state.diagnostics_notice_warning);
+    win.set_diagnostics_consent_checked(state.diagnostics_consent_checked);
+    win.set_diagnostics_export_path(state.diagnostics_export_path.as_str().into());
+    win.set_last_issue_url(state.last_issue_url.as_str().into());
 }

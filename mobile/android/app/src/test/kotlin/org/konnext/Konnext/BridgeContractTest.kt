@@ -103,4 +103,59 @@ class BridgeContractTest {
         assertTrue("DE" in KonnextUsbKeyboardHelper.supportedIsoLayouts)
         assertFalse(KonnextUsbKeyboardHelper.supportedIsoLayouts.isEmpty())
     }
+
+    @Test
+    fun issueReporterExposesNativeMethodsAndEnforcesUrlAndConsentContracts() {
+        val reporterMethods = mapOf(
+            "nativeValidateIssueUrl" to arrayOf(String::class.java),
+            "nativeRedactDiagnostics" to arrayOf(String::class.java),
+            "nativeBuildIssueUrl" to arrayOf(
+                String::class.java,
+                String::class.java,
+                String::class.java,
+                String::class.java,
+                String::class.java,
+            ),
+        )
+        val reporterClass = KonnextIssueReporter::class.java
+        for ((name, params) in reporterMethods) {
+            val method = reporterClass.getDeclaredMethod(name, *params)
+            assertTrue("$name must be static", Modifier.isStatic(method.modifiers))
+            assertTrue("$name must be native", Modifier.isNative(method.modifiers))
+        }
+
+        val validUrl = "${KonnextIssueReporter.ISSUE_NEW_PREFIX}?template=bug_report.yml&labels=bug&title=Pairing%20timeout"
+        assertEquals(validUrl, KonnextIssueReporter.validateIssueUrlFallback(validUrl))
+        assertNull(KonnextIssueReporter.validateIssueUrlFallback("https://evil.example/aka-0x4C3DD/konnext/issues/new"))
+        assertNull(KonnextIssueReporter.validateIssueUrlFallback("${KonnextIssueReporter.ISSUE_NEW_PREFIX}.evil"))
+        assertNull(KonnextIssueReporter.validateIssueUrlFallback("${KonnextIssueReporter.ISSUE_NEW_PREFIX}?title=%ZZ"))
+        assertNull(KonnextIssueReporter.validateIssueUrlFallback("${KonnextIssueReporter.ISSUE_NEW_PREFIX}?title=bad space"))
+
+        val unconsentedUrl = KonnextIssueReporter.buildValidatedIssueUrl(
+            kind = "bug",
+            title = "Touchpad glitch",
+            diagnostics = "SHOULD_NOT_APPEAR_WITHOUT_CONSENT token=secret1",
+            includeLogsWithConsent = false,
+        )
+        assertNotNull(unconsentedUrl)
+        assertTrue(unconsentedUrl!!.contains("&summary=Touchpad%20glitch&"))
+        assertFalse(unconsentedUrl.contains("SHOULD_NOT_APPEAR_WITHOUT_CONSENT"))
+
+        val consentedUrl = KonnextIssueReporter.buildValidatedIssueUrl(
+            kind = "bug",
+            title = "Touchpad glitch",
+            diagnostics = "token=secret1 /home/alice/cfg AA:BB:CC:DD:EE:FF a@b.org",
+            includeLogsWithConsent = true,
+        )
+        assertNotNull(consentedUrl)
+        assertTrue(consentedUrl!!.contains("&summary=Touchpad%20glitch&"))
+        assertFalse(consentedUrl.contains("secret1"))
+        assertFalse(consentedUrl.contains("/home/alice"))
+        assertFalse(consentedUrl.contains("AA:BB:CC:DD:EE:FF"))
+        assertFalse(consentedUrl.contains("a@b.org"))
+
+        val jsonRedacted = KonnextIssueReporter.redactDiagnosticsFallback("{\"auth_token\": \"secret_json\", \"ok\": 1}")
+        assertFalse(jsonRedacted.contains("secret_json"))
+        assertTrue(jsonRedacted.contains("\"ok\": 1"))
+    }
 }

@@ -29,6 +29,36 @@ pub struct IssueReportInput {
     pub diagnostics: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IssueUrlError {
+    LengthOutOfBounds(usize),
+    InvalidPrefix,
+    DisallowedChar,
+    InvalidPercentEncoding,
+}
+
+impl fmt::Display for IssueUrlError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::LengthOutOfBounds(len) => {
+                write!(
+                    f,
+                    "issue URL length {len} outside 1..={MAX_GITHUB_ISSUE_URL_BYTES}"
+                )
+            }
+            Self::InvalidPrefix => {
+                write!(f, "issue URL must target {GITHUB_ISSUES_NEW_BASE}")
+            }
+            Self::DisallowedChar => f.write_str("issue URL contains disallowed characters"),
+            Self::InvalidPercentEncoding => {
+                f.write_str("issue URL contains malformed %XX percent-encoding")
+            }
+        }
+    }
+}
+
+impl std::error::Error for IssueUrlError {}
+
 #[derive(Debug)]
 pub enum DiagnosticExportError {
     ConsentRequired,
@@ -144,6 +174,58 @@ fn sanitize_single_line_field(raw: &str) -> String {
         }
     }
     out.trim().to_string()
+}
+
+#[must_use]
+pub fn truncate_utf8_bytes(raw: &str, max_bytes: usize) -> &str {
+    if raw.len() <= max_bytes {
+        return raw;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    &raw[..end]
+}
+
+/// Validate that a `GitHub` `issues/new` URL strictly targets the Konnext repo,
+/// stays within `6144` bytes, uses only safe URI characters, and has valid `%XX`
+/// percent-encoding triplets.
+pub fn validate_github_issue_url(url: &str) -> Result<String, IssueUrlError> {
+    if url.is_empty() || url.len() > MAX_GITHUB_ISSUE_URL_BYTES {
+        return Err(IssueUrlError::LengthOutOfBounds(url.len()));
+    }
+    let suffix = url
+        .strip_prefix(GITHUB_ISSUES_NEW_BASE)
+        .ok_or(IssueUrlError::InvalidPrefix)?;
+    if !suffix.is_empty() && !suffix.starts_with('?') {
+        return Err(IssueUrlError::InvalidPrefix);
+    }
+    let bytes = url.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let allowed = b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'-' | b'.' | b'_' | b'~' | b':' | b'/' | b'?' | b'=' | b'&' | b'+' | b'#' | b'%'
+            );
+        if !allowed {
+            return Err(IssueUrlError::DisallowedChar);
+        }
+        if b == b'%' {
+            if i + 2 >= bytes.len()
+                || !bytes[i + 1].is_ascii_hexdigit()
+                || !bytes[i + 2].is_ascii_hexdigit()
+            {
+                return Err(IssueUrlError::InvalidPercentEncoding);
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(url.to_string())
 }
 
 #[must_use]
@@ -540,14 +622,22 @@ fn redact_line(line: &str) -> String {
 
 fn scrub_pair_uris(input: &str) -> String {
     let lower = input.to_ascii_lowercase();
-    let needle = "konnext://pair?";
+    let prefix = "konnext://pair";
     let mut out = String::with_capacity(input.len());
     let mut pos = 0usize;
-    while let Some(rel) = lower[pos..].find(needle) {
+    while let Some(rel) = lower[pos..].find(prefix) {
         let start = pos + rel;
-        out.push_str(&input[pos..start]);
-        out.push_str(&input[start..start + needle.len()]);
-        let after = &input[start + needle.len()..];
+        let sep_idx = start + prefix.len();
+        let Some(sep) = input.as_bytes().get(sep_idx).copied() else {
+            break;
+        };
+        if sep != b'?' && sep != b'/' {
+            out.push_str(&input[pos..sep_idx]);
+            pos = sep_idx;
+            continue;
+        }
+        out.push_str(&input[pos..=sep_idx]);
+        let after = &input[sep_idx + 1..];
         let consumed = if after.starts_with("[REDACTED_PAIR_URI]") {
             "[REDACTED_PAIR_URI]".len()
         } else {
@@ -558,7 +648,7 @@ fn scrub_pair_uris(input: &str) -> String {
                 .unwrap_or(after.len())
         };
         out.push_str("[REDACTED_PAIR_URI]");
-        pos = start + needle.len() + consumed;
+        pos = sep_idx + 1 + consumed;
     }
     out.push_str(&input[pos..]);
     out
@@ -569,6 +659,7 @@ fn scrub_keyed_field(input: &str, key: &str, tag: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut pos = 0usize;
     let is_auth = key == "authorization";
+    let is_sas = matches!(key, "sas" | "sas_code");
 
     while let Some(rel) = lower[pos..].find(key) {
         let match_start = pos + rel;
@@ -595,7 +686,7 @@ fn scrub_keyed_field(input: &str, key: &str, tag: &str) -> String {
         {
             out.push_str(&input[pos..after_key_idx + sep_len]);
             let val_rest = &after_key[val_start_rel..];
-            let (consumed, was_quoted) = consume_field_value(val_rest, false);
+            let (consumed, was_quoted) = consume_field_value(val_rest, false, is_sas);
             if was_quoted {
                 let quote_byte = val_rest.as_bytes()[0];
                 out.push(char::from(quote_byte));
@@ -608,14 +699,16 @@ fn scrub_keyed_field(input: &str, key: &str, tag: &str) -> String {
             continue;
         }
 
-        if let Some(sep) = after_key.bytes().next().filter(|&b| b == b'=' || b == b':') {
+        if let Some(sep) = after_key.bytes().next().filter(|&b| b == b'=' || b == b':')
+            && !(sep == b'=' && after_key.as_bytes().get(1) == Some(&b'='))
+        {
             out.push_str(&input[pos..=after_key_idx]);
             let rest = &after_key[1..];
             let ws_len = rest.len() - rest.trim_start_matches([' ', '\t']).len();
             out.push_str(&rest[..ws_len]);
             let val_rest = &rest[ws_len..];
             let allow_auth_scheme = is_auth && sep == b':';
-            let (consumed, _) = consume_field_value(val_rest, allow_auth_scheme);
+            let (consumed, _) = consume_field_value(val_rest, allow_auth_scheme, is_sas);
             out.push_str(tag);
             pos = after_key_idx + 1 + ws_len + consumed;
             continue;
@@ -648,7 +741,11 @@ fn parse_quoted_key_colon(after_key: &str, quote: u8) -> Option<(usize, usize)> 
     Some((idx, idx))
 }
 
-fn consume_field_value(val_rest: &str, allow_auth_scheme: bool) -> (usize, bool) {
+fn consume_field_value(
+    val_rest: &str,
+    allow_auth_scheme: bool,
+    allow_spaced_sas: bool,
+) -> (usize, bool) {
     if let Some(first_q) = val_rest.bytes().next().filter(|&b| b == b'"' || b == b'\'') {
         let consumed = consume_quoted_len(val_rest, first_q);
         return (consumed, true);
@@ -657,6 +754,17 @@ fn consume_field_value(val_rest: &str, allow_auth_scheme: bool) -> (usize, bool)
         && let Some(end_bracket) = val_rest.find(']')
     {
         return (end_bracket + 1, false);
+    }
+    if allow_spaced_sas {
+        let bytes = val_rest.as_bytes();
+        if bytes.len() >= 7
+            && bytes[0..3].iter().all(u8::is_ascii_digit)
+            && bytes[3] == b' '
+            && bytes[4..7].iter().all(u8::is_ascii_digit)
+            && !bytes.get(7).is_some_and(u8::is_ascii_alphanumeric)
+        {
+            return (7, false);
+        }
     }
     if allow_auth_scheme && let Some(scheme_len) = auth_scheme_prefix_len(val_rest) {
         let after_scheme = &val_rest[scheme_len..];
@@ -743,7 +851,7 @@ fn scrub_bearer_tokens(input: &str) -> String {
         let ws = rest.len() - rest.trim_start_matches([' ', '\t']).len();
         out.push_str(&rest[..ws]);
         let val_rest = &rest[ws..];
-        let (consumed, _) = consume_field_value(val_rest, false);
+        let (consumed, _) = consume_field_value(val_rest, false, false);
         out.push_str("[REDACTED_TOKEN]");
         pos = after_kw + ws + consumed;
     }
@@ -1004,13 +1112,24 @@ fn scrub_digit_secrets(line: &str) -> String {
                 i += 1;
             }
             let len = i - start;
-            let bounded = !start
+            let left_bounded = !start
                 .checked_sub(1)
-                .is_some_and(|p| bytes[p].is_ascii_alphabetic())
-                && !bytes.get(i).is_some_and(u8::is_ascii_alphabetic);
-            if bounded && has_sas && len == 6 {
+                .is_some_and(|p| bytes[p].is_ascii_alphabetic());
+            let right_bounded = !bytes.get(i).is_some_and(u8::is_ascii_alphabetic);
+            if has_sas
+                && left_bounded
+                && len == 3
+                && bytes.get(i) == Some(&b' ')
+                && bytes
+                    .get(i + 1..i + 4)
+                    .is_some_and(|s| s.iter().all(u8::is_ascii_digit))
+                && !bytes.get(i + 4).is_some_and(u8::is_ascii_alphanumeric)
+            {
                 out.push_str("[REDACTED_SAS]");
-            } else if bounded && has_otp && (4..=8).contains(&len) {
+                i += 4;
+            } else if left_bounded && right_bounded && has_sas && len == 6 {
+                out.push_str("[REDACTED_SAS]");
+            } else if left_bounded && right_bounded && has_otp && (4..=8).contains(&len) {
                 out.push_str("[REDACTED_OTP]");
             } else {
                 out.push_str(&line[start..i]);

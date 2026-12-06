@@ -5,8 +5,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use konnext_proto::diagnostics::{
     DiagnosticExportError, GITHUB_ISSUES_NEW_BASE, IssueReportInput, IssueReportKind,
-    MAX_GITHUB_ISSUE_URL_BYTES, REDACTED_BUNDLE_FILENAME, build_github_issue_url,
+    IssueUrlError, MAX_GITHUB_ISSUE_URL_BYTES, REDACTED_BUNDLE_FILENAME, build_github_issue_url,
     export_redacted_diagnostic_bundle, percent_encode_rfc3986, redact_diagnostics,
+    validate_github_issue_url,
 };
 
 struct TempSandbox {
@@ -111,13 +112,29 @@ fn redacts_pem_blocks_json_single_quotes_ampersands_and_all_secret_fields() {
 }
 
 #[test]
-fn redacts_inline_pem_and_preserves_benign_hostnames() {
-    let raw = "host=kansas:47900 peer=knx-0123456789abcdef inline=-----BEGIN TOKEN-----abc123-----END TOKEN----- ok=1";
+fn redacts_inline_pem_spaced_sas_pair_slash_and_preserves_benign_hostnames() {
+    let raw = "host=kansas:47900 peer=knx-0123456789abcdef inline=-----BEGIN TOKEN-----abc123-----END TOKEN----- sas: 619 304 sha256=ab123456cd konnext://pair/secret?sas=123456 if(token==foo) ok=1";
     let scrubbed = redact_diagnostics(raw);
     assert!(scrubbed.contains("host=kansas:47900"), "{scrubbed}");
     assert!(scrubbed.contains("knx-0123456789abcdef"), "{scrubbed}");
     assert!(scrubbed.contains("[REDACTED_PEM]"), "{scrubbed}");
+    assert!(scrubbed.contains("sas: [REDACTED_SAS]"), "{scrubbed}");
+    assert!(scrubbed.contains("sha256=ab123456cd"), "{scrubbed}");
+    assert!(
+        scrubbed.contains("konnext://pair/[REDACTED_PAIR_URI]"),
+        "{scrubbed}"
+    );
+    assert!(scrubbed.contains("if(token==foo)"), "{scrubbed}");
     assert!(!scrubbed.contains("abc123"), "{scrubbed}");
+    assert!(!scrubbed.contains("619 304"), "{scrubbed}");
+    assert!(!scrubbed.contains("304"), "{scrubbed}");
+    assert!(
+        validate_github_issue_url("https://evil.example/aka-0x4C3DD/konnext/issues/new").is_err()
+    );
+    assert!(matches!(
+        validate_github_issue_url("https://github.com/aka-0x4C3DD/konnext/issues/new?title=%ZZ"),
+        Err(IssueUrlError::InvalidPercentEncoding)
+    ));
 }
 
 #[test]

@@ -188,6 +188,14 @@ pub enum MobileTextKey {
     DiagnosticsTitle,
     RefreshDiagLabel,
     CopyDiagLabel,
+    DiagnosticsConsentLabel,
+    DiagnosticsConsentDesc,
+    ExportDiagLabel,
+    ReportIssueLabel,
+    SendFeedbackLabel,
+    ConsentRequiredHint,
+    ExportedBundleLabel,
+    IssueUrlReadyLabel,
 }
 
 impl MobileTextKey {
@@ -272,6 +280,14 @@ impl MobileTextKey {
         Self::DiagnosticsTitle,
         Self::RefreshDiagLabel,
         Self::CopyDiagLabel,
+        Self::DiagnosticsConsentLabel,
+        Self::DiagnosticsConsentDesc,
+        Self::ExportDiagLabel,
+        Self::ReportIssueLabel,
+        Self::SendFeedbackLabel,
+        Self::ConsentRequiredHint,
+        Self::ExportedBundleLabel,
+        Self::IssueUrlReadyLabel,
     ];
 }
 
@@ -1071,6 +1087,86 @@ pub const fn t(locale: MobileLocale, key: MobileTextKey) -> &'static str {
             "Raporu Kopyala",
             "复制脱敏报告",
         ),
+        MobileTextKey::DiagnosticsConsentLabel => pick(
+            locale,
+            "Include verbose diagnostics & export locally",
+            "Ausführliche Diagnose lokal exportieren",
+            "Incluir diagnóstico y exportar en local",
+            "Incluir diagnóstico e exportar localmente",
+            "Экспортировать подробный отчёт локально",
+            "Ayrıntılı tanılamayı yerel olarak dışa aktar",
+            "包含详细诊断信息并本地导出",
+        ),
+        MobileTextKey::DiagnosticsConsentDesc => pick(
+            locale,
+            "Secrets, keys, SAS/OTP codes, emails, and user paths stay redacted.",
+            "Geheimnisse, Schlüssel, SAS/OTP, E-Mails und Pfade bleiben geschwärzt.",
+            "Claves, tokens, códigos SAS/OTP, correos y rutas quedan ocultos.",
+            "Segredos, chaves, códigos SAS/OTP, e-mails e caminhos ficam ocultos.",
+            "Ключи, токены, коды SAS/OTP, почта и пути пользователей скрываются.",
+            "Gizli anahtarlar, belirteçler, SAS/OTP, e-posta ve yollar maskelenir.",
+            "密钥、令牌、SAS/OTP 验证码、邮箱和用户路径将保持脱敏。",
+        ),
+        MobileTextKey::ExportDiagLabel => pick(
+            locale,
+            "Export Redacted Bundle",
+            "Geschwärztes Paket exportieren",
+            "Exportar paquete redactado",
+            "Exportar pacote mascarado",
+            "Экспорт очищенного пакета",
+            "Maskelenmiş Paketi Dışa Aktar",
+            "导出脱敏诊断包",
+        ),
+        MobileTextKey::ReportIssueLabel => pick(
+            locale,
+            "Report Issue",
+            "Problem melden",
+            "Reportar problema",
+            "Relatar problema",
+            "Сообщить об ошибке",
+            "Sorun Bildir",
+            "报告问题",
+        ),
+        MobileTextKey::SendFeedbackLabel => pick(
+            locale,
+            "Send Feedback",
+            "Feedback senden",
+            "Enviar comentarios",
+            "Enviar feedback",
+            "Отправить отзыв",
+            "Geri Bildirim Gönder",
+            "发送反馈",
+        ),
+        MobileTextKey::ConsentRequiredHint => pick(
+            locale,
+            "Consent required before exporting diagnostic bundle.",
+            "Vor dem Export ist eine ausdrückliche Zustimmung erforderlich.",
+            "Se requiere consentimiento antes de exportar el diagnóstico.",
+            "É necessário consentimento antes de exportar o diagnóstico.",
+            "Перед экспортом отчёта требуется явное согласие.",
+            "Tanılama paketini dışa aktarmadan önce onay gerekir.",
+            "导出诊断包前必须先勾选确认同意。",
+        ),
+        MobileTextKey::ExportedBundleLabel => pick(
+            locale,
+            "Exported bundle",
+            "Exportiertes Paket",
+            "Paquete exportado",
+            "Pacote exportado",
+            "Экспортированный пакет",
+            "Dışa aktarılan paket",
+            "已导出诊断包",
+        ),
+        MobileTextKey::IssueUrlReadyLabel => pick(
+            locale,
+            "Pre-filled GitHub issue URL ready",
+            "Vorausgefüllte GitHub-Issue-URL bereit",
+            "URL de incidencia de GitHub lista",
+            "URL pré-preenchida do GitHub pronta",
+            "Предзаполненный URL для GitHub готов",
+            "Ön doldurulmuş GitHub sorun URL'si hazır",
+            "已生成预填 GitHub 问题链接",
+        ),
     }
 }
 
@@ -1164,6 +1260,10 @@ pub fn apply_strings_to_window(
     s.set_post_drop_label(t(locale, MobileTextKey::PostDropLabel).into());
     s.set_sync_clipboard_label(t(locale, MobileTextKey::SyncClipboardLabel).into());
 
+    apply_settings_strings(&s, locale);
+}
+
+fn apply_settings_strings(s: &MobileStrings<'_>, locale: MobileLocale) {
     s.set_settings_title(t(locale, MobileTextKey::SettingsTitle).into());
     s.set_language_label(t(locale, MobileTextKey::LanguageLabel).into());
     s.set_theme_label(t(locale, MobileTextKey::ThemeLabel).into());
@@ -1178,4 +1278,12 @@ pub fn apply_strings_to_window(
     s.set_diagnostics_title(t(locale, MobileTextKey::DiagnosticsTitle).into());
     s.set_refresh_diag_label(t(locale, MobileTextKey::RefreshDiagLabel).into());
     s.set_copy_diag_label(t(locale, MobileTextKey::CopyDiagLabel).into());
+    s.set_diagnostics_consent_label(t(locale, MobileTextKey::DiagnosticsConsentLabel).into());
+    s.set_diagnostics_consent_desc(t(locale, MobileTextKey::DiagnosticsConsentDesc).into());
+    s.set_export_diag_label(t(locale, MobileTextKey::ExportDiagLabel).into());
+    s.set_report_issue_label(t(locale, MobileTextKey::ReportIssueLabel).into());
+    s.set_send_feedback_label(t(locale, MobileTextKey::SendFeedbackLabel).into());
+    s.set_consent_required_hint(t(locale, MobileTextKey::ConsentRequiredHint).into());
+    s.set_exported_bundle_label(t(locale, MobileTextKey::ExportedBundleLabel).into());
+    s.set_issue_url_ready_label(t(locale, MobileTextKey::IssueUrlReadyLabel).into());
 }

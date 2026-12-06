@@ -102,6 +102,15 @@ pub enum TvTextKey {
     SettingsTitle,
     LanguageLabel,
     OverscanLabel,
+    DiagnosticsTitle,
+    DiagnosticsConsentLabel,
+    ExportDiagLabel,
+    ReportBugLabel,
+    SendFeedbackLabel,
+    ConsentRequiredHint,
+    IssueQrCaption,
+    ExportedBundleLabel,
+    IssueUrlReadyLabel,
 }
 
 impl TvTextKey {
@@ -129,6 +138,15 @@ impl TvTextKey {
         Self::SettingsTitle,
         Self::LanguageLabel,
         Self::OverscanLabel,
+        Self::DiagnosticsTitle,
+        Self::DiagnosticsConsentLabel,
+        Self::ExportDiagLabel,
+        Self::ReportBugLabel,
+        Self::SendFeedbackLabel,
+        Self::ConsentRequiredHint,
+        Self::IssueQrCaption,
+        Self::ExportedBundleLabel,
+        Self::IssueUrlReadyLabel,
     ];
 }
 
@@ -180,6 +198,15 @@ pub const fn t(locale: TvLocale, key: TvTextKey) -> &'static str {
         TvTextKey::SettingsTitle | TvTextKey::LanguageLabel | TvTextKey::OverscanLabel => {
             t_settings(locale, key)
         }
+        TvTextKey::DiagnosticsTitle
+        | TvTextKey::DiagnosticsConsentLabel
+        | TvTextKey::ExportDiagLabel
+        | TvTextKey::ReportBugLabel
+        | TvTextKey::SendFeedbackLabel
+        | TvTextKey::ConsentRequiredHint
+        | TvTextKey::IssueQrCaption
+        | TvTextKey::ExportedBundleLabel
+        | TvTextKey::IssueUrlReadyLabel => t_diagnostics(locale, key),
     }
 }
 
@@ -433,6 +460,101 @@ const fn t_settings(locale: TvLocale, key: TvTextKey) -> &'static str {
     }
 }
 
+const fn t_diagnostics(locale: TvLocale, key: TvTextKey) -> &'static str {
+    match key {
+        TvTextKey::DiagnosticsTitle => pick(
+            locale,
+            "Redacted Diagnostics & Issue Reporting",
+            "Geschwärzte Diagnose & Fehlermeldung",
+            "Diagnóstico redactado e incidencias",
+            "Diagnóstico mascarado e problemas",
+            "Очищенная диагностика и отчёты",
+            "Maskelenmiş Tanılama ve Sorun Bildirimi",
+            "脱敏诊断与问题反馈",
+        ),
+        TvTextKey::DiagnosticsConsentLabel => pick(
+            locale,
+            "Include verbose diagnostics & export consent",
+            "Zustimmung für Diagnose-Export erteilen",
+            "Consentir exportación de diagnóstico",
+            "Consentir exportação de diagnóstico",
+            "Разрешить экспорт диагностики",
+            "Tanılama paketi dışa aktarım onayı",
+            "允许导出脱敏详细诊断包",
+        ),
+        TvTextKey::ExportDiagLabel => pick(
+            locale,
+            "Export Redacted Bundle",
+            "Geschwärztes Paket exportieren",
+            "Exportar paquete redactado",
+            "Exportar pacote mascarado",
+            "Экспорт очищенного пакета",
+            "Maskelenmiş Paketi Dışa Aktar",
+            "导出脱敏诊断包",
+        ),
+        TvTextKey::ReportBugLabel => pick(
+            locale,
+            "Report Bug",
+            "Fehler melden",
+            "Reportar error",
+            "Relatar bug",
+            "Сообщить о сбое",
+            "Hata Bildir",
+            "报告故障",
+        ),
+        TvTextKey::SendFeedbackLabel => pick(
+            locale,
+            "Send Feedback",
+            "Feedback senden",
+            "Enviar sugerencia",
+            "Enviar feedback",
+            "Отправить отзыв",
+            "Geri Bildirim Gönder",
+            "发送反馈",
+        ),
+        TvTextKey::ConsentRequiredHint => pick(
+            locale,
+            "Consent required before exporting diagnostic bundle.",
+            "Vor dem Export ist eine ausdrückliche Zustimmung erforderlich.",
+            "Se requiere consentimiento antes de exportar el diagnóstico.",
+            "É necessário consentimento antes de exportar o diagnóstico.",
+            "Перед экспортом требуется подтвердить согласие.",
+            "Dışa aktarmadan önce onay gereklidir.",
+            "导出诊断包前必须先启用同意开关。",
+        ),
+        TvTextKey::IssueQrCaption => pick(
+            locale,
+            "Scan QR on phone or open pre-filled issue URL",
+            "QR mit Handy scannen oder Issue-URL öffnen",
+            "Escanea el QR o abre la URL prellenada",
+            "Escaneie o QR ou abra o link no navegador",
+            "Сканируйте QR или откройте ссылку",
+            "Telefonla QR tarayın veya URL açın",
+            "手机扫码或打开预填问题链接",
+        ),
+        TvTextKey::ExportedBundleLabel => pick(
+            locale,
+            "Exported bundle",
+            "Exportiertes Paket",
+            "Paquete exportado",
+            "Pacote exportado",
+            "Экспортировано",
+            "Dışa aktarılan paket",
+            "已导出路径",
+        ),
+        _ => pick(
+            locale,
+            "Pre-filled GitHub issue URL ready",
+            "Vorausgefüllte GitHub-URL bereit",
+            "URL de incidencia lista",
+            "URL de problema pronta",
+            "Ссылка GitHub готова",
+            "GitHub sorun URL'si hazır",
+            "预填 GitHub 链接已就绪",
+        ),
+    }
+}
+
 pub fn apply_tv_strings_to_window(window: &KonnextTvWindow, locale: TvLocale) {
     let s = window.global::<TvStrings>();
     s.set_nav_screen_viewer(t(locale, TvTextKey::NavScreenViewer).into());
@@ -458,4 +580,13 @@ pub fn apply_tv_strings_to_window(window: &KonnextTvWindow, locale: TvLocale) {
     s.set_settings_title(t(locale, TvTextKey::SettingsTitle).into());
     s.set_language_label(t(locale, TvTextKey::LanguageLabel).into());
     s.set_overscan_label(t(locale, TvTextKey::OverscanLabel).into());
+    s.set_diagnostics_title(t(locale, TvTextKey::DiagnosticsTitle).into());
+    s.set_diagnostics_consent_label(t(locale, TvTextKey::DiagnosticsConsentLabel).into());
+    s.set_export_diag_label(t(locale, TvTextKey::ExportDiagLabel).into());
+    s.set_report_bug_label(t(locale, TvTextKey::ReportBugLabel).into());
+    s.set_send_feedback_label(t(locale, TvTextKey::SendFeedbackLabel).into());
+    s.set_consent_required_hint(t(locale, TvTextKey::ConsentRequiredHint).into());
+    s.set_issue_qr_caption(t(locale, TvTextKey::IssueQrCaption).into());
+    s.set_exported_bundle_label(t(locale, TvTextKey::ExportedBundleLabel).into());
+    s.set_issue_url_ready_label(t(locale, TvTextKey::IssueUrlReadyLabel).into());
 }

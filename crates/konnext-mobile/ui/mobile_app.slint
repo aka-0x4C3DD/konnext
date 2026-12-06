@@ -837,9 +837,16 @@ component SettingsSecondaryColumn inherits VerticalLayout {
     in property <string> fingerprint-text;
     in property <[MobileDiagItem]> diag-items;
     in property <string> diagnostics-copied-text;
+    in-out property <bool> diagnostics-consent-checked: false;
+    in property <string> diagnostics-export-path;
+    in property <string> last-issue-url;
     callback toggle-biometric-lock(bool);
     callback refresh-diagnostics();
     callback copy-diagnostics();
+    callback toggle-diagnostics-consent(bool);
+    callback export-diagnostics();
+    callback report-issue();
+    callback send-feedback();
 
     spacing: MobileTheme.section-gap;
 
@@ -866,9 +873,45 @@ component SettingsSecondaryColumn inherits VerticalLayout {
             KonnextButton { text: MobileStrings.refresh-diag-label; clicked => { root.refresh-diagnostics(); } }
             KonnextButton { text: MobileStrings.copy-diag-label; primary: true; clicked => { root.copy-diagnostics(); } }
         }
+        KonnextSwitchRow {
+            title: MobileStrings.diagnostics-consent-label;
+            description: MobileStrings.diagnostics-consent-desc;
+            checked <=> root.diagnostics-consent-checked;
+            toggled(v) => { root.toggle-diagnostics-consent(v); }
+        }
+        KonnextButton {
+            text: MobileStrings.export-diag-label;
+            clicked => { root.export-diagnostics(); }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            KonnextButton {
+                horizontal-stretch: 1;
+                text: MobileStrings.report-issue-label;
+                primary: true;
+                clicked => { root.report-issue(); }
+            }
+            KonnextButton {
+                horizontal-stretch: 1;
+                text: MobileStrings.send-feedback-label;
+                clicked => { root.send-feedback(); }
+            }
+        }
         if root.diagnostics-copied-text != "" : Text {
             text: root.diagnostics-copied-text;
-            color: MobileTheme.success;
+            color: root.diagnostics-consent-checked || root.last-issue-url != "" ? MobileTheme.success : MobileTheme.warning;
+            font-size: MobileTheme.font-caption;
+            wrap: word-wrap;
+        }
+        if root.diagnostics-export-path != "" : Text {
+            text: MobileStrings.exported-bundle-label + ": " + root.diagnostics-export-path;
+            color: MobileTheme.text-muted;
+            font-size: MobileTheme.font-caption;
+            wrap: word-wrap;
+        }
+        if root.last-issue-url != "" : Text {
+            text: MobileStrings.issue-url-ready-label + ": " + root.last-issue-url;
+            color: MobileTheme.accent;
             font-size: MobileTheme.font-caption;
             wrap: word-wrap;
         }
@@ -948,6 +991,9 @@ export component KonnextMobileWindow inherits Window {
     in-out property <string> fingerprint-text: "Ed25519 • 7a:c4:e1:09";
     in-out property <[MobileDiagItem]> diag-items;
     in-out property <string> diagnostics-copied-text: "";
+    in-out property <bool> diagnostics-consent-checked: false;
+    in-out property <string> diagnostics-export-path: "";
+    in-out property <string> last-issue-url: "";
 
     callback select-tab(int);
     callback retry-connection();
@@ -974,6 +1020,11 @@ export component KonnextMobileWindow inherits Window {
     callback toggle-biometric-lock(bool);
     callback refresh-diagnostics();
     callback copy-diagnostics();
+    callback toggle-diagnostics-consent(bool);
+    callback export-diagnostics();
+    callback report-issue();
+    callback send-feedback();
+    callback open-issue-url(string);
 
     if root.tablet-layout : tablet-rail := Rectangle {
         x: 0px;
@@ -1161,9 +1212,16 @@ export component KonnextMobileWindow inherits Window {
                             fingerprint-text: root.fingerprint-text;
                             diag-items: root.diag-items;
                             diagnostics-copied-text: root.diagnostics-copied-text;
+                            diagnostics-consent-checked <=> root.diagnostics-consent-checked;
+                            diagnostics-export-path: root.diagnostics-export-path;
+                            last-issue-url: root.last-issue-url;
                             toggle-biometric-lock(v) => { root.toggle-biometric-lock(v); }
                             refresh-diagnostics => { root.refresh-diagnostics(); }
                             copy-diagnostics => { root.copy-diagnostics(); }
+                            toggle-diagnostics-consent(v) => { root.toggle-diagnostics-consent(v); }
+                            export-diagnostics => { root.export-diagnostics(); }
+                            report-issue => { root.report-issue(); }
+                            send-feedback => { root.send-feedback(); }
                         }
                     }
 
@@ -1250,9 +1308,16 @@ export component KonnextMobileWindow inherits Window {
                             fingerprint-text: root.fingerprint-text;
                             diag-items: root.diag-items;
                             diagnostics-copied-text: root.diagnostics-copied-text;
+                            diagnostics-consent-checked <=> root.diagnostics-consent-checked;
+                            diagnostics-export-path: root.diagnostics-export-path;
+                            last-issue-url: root.last-issue-url;
                             toggle-biometric-lock(v) => { root.toggle-biometric-lock(v); }
                             refresh-diagnostics => { root.refresh-diagnostics(); }
                             copy-diagnostics => { root.copy-diagnostics(); }
+                            toggle-diagnostics-consent(v) => { root.toggle-diagnostics-consent(v); }
+                            export-diagnostics => { root.export-diagnostics(); }
+                            report-issue => { root.report-issue(); }
+                            send-feedback => { root.send-feedback(); }
                         }
                     }
                 }

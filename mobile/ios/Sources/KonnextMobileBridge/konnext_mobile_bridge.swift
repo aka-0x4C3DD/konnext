@@ -2210,6 +2210,34 @@ public func bridgeProtocolVersion() -> UInt16  {
     )
 })
 }
+public func buildGithubIssueUrl(kind: String, title: String, osPlatform: String, konnextVersion: String, diagnostics: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeIosBridgeError_lift) {
+        uniffiCallStatus in
+    uniffi_konnext_mobile_bridge_fn_func_build_github_issue_url(
+        FfiConverterString.lower(kind),
+        FfiConverterString.lower(title),
+        FfiConverterString.lower(osPlatform),
+        FfiConverterString.lower(konnextVersion),
+        FfiConverterString.lower(diagnostics),uniffiCallStatus
+    )
+})
+}
+public func redactDiagnosticText(raw: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_konnext_mobile_bridge_fn_func_redact_diagnostic_text(
+        FfiConverterString.lower(raw),uniffiCallStatus
+    )
+})
+}
+public func validateGithubIssueUrl(url: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeIosBridgeError_lift) {
+        uniffiCallStatus in
+    uniffi_konnext_mobile_bridge_fn_func_validate_github_issue_url(
+        FfiConverterString.lower(url),uniffiCallStatus
+    )
+})
+}
 
 private enum InitializationResult {
     case ok
@@ -2230,6 +2258,15 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_konnext_mobile_bridge_checksum_func_bridge_protocol_version() != 45969) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_konnext_mobile_bridge_checksum_func_build_github_issue_url() != 62753) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_konnext_mobile_bridge_checksum_func_redact_diagnostic_text() != 21022) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_konnext_mobile_bridge_checksum_func_validate_github_issue_url() != 38601) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_konnext_mobile_bridge_checksum_method_konnextiosbridge_begin_phone_to_phone_session() != 46379) {

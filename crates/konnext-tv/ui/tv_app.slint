@@ -52,6 +52,15 @@ export global TvStrings {
     in-out property <string> settings-title: "TV Settings & Localization";
     in-out property <string> language-label: "Interface Language (7 Languages)";
     in-out property <string> overscan-label: "TV Overscan Safe Margin (48px)";
+    in-out property <string> diagnostics-title: "Redacted Diagnostics & Issue Reporting";
+    in-out property <string> diagnostics-consent-label: "Include verbose diagnostics & export consent";
+    in-out property <string> export-diag-label: "Export Redacted Bundle";
+    in-out property <string> report-bug-label: "Report Bug";
+    in-out property <string> send-feedback-label: "Send Feedback";
+    in-out property <string> consent-required-hint: "Consent required before exporting diagnostic bundle.";
+    in-out property <string> issue-qr-caption: "Scan QR on phone or open pre-filled issue URL";
+    in-out property <string> exported-bundle-label: "Exported bundle";
+    in-out property <string> issue-url-ready-label: "Pre-filled GitHub issue URL ready";
 }
 
 component TvRailButton inherits Rectangle {
@@ -187,6 +196,13 @@ export component KonnextTvWindow inherits Window {
     in-out property <string> sas-code: "619 304";
     in-out property <image> qr-image;
     in-out property <bool> paired-confirmed: false;
+    in-out property <bool> diagnostics-consent-checked: false;
+    in-out property <string> diagnostics-export-path: "";
+    in-out property <string> diagnostics-feedback-text: "";
+    in-out property <string> redacted-diag-summary: "";
+    in-out property <string> last-issue-url: "";
+    in-out property <string> issue-qr-url: "";
+    in-out property <image> issue-qr-image;
 
     callback dpad-up();
     callback dpad-down();
@@ -197,6 +213,11 @@ export component KonnextTvWindow inherits Window {
     callback select-surface(int);
     callback activate-action(int);
     callback select-locale(int);
+    callback toggle-diagnostics-consent(bool);
+    callback export-diagnostics();
+    callback report-issue();
+    callback send-feedback();
+    callback open-issue-url(string);
 
     dpad-scope := FocusScope {
         width: 100%;
@@ -555,22 +576,22 @@ export component KonnextTvWindow inherits Window {
                         }
                     }
 
-                    // 4: Settings (all 7 languages + Overscan)
+                    // 4: Settings (all 7 languages + Overscan + Consented Diagnostics & Issue QR)
                     if root.active-surface == 4 : VerticalLayout {
-                        spacing: 18px;
+                        spacing: 12px;
                         vertical-stretch: 1;
 
                         Text {
                             text: TvStrings.settings-title;
                             color: TvTheme.text-primary;
-                            font-size: 30px;
+                            font-size: 28px;
                             font-weight: 700;
                         }
 
                         Text {
                             text: TvStrings.language-label;
                             color: TvTheme.text-muted;
-                            font-size: 18px;
+                            font-size: 16px;
                         }
 
                         HorizontalLayout {
@@ -587,10 +608,131 @@ export component KonnextTvWindow inherits Window {
                             TvFocusButton { horizontal-stretch: 1; text: "简体中文"; primary: root.locale-index == 6; focused: !root.rail-focused && root.content-focus-index == 0 && root.locale-index == 6; clicked => { root.select-locale(6); } }
                         }
 
-                        TvFocusButton {
-                            text: TvStrings.overscan-label + (root.overscan-safe ? ": ON" : ": OFF");
-                            focused: !root.rail-focused && root.content-focus-index == 1;
-                            clicked => { root.activate-action(1); }
+                        HorizontalLayout {
+                            spacing: 20px;
+                            vertical-stretch: 1;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 10px;
+
+                                TvFocusButton {
+                                    text: TvStrings.overscan-label + (root.overscan-safe ? ": ON" : ": OFF");
+                                    focused: !root.rail-focused && root.content-focus-index == 1;
+                                    clicked => { root.activate-action(1); }
+                                }
+
+                                Text {
+                                    text: TvStrings.diagnostics-title;
+                                    color: TvTheme.text-muted;
+                                    font-size: 16px;
+                                }
+
+                                TvFocusButton {
+                                    text: TvStrings.diagnostics-consent-label + (root.diagnostics-consent-checked ? ": ON" : ": OFF");
+                                    primary: root.diagnostics-consent-checked;
+                                    focused: !root.rail-focused && root.content-focus-index == 2;
+                                    clicked => { root.activate-action(2); }
+                                }
+
+                                TvFocusButton {
+                                    text: TvStrings.export-diag-label;
+                                    focused: !root.rail-focused && root.content-focus-index == 3;
+                                    clicked => { root.activate-action(3); }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    TvFocusButton {
+                                        horizontal-stretch: 1;
+                                        text: TvStrings.report-bug-label;
+                                        primary: true;
+                                        focused: !root.rail-focused && root.content-focus-index == 4;
+                                        clicked => { root.activate-action(4); }
+                                    }
+                                    TvFocusButton {
+                                        horizontal-stretch: 1;
+                                        text: TvStrings.send-feedback-label;
+                                        focused: !root.rail-focused && root.content-focus-index == 5;
+                                        clicked => { root.activate-action(5); }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                width: 340px;
+                                background: TvTheme.window-bg;
+                                border-radius: 16px;
+                                border-width: 1px;
+                                border-color: TvTheme.border-color;
+
+                                VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 10px;
+
+                                    HorizontalLayout {
+                                        spacing: 12px;
+                                        Rectangle {
+                                            width: 124px;
+                                            height: 124px;
+                                            border-radius: 10px;
+                                            background: TvTheme.qr-paper;
+                                            border-width: 1px;
+                                            border-color: TvTheme.qr-border;
+
+                                            HorizontalLayout {
+                                                padding: 8px;
+                                                Image {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    source: root.issue-qr-image;
+                                                    image-fit: contain;
+                                                    image-rendering: pixelated;
+                                                    accessible-role: image;
+                                                    accessible-label: TvStrings.issue-qr-caption;
+                                                }
+                                            }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 6px;
+                                            alignment: center;
+                                            Text {
+                                                text: TvStrings.issue-qr-caption;
+                                                color: TvTheme.text-primary;
+                                                font-size: 14px;
+                                                font-weight: 600;
+                                                wrap: word-wrap;
+                                            }
+                                            Text {
+                                                text: root.issue-qr-url;
+                                                color: TvTheme.accent;
+                                                font-size: 11px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+
+                                    if root.diagnostics-feedback-text != "" : Text {
+                                        text: root.diagnostics-feedback-text;
+                                        color: root.diagnostics-consent-checked || root.last-issue-url != "" ? TvTheme.success : TvTheme.warning;
+                                        font-size: 13px;
+                                        wrap: word-wrap;
+                                    }
+                                    if root.diagnostics-export-path != "" : Text {
+                                        text: TvStrings.exported-bundle-label + ": " + root.diagnostics-export-path;
+                                        color: TvTheme.text-muted;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
+                                    if root.redacted-diag-summary != "" : Text {
+                                        text: root.redacted-diag-summary;
+                                        color: TvTheme.text-muted;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
                         }
                     }
                 }

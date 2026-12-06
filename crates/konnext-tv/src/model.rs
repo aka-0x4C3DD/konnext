@@ -1,10 +1,18 @@
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use slint::{ComponentHandle, ModelRc, VecModel};
 
-use crate::i18n::{TvLocale, apply_tv_strings_to_window};
-use crate::qr::render_tv_qr_image;
+use crate::diagnostics::write_consented_redacted_bundle;
+pub use crate::diagnostics::{
+    DiagnosticExportError, ISSUE_BUG_TEMPLATE_SHORT_URL, ISSUE_FEEDBACK_TEMPLATE_SHORT_URL,
+    ISSUE_NEW_PREFIX, IssueReportInput, IssueReportKind, IssueUrlError, MAX_ISSUE_URL_BYTES,
+    REDACTED_BUNDLE_FILENAME, REPO_BASE_URL, build_tv_issue_url, redact_tv_diagnostics,
+    validate_github_issue_url,
+};
+use crate::i18n::{TvLocale, TvTextKey, apply_tv_strings_to_window, t};
+use crate::qr::{render_tv_qr_image, render_tv_qr_png};
 use crate::snapshot::TvUiError;
 use crate::{KonnextTvWindow, TvFileEntry};
 
@@ -74,6 +82,7 @@ pub enum TvViewportMode {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[expect(clippy::struct_excessive_bools)]
 pub struct TvAppState {
     pub active_surface: TvSurface,
     pub rail_focused: bool,
@@ -94,6 +103,16 @@ pub struct TvAppState {
     pub qr_payload: String,
     pub paired_confirmed: bool,
     pub dpad_history: Vec<String>,
+    pub diagnostic_engines: Vec<String>,
+    pub diagnostic_logs: Vec<String>,
+    pub diagnostics_consent_checked: bool,
+    pub diagnostics_export_dir: PathBuf,
+    pub diagnostics_export_path: String,
+    pub diagnostics_feedback_text: String,
+    pub last_issue_url: String,
+    pub opened_issue_urls: Vec<String>,
+    pub issue_qr_payload: String,
+    pub issue_qr_png: Vec<u8>,
 }
 
 #[cfg(any(
@@ -192,6 +211,23 @@ impl TvAppState {
             qr_payload,
             paired_confirmed: false,
             dpad_history: Vec::new(),
+            diagnostic_engines: vec![
+                "VideoDecode: H.264 60fps".to_string(),
+                "QUIC mTLS (:47900)".to_string(),
+                "Input: Android TV D-Pad".to_string(),
+            ],
+            diagnostic_logs: vec![
+                "tv-receiver ready on :47900".to_string(),
+                "dpad focus-scope active".to_string(),
+            ],
+            diagnostics_consent_checked: false,
+            diagnostics_export_dir: std::env::temp_dir().join("konnext-tv-exports"),
+            diagnostics_export_path: String::new(),
+            diagnostics_feedback_text: String::new(),
+            last_issue_url: String::new(),
+            opened_issue_urls: Vec::new(),
+            issue_qr_payload: ISSUE_BUG_TEMPLATE_SHORT_URL.to_string(),
+            issue_qr_png: render_tv_qr_png(ISSUE_BUG_TEMPLATE_SHORT_URL, 4).unwrap_or_default(),
         }
     }
 
@@ -216,6 +252,58 @@ impl TvAppState {
         let hash = blake3::hash(payload);
         format!("{hash}")
     }
+}
+
+#[must_use]
+pub fn build_tv_diagnostic_report_text(state: &TvAppState) -> String {
+    let raw = format!(
+        "Konnext TV Diagnostics\nPeer: {}\nStream: {} ({})\nEngines:\n{}\nLogs:\n{}",
+        state.peer_name,
+        state.stream_resolution,
+        state.stream_quality,
+        state
+            .diagnostic_engines
+            .iter()
+            .map(|e| format!("  - {e}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        state.diagnostic_logs.join("\n"),
+    );
+    redact_tv_diagnostics(&raw)
+}
+
+pub fn export_tv_diagnostic_bundle_for_state(
+    state: &TvAppState,
+    dest_dir: &Path,
+    user_consented: bool,
+) -> Result<PathBuf, DiagnosticExportError> {
+    let report = build_tv_diagnostic_report_text(state);
+    write_consented_redacted_bundle(dest_dir, user_consented, &report)
+}
+
+pub fn export_tv_diagnostic_bundle(
+    dest_dir: &Path,
+    user_consented: bool,
+) -> Result<PathBuf, DiagnosticExportError> {
+    export_tv_diagnostic_bundle_for_state(&TvAppState::sample(), dest_dir, user_consented)
+}
+
+pub fn build_tv_issue_report_url(
+    state: &TvAppState,
+    kind: IssueReportKind,
+) -> Result<String, IssueUrlError> {
+    let title = match kind {
+        IssueReportKind::BugReport => format!("TV bug report ({})", state.stream_resolution),
+        IssueReportKind::Feedback => "TV feature feedback".to_string(),
+    };
+    let diag = build_tv_diagnostic_report_text(state);
+    build_tv_issue_url(&IssueReportInput {
+        kind,
+        title: &title,
+        os_platform: "Android TV",
+        konnext_version: env!("CARGO_PKG_VERSION"),
+        diagnostics: &diag,
+    })
 }
 
 pub struct TvController {
@@ -249,6 +337,7 @@ impl TvController {
     fn bind_callbacks(&self) {
         self.bind_dpad_axis_callbacks();
         self.bind_dpad_confirm_and_surface_callbacks();
+        self.bind_diagnostics_callbacks();
     }
 
     fn bind_dpad_axis_callbacks(&self) {
@@ -366,17 +455,26 @@ impl TvController {
             let state = Rc::clone(&self.state);
             let config = Rc::clone(&self.config);
             w.on_dpad_select(move || {
-                let mut st = state.borrow_mut();
-                let mut cfg = config.borrow_mut();
-                st.dpad_history.push("select".to_string());
-                if st.rail_focused {
-                    st.rail_focused = false;
-                    st.content_focus_index = 0;
-                } else {
-                    activate_content_item(&mut st, &mut cfg);
-                }
-                if let Some(win) = weak.upgrade() {
-                    sync_tv_state(&win, &cfg, &st);
+                let pending_url = {
+                    let mut st = state.borrow_mut();
+                    let mut cfg = config.borrow_mut();
+                    st.dpad_history.push("select".to_string());
+                    let url = if st.rail_focused {
+                        st.rail_focused = false;
+                        st.content_focus_index = 0;
+                        None
+                    } else {
+                        activate_content_item(&mut st, &mut cfg)
+                    };
+                    if let Some(win) = weak.upgrade() {
+                        sync_tv_state(&win, &cfg, &st);
+                    }
+                    url
+                };
+                if let Some(url) = pending_url
+                    && let Some(win) = weak.upgrade()
+                {
+                    win.invoke_open_issue_url(url.into());
                 }
             });
         }
@@ -417,15 +515,25 @@ impl TvController {
             let state = Rc::clone(&self.state);
             let config = Rc::clone(&self.config);
             w.on_activate_action(move |idx| {
-                let mut st = state.borrow_mut();
-                let mut cfg = config.borrow_mut();
-                if let Ok(u) = usize::try_from(idx) {
-                    st.rail_focused = false;
-                    st.content_focus_index = u;
-                    activate_content_item(&mut st, &mut cfg);
-                }
-                if let Some(win) = weak.upgrade() {
-                    sync_tv_state(&win, &cfg, &st);
+                let pending_url = {
+                    let mut st = state.borrow_mut();
+                    let mut cfg = config.borrow_mut();
+                    let url = if let Ok(u) = usize::try_from(idx) {
+                        st.rail_focused = false;
+                        st.content_focus_index = u;
+                        activate_content_item(&mut st, &mut cfg)
+                    } else {
+                        None
+                    };
+                    if let Some(win) = weak.upgrade() {
+                        sync_tv_state(&win, &cfg, &st);
+                    }
+                    url
+                };
+                if let Some(url) = pending_url
+                    && let Some(win) = weak.upgrade()
+                {
+                    win.invoke_open_issue_url(url.into());
                 }
             });
         }
@@ -442,38 +550,174 @@ impl TvController {
             });
         }
     }
+
+    fn bind_diagnostics_callbacks(&self) {
+        let w = &self.window;
+
+        {
+            let weak = w.as_weak();
+            let state = Rc::clone(&self.state);
+            let config = Rc::clone(&self.config);
+            w.on_toggle_diagnostics_consent(move |consented| {
+                let mut st = state.borrow_mut();
+                apply_tv_consent(&mut st, consented);
+                if let Some(win) = weak.upgrade() {
+                    sync_tv_state(&win, &config.borrow(), &st);
+                }
+            });
+        }
+
+        {
+            let weak = w.as_weak();
+            let state = Rc::clone(&self.state);
+            let config = Rc::clone(&self.config);
+            w.on_export_diagnostics(move || {
+                let mut st = state.borrow_mut();
+                let cfg = config.borrow();
+                run_tv_export_diagnostics(&mut st, cfg.locale);
+                if let Some(win) = weak.upgrade() {
+                    sync_tv_state(&win, &cfg, &st);
+                }
+            });
+        }
+
+        {
+            let state = Rc::clone(&self.state);
+            w.on_open_issue_url(move |url| {
+                let clean = url.to_string();
+                if validate_github_issue_url(&clean).is_ok() {
+                    state.borrow_mut().opened_issue_urls.push(clean);
+                }
+            });
+        }
+
+        for (is_feedback, bind_report) in [(false, true), (true, false)] {
+            let weak = w.as_weak();
+            let state = Rc::clone(&self.state);
+            let config = Rc::clone(&self.config);
+            let kind = if is_feedback {
+                IssueReportKind::Feedback
+            } else {
+                IssueReportKind::BugReport
+            };
+            let handler = move || {
+                let pending_url = {
+                    let mut st = state.borrow_mut();
+                    let cfg = config.borrow();
+                    let url = run_tv_issue_report(&mut st, cfg.locale, kind);
+                    if let Some(win) = weak.upgrade() {
+                        sync_tv_state(&win, &cfg, &st);
+                    }
+                    url
+                };
+                if let Some(url) = pending_url
+                    && let Some(win) = weak.upgrade()
+                {
+                    win.invoke_open_issue_url(url.into());
+                }
+            };
+            if bind_report {
+                w.on_report_issue(handler);
+            } else {
+                w.on_send_feedback(handler);
+            }
+        }
+    }
+}
+
+fn apply_tv_consent(state: &mut TvAppState, consented: bool) {
+    state.diagnostics_consent_checked = consented;
+    if !consented {
+        state.diagnostics_export_path.clear();
+    }
+    state.diagnostics_feedback_text.clear();
+}
+
+fn run_tv_export_diagnostics(state: &mut TvAppState, locale: TvLocale) {
+    let dest = state.diagnostics_export_dir.clone();
+    let consented = state.diagnostics_consent_checked;
+    match export_tv_diagnostic_bundle_for_state(state, &dest, consented) {
+        Ok(path) => {
+            let display = path.display().to_string();
+            state.diagnostics_export_path.clone_from(&display);
+            state.diagnostics_feedback_text =
+                format!("{}: {display}", t(locale, TvTextKey::ExportedBundleLabel));
+        }
+        Err(DiagnosticExportError::ConsentRequired) => {
+            state.diagnostics_export_path.clear();
+            state.diagnostics_feedback_text = t(locale, TvTextKey::ConsentRequiredHint).to_string();
+        }
+        Err(err) => {
+            state.diagnostics_export_path.clear();
+            state.diagnostics_feedback_text = format!("Export failed: {err}");
+        }
+    }
+}
+
+fn run_tv_issue_report(
+    state: &mut TvAppState,
+    locale: TvLocale,
+    kind: IssueReportKind,
+) -> Option<String> {
+    match build_tv_issue_report_url(state, kind) {
+        Ok(url) => {
+            state.last_issue_url.clone_from(&url);
+            state.diagnostics_feedback_text = t(locale, TvTextKey::IssueUrlReadyLabel).to_string();
+            let short_fallback = match kind {
+                IssueReportKind::BugReport => ISSUE_BUG_TEMPLATE_SHORT_URL,
+                IssueReportKind::Feedback => ISSUE_FEEDBACK_TEMPLATE_SHORT_URL,
+            };
+            if let Ok(png) = render_tv_qr_png(&url, 4) {
+                state.issue_qr_payload.clone_from(&url);
+                state.issue_qr_png = png;
+            } else {
+                state.issue_qr_payload = short_fallback.to_string();
+                state.issue_qr_png = render_tv_qr_png(short_fallback, 4).unwrap_or_default();
+            }
+            Some(url)
+        }
+        Err(err) => {
+            state.diagnostics_feedback_text = format!("Issue URL failed: {err}");
+            None
+        }
+    }
 }
 
 fn content_item_count(state: &TvAppState) -> usize {
     match state.active_surface {
         TvSurface::ScreenViewer => 3,
         TvSurface::FileShelf => state.files.len().max(1),
-        TvSurface::RemoteCursor | TvSurface::Pairing | TvSurface::Settings => 2,
+        TvSurface::RemoteCursor | TvSurface::Pairing => 2,
+        TvSurface::Settings => 6,
     }
 }
 
-fn activate_content_item(state: &mut TvAppState, config: &mut TvUiConfig) {
+fn activate_content_item(state: &mut TvAppState, config: &mut TvUiConfig) -> Option<String> {
     match state.active_surface {
-        TvSurface::ScreenViewer => match state.content_focus_index {
-            0 => state.stream_playing = !state.stream_playing,
-            1 => {
-                state.viewport_mode = match state.viewport_mode {
-                    TvViewportMode::Embedded => TvViewportMode::Fullscreen,
-                    TvViewportMode::Fullscreen => TvViewportMode::Embedded,
-                };
+        TvSurface::ScreenViewer => {
+            match state.content_focus_index {
+                0 => state.stream_playing = !state.stream_playing,
+                1 => {
+                    state.viewport_mode = match state.viewport_mode {
+                        TvViewportMode::Embedded => TvViewportMode::Fullscreen,
+                        TvViewportMode::Fullscreen => TvViewportMode::Embedded,
+                    };
+                }
+                _ => {
+                    state.stream_quality = match state.stream_quality.as_str() {
+                        "Fastest" => "Smooth".to_string(),
+                        "Smooth" => "Steady".to_string(),
+                        _ => "Fastest".to_string(),
+                    };
+                }
             }
-            _ => {
-                state.stream_quality = match state.stream_quality.as_str() {
-                    "Fastest" => "Smooth".to_string(),
-                    "Smooth" => "Steady".to_string(),
-                    _ => "Fastest".to_string(),
-                };
-            }
-        },
+            None
+        }
         TvSurface::FileShelf => {
             if let Some(file) = state.files.get_mut(state.content_focus_index) {
                 file.accepted = true;
             }
+            None
         }
         TvSurface::RemoteCursor => {
             if state.content_focus_index == 0 {
@@ -481,6 +725,7 @@ fn activate_content_item(state: &mut TvAppState, config: &mut TvUiConfig) {
             } else {
                 state.cursor_speed = (state.cursor_speed % 3) + 1;
             }
+            None
         }
         TvSurface::Pairing => {
             if state.content_focus_index == 0 {
@@ -506,15 +751,29 @@ fn activate_content_item(state: &mut TvAppState, config: &mut TvUiConfig) {
                     1_796_512_000,
                 );
             }
+            None
         }
-        TvSurface::Settings => {
-            if state.content_focus_index == 0 {
+        TvSurface::Settings => match state.content_focus_index {
+            0 => {
                 let next = (config.locale.index() + 1) % 7;
                 config.locale = TvLocale::from_index(next);
-            } else {
-                config.overscan_safe = !config.overscan_safe;
+                None
             }
-        }
+            1 => {
+                config.overscan_safe = !config.overscan_safe;
+                None
+            }
+            2 => {
+                apply_tv_consent(state, !state.diagnostics_consent_checked);
+                None
+            }
+            3 => {
+                run_tv_export_diagnostics(state, config.locale);
+                None
+            }
+            4 => run_tv_issue_report(state, config.locale, IssueReportKind::BugReport),
+            _ => run_tv_issue_report(state, config.locale, IssueReportKind::Feedback),
+        },
     }
 }
 
@@ -556,4 +815,12 @@ pub(crate) fn sync_tv_state(win: &KonnextTvWindow, config: &TvUiConfig, state: &
     win.set_sas_code(state.sas_code.as_str().into());
     win.set_qr_image(render_tv_qr_image(&state.qr_payload, 4));
     win.set_paired_confirmed(state.paired_confirmed);
+
+    win.set_diagnostics_consent_checked(state.diagnostics_consent_checked);
+    win.set_diagnostics_export_path(state.diagnostics_export_path.as_str().into());
+    win.set_diagnostics_feedback_text(state.diagnostics_feedback_text.as_str().into());
+    win.set_redacted_diag_summary(build_tv_diagnostic_report_text(state).into());
+    win.set_last_issue_url(state.last_issue_url.as_str().into());
+    win.set_issue_qr_url(state.issue_qr_payload.as_str().into());
+    win.set_issue_qr_image(render_tv_qr_image(&state.issue_qr_payload, 4));
 }

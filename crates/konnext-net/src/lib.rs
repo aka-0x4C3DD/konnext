@@ -10,3 +10,4 @@ pub mod quic;
 pub mod quiet;
 pub mod usb_adb;
 pub mod wifi_direct;
+pub mod wol_obs;

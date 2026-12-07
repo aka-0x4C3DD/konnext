@@ -1,6 +1,7 @@
 pub mod app_windows;
 pub mod audio_media;
 pub mod battery_power;
+pub mod biometric_os;
 pub mod camera_gamepad;
 pub mod clipboard;
 pub mod display_kvm;
@@ -11,6 +12,7 @@ pub mod mount_fs;
 pub mod os_open;
 pub mod persistent_clipboard;
 pub mod pty_terminal;
+pub mod rezume_os;
 pub mod screen_capture;
 pub mod shared_root;
 pub mod shell_hooks;

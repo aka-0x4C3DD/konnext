@@ -2,6 +2,7 @@ pub mod ble_transport;
 pub mod discovery;
 pub mod error;
 pub mod files;
+pub mod live_edit_dav;
 pub mod mount_servers;
 pub mod net_guard;
 pub mod offnet_session;

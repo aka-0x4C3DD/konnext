@@ -213,10 +213,13 @@ pub async fn fetch_github_api_json_against_endpoint(
     .await
     .map_err(|_| PlatformError::SingleInstance("HTTP response timed out".into()))??;
 
-    let text = String::from_utf8_lossy(&raw);
-    let (headers, body) = text
-        .split_once("\r\n\r\n")
+    let header_end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
         .ok_or_else(|| PlatformError::SingleInstance("malformed HTTP response".into()))?;
+    let headers = std::str::from_utf8(&raw[..header_end])
+        .map_err(|_| PlatformError::SingleInstance("non-UTF-8 HTTP response headers".into()))?;
+    let body_bytes = &raw[header_end + 4..];
     let status_line = headers.lines().next().unwrap_or_default();
     if !status_line.contains(" 200 ") {
         return Err(PlatformError::SingleInstance(format!(
@@ -228,9 +231,9 @@ pub async fn fetch_github_api_json_against_endpoint(
         .to_ascii_lowercase()
         .contains("transfer-encoding: chunked")
     {
-        decode_chunked_body(body)
+        decode_chunked_body_bytes(body_bytes)
     } else {
-        Ok(body.to_string())
+        Ok(String::from_utf8_lossy(body_bytes).into_owned())
     }
 }
 
@@ -275,24 +278,39 @@ fn parse_release_result(
     })
 }
 
-fn decode_chunked_body(mut s: &str) -> Result<String, PlatformError> {
-    let mut out = String::new();
+fn decode_chunked_body_bytes(mut bytes: &[u8]) -> Result<String, PlatformError> {
+    let mut out = Vec::new();
     loop {
-        let (size_hex, rest) = s
-            .split_once("\r\n")
+        let crlf_pos = bytes
+            .windows(2)
+            .position(|w| w == b"\r\n")
             .ok_or_else(|| PlatformError::SingleInstance("malformed chunked response".into()))?;
-        let size = usize::from_str_radix(size_hex.split(';').next().unwrap_or("0").trim(), 16)
+        let size_line = std::str::from_utf8(&bytes[..crlf_pos])
+            .map_err(|_| PlatformError::SingleInstance("invalid chunk size encoding".into()))?;
+        let rest = &bytes[crlf_pos + 2..];
+        let size = usize::from_str_radix(size_line.split(';').next().unwrap_or("0").trim(), 16)
             .map_err(|_| PlatformError::SingleInstance("invalid chunk length".into()))?;
         if size == 0 {
             break;
         }
-        if rest.len() < size + 2 {
+        let next_offset = size
+            .checked_add(2)
+            .ok_or_else(|| PlatformError::SingleInstance("chunk length overflow".into()))?;
+        if rest.len() < next_offset {
             return Err(PlatformError::SingleInstance("truncated HTTP chunk".into()));
         }
-        out.push_str(&rest[..size]);
-        s = &rest[size + 2..];
+        if &rest[size..next_offset] != b"\r\n" {
+            return Err(PlatformError::SingleInstance("missing chunk CRLF".into()));
+        }
+        if out.len().saturating_add(size) > MAX_GITHUB_API_RESPONSE_BYTES {
+            return Err(PlatformError::SingleInstance(
+                "chunked response exceeded bounded size".into(),
+            ));
+        }
+        out.extend_from_slice(&rest[..size]);
+        bytes = &rest[next_offset..];
     }
-    Ok(out)
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 #[cfg(test)]
@@ -366,5 +384,14 @@ mod tests {
         .expect("fetch over loopback TLS 1.3");
         server.await.unwrap();
         assert!(got.contains(r#""conclusion":"success""#));
+    }
+
+    #[test]
+    fn chunked_decoder_rejects_overflow_and_handles_split_utf8() {
+        assert!(decode_chunked_body_bytes(b"ffffffffffffffff\r\nabc\r\n0\r\n\r\n").is_err());
+        assert!(decode_chunked_body_bytes(b"3\r\nabcXX0\r\n\r\n").is_err());
+        // Euro sign U+20AC is E2 82 AC; split across 2 chunks cleanly without UTF-8 panic.
+        let split_utf8 = b"2\r\n\xE2\x82\r\n1\r\n\xAC\r\n0\r\n\r\n";
+        assert_eq!(decode_chunked_body_bytes(split_utf8).unwrap(), "€");
     }
 }

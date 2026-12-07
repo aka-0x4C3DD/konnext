@@ -255,7 +255,9 @@ pub async fn send_wol_magic_packet(
 
 fn is_ipv4_broadcast_target(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => v4.is_broadcast() || (v4.octets()[3] == 255 && !v4.is_unspecified()),
+        IpAddr::V4(v4) => {
+            v4.is_broadcast() || (v4.octets()[3] == 255 && is_private_or_tailscale_ip(ip))
+        }
         IpAddr::V6(_) => false,
     }
 }
@@ -908,6 +910,14 @@ mod tests {
         assert!(is_ipv4_broadcast_target(IpAddr::V4(Ipv4Addr::new(
             192, 168, 1, 255
         ))));
+        assert!(!is_ipv4_broadcast_target(IpAddr::V4(Ipv4Addr::new(
+            8, 8, 8, 255
+        ))));
+        assert!(!is_wol_target_allowed(
+            IpAddr::V4(Ipv4Addr::new(8, 8, 8, 255)),
+            false
+        ));
+        assert!(is_wol_target_allowed(IpAddr::V4(Ipv4Addr::BROADCAST), true));
         assert!(!is_ipv4_broadcast_target(IpAddr::V4(Ipv4Addr::LOCALHOST)));
         assert!(!is_ipv4_broadcast_target(IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
         assert!(base64_decode("abc").is_err());

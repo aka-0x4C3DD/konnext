@@ -13,6 +13,7 @@ use konnext_core::mesh::{
     MeshCoordinator, MeshDedupFilter, MeshError, MeshManagerAcl, MeshPeerState,
     mesh_manager_approval_signing_bytes, resolve_screen_map_layout, snap_to_nearest_edge,
 };
+use konnext_net::error::NetError;
 use konnext_net::wol_obs::{
     ObsRequest, ObsWsClient, WOL_MAGIC_PACKET_BYTES, base64_decode, base64_encode,
     build_wol_magic_packet, compute_obs_ws_auth, compute_ws_accept_key, parse_mac_address,
@@ -546,7 +547,15 @@ async fn wol_sends_exact_102_byte_magic_packet_over_real_loopback_udp() {
     };
     assert!(send_wol_magic_packet(&bad_cmd, rx_addr).await.is_err());
     let wan_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), 9);
-    assert!(send_wol_magic_packet(&cmd, wan_addr).await.is_err());
+    assert!(matches!(
+        send_wol_magic_packet(&cmd, wan_addr).await,
+        Err(NetError::AddressBlocked(_))
+    ));
+    let wan_bcast = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 255)), 9);
+    assert!(matches!(
+        send_wol_magic_packet(&cmd, wan_bcast).await,
+        Err(NetError::AddressBlocked(_))
+    ));
 }
 
 #[test]
@@ -1055,4 +1064,72 @@ fn mesh_dock_screen_and_deck_tile_upsert_work() {
         ObsRequest::GetStreamStatus
     );
     assert!(build_obs_request_from_deck_action("scene:  ").is_err());
+}
+
+#[test]
+fn mesh_overlap_resolution_handles_i32_extremes_without_spinning() {
+    let local = fp(0x01);
+    let peer_a = fp(0x02);
+    let peer_b = fp(0x03);
+    let peer_c = fp(0x04);
+
+    let mut placements = vec![
+        MeshScreenPlacement {
+            peer_fp: local,
+            monitor_id: 0,
+            label: "Edge-Max".into(),
+            x: i32::MAX,
+            y: i32::MAX,
+            width: 1920,
+            height: 1080,
+            docked_to_peer_fp: None,
+            docked_edge: None,
+        },
+        MeshScreenPlacement {
+            peer_fp: peer_a,
+            monitor_id: 0,
+            label: "Collide-Max".into(),
+            x: i32::MAX - 10,
+            y: i32::MAX - 10,
+            width: 1920,
+            height: 1080,
+            docked_to_peer_fp: Some(local),
+            docked_edge: Some(ScreenEdge::Right),
+        },
+        MeshScreenPlacement {
+            peer_fp: peer_b,
+            monitor_id: 0,
+            label: "Edge-Min".into(),
+            x: i32::MIN,
+            y: i32::MIN,
+            width: 1920,
+            height: 1080,
+            docked_to_peer_fp: None,
+            docked_edge: None,
+        },
+        MeshScreenPlacement {
+            peer_fp: peer_c,
+            monitor_id: 0,
+            label: "Collide-Min".into(),
+            x: i32::MIN,
+            y: i32::MIN,
+            width: 1280,
+            height: 720,
+            docked_to_peer_fp: Some(peer_b),
+            docked_edge: Some(ScreenEdge::Left),
+        },
+    ];
+
+    resolve_screen_map_layout(&mut placements);
+
+    for i in 0..placements.len() {
+        for j in (i + 1)..placements.len() {
+            assert!(
+                !konnext_core::mesh::rects_overlap(&placements[i], &placements[j]),
+                "extreme monitors {i} and {j} overlap: {:?} vs {:?}",
+                placements[i],
+                placements[j]
+            );
+        }
+    }
 }

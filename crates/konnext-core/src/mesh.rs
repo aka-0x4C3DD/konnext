@@ -577,47 +577,92 @@ fn find_non_overlapping_coords(
     placed: &[usize],
     all: &[MeshScreenPlacement],
 ) -> (i32, i32) {
-    let mut probe = target.clone();
-    if !overlaps_any(&probe, placed, all) {
-        return (probe.x, probe.y);
+    if !overlaps_any(target, placed, all) {
+        return (target.x, target.y);
     }
 
-    let dirs: &[PushDir] = match target.docked_edge {
-        Some(ScreenEdge::Right) => &[PushDir::PosY, PushDir::NegY, PushDir::PosX],
-        Some(ScreenEdge::Left) => &[PushDir::PosY, PushDir::NegY, PushDir::NegX],
-        Some(ScreenEdge::Bottom) => &[PushDir::PosX, PushDir::NegX, PushDir::PosY],
-        Some(ScreenEdge::Top) => &[PushDir::PosX, PushDir::NegX, PushDir::NegY],
-        None => &[PushDir::PosX, PushDir::NegX, PushDir::PosY, PushDir::NegY],
+    let (preferred, fallback): (&[PushDir], &[PushDir]) = match target.docked_edge {
+        Some(ScreenEdge::Right) => (
+            &[PushDir::PosY, PushDir::NegY, PushDir::PosX],
+            &[PushDir::NegX],
+        ),
+        Some(ScreenEdge::Left) => (
+            &[PushDir::PosY, PushDir::NegY, PushDir::NegX],
+            &[PushDir::PosX],
+        ),
+        Some(ScreenEdge::Bottom) => (
+            &[PushDir::PosX, PushDir::NegX, PushDir::PosY],
+            &[PushDir::NegY],
+        ),
+        Some(ScreenEdge::Top) => (
+            &[PushDir::PosX, PushDir::NegX, PushDir::NegY],
+            &[PushDir::PosY],
+        ),
+        None => (
+            &[PushDir::PosX, PushDir::NegX, PushDir::PosY, PushDir::NegY],
+            &[],
+        ),
     };
 
+    if let Some((x, y)) = best_push_candidate(target, placed, all, preferred) {
+        return (x, y);
+    }
+    best_push_candidate(target, placed, all, fallback).unwrap_or((target.x, target.y))
+}
+
+fn best_push_candidate(
+    target: &MeshScreenPlacement,
+    placed: &[usize],
+    all: &[MeshScreenPlacement],
+    dirs: &[PushDir],
+) -> Option<(i32, i32)> {
     let orig_x = i64::from(target.x);
     let orig_y = i64::from(target.y);
     let mut best: Option<(i64, i32, i32)> = None;
 
     for &dir in dirs {
-        probe.x = target.x;
-        probe.y = target.y;
-        while let Some(blocker) = first_overlap(&probe, placed, all) {
-            let bx1 = i64::from(blocker.x);
-            let by1 = i64::from(blocker.y);
-            let bx2 = bx1 + i64::from(blocker.width);
-            let by2 = by1 + i64::from(blocker.height);
-            let pw = i64::from(probe.width);
-            let ph = i64::from(probe.height);
-            match dir {
-                PushDir::PosX => probe.x = clamp_i32(bx2),
-                PushDir::NegX => probe.x = clamp_i32(bx1 - pw),
-                PushDir::PosY => probe.y = clamp_i32(by2),
-                PushDir::NegY => probe.y = clamp_i32(by1 - ph),
+        if let Some((px, py)) = try_push_dir(target, placed, all, dir) {
+            let dist = (i64::from(px) - orig_x).abs() + (i64::from(py) - orig_y).abs();
+            if best.is_none_or(|(best_dist, ..)| dist < best_dist) {
+                best = Some((dist, px, py));
             }
-        }
-        let dist = (i64::from(probe.x) - orig_x).abs() + (i64::from(probe.y) - orig_y).abs();
-        if best.is_none_or(|(best_dist, ..)| dist < best_dist) {
-            best = Some((dist, probe.x, probe.y));
         }
     }
 
-    best.map_or((target.x, target.y), |(_, x, y)| (x, y))
+    best.map(|(_, x, y)| (x, y))
+}
+
+fn try_push_dir(
+    target: &MeshScreenPlacement,
+    placed: &[usize],
+    all: &[MeshScreenPlacement],
+    dir: PushDir,
+) -> Option<(i32, i32)> {
+    let mut probe = target.clone();
+    let max_steps = placed.len().saturating_add(1);
+    for _ in 0..max_steps {
+        let Some(blocker) = first_overlap(&probe, placed, all) else {
+            return Some((probe.x, probe.y));
+        };
+        let bx1 = i64::from(blocker.x);
+        let by1 = i64::from(blocker.y);
+        let bx2 = bx1 + i64::from(blocker.width);
+        let by2 = by1 + i64::from(blocker.height);
+        let pw = i64::from(probe.width);
+        let ph = i64::from(probe.height);
+        let (next_x, next_y) = match dir {
+            PushDir::PosX => (clamp_i32(bx2), probe.y),
+            PushDir::NegX => (clamp_i32(bx1 - pw), probe.y),
+            PushDir::PosY => (probe.x, clamp_i32(by2)),
+            PushDir::NegY => (probe.x, clamp_i32(by1 - ph)),
+        };
+        if (next_x, next_y) == (probe.x, probe.y) {
+            return None;
+        }
+        probe.x = next_x;
+        probe.y = next_y;
+    }
+    (!overlaps_any(&probe, placed, all)).then_some((probe.x, probe.y))
 }
 
 fn first_overlap<'a>(

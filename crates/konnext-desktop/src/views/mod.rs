@@ -1,5 +1,6 @@
 pub mod about;
 pub mod activity;
+pub mod airplay_smb;
 pub mod apps;
 pub mod audio;
 pub mod calls;
@@ -7,23 +8,29 @@ pub mod camera_controller;
 pub mod clipboard;
 pub mod connection;
 pub mod debug;
+pub mod deck;
 pub mod drive_panel;
 pub mod drop;
 pub mod files;
 pub mod floating_windows;
 pub mod general;
 pub mod keyboard;
+pub mod konnext_iphone;
+pub mod login_admin;
 pub mod messages;
 pub mod mirroring;
 pub mod mount;
 pub mod mouse;
+pub mod multi_device;
 pub mod notifications;
 pub mod overview;
 pub mod phone_apps;
 pub mod phone_files;
 pub mod phone_screen;
+pub mod phone_unlock;
 pub mod photos;
 pub mod remote;
+pub mod rezume;
 pub mod search;
 pub mod share_screen;
 pub mod terminal;
@@ -332,6 +339,18 @@ fn nav_button(
             tokens,
             app.connected.len().to_string(),
             tokens.success,
+        ));
+    } else if page == Page::MultiDevice && !app.connected.is_empty() {
+        content = content.push(badge(
+            tokens,
+            format!("{}/10", app.connected.len().min(10)),
+            tokens.success,
+        ));
+    } else if page == Page::ReZume && !app.phase4.rezume_offers.is_empty() {
+        content = content.push(badge(
+            tokens,
+            app.phase4.rezume_offers.len().to_string(),
+            tokens.accent,
         ));
     } else if page == Page::Notifications && !app.notifications.is_empty() {
         content = content.push(badge(

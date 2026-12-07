@@ -151,3 +151,106 @@ async fn cli_send_delivers_canonical_paths_over_ipc_socket_without_shell() {
     assert_eq!(req.peer_fp, None);
     assert_eq!(req.paths, vec![expected_canon]);
 }
+
+#[test]
+fn portable_mode_cli_flag_exe_stem_marker_and_config_dir_override() {
+    use konnext_desktop::cli_send::{
+        CliCommand, PORTABLE_DATA_DIR_NAME, PORTABLE_MARKER_FILENAME, PortableSource,
+        parse_cli_args, resolve_launch_config_dir, resolve_launch_config_resolution,
+    };
+
+    let gui_portable = parse_cli_args(["--portable", "--port", "47955"]).expect("parse --portable");
+    assert_eq!(
+        gui_portable,
+        CliCommand::Gui {
+            config_dir: None,
+            port_override: Some(47955),
+            portable: true,
+        }
+    );
+
+    let notify_portable =
+        parse_cli_args(["--portable", "--notify", "Build", "Green"]).expect("notify --portable");
+    assert_eq!(
+        notify_portable,
+        CliCommand::Notify {
+            config_dir: None,
+            portable: true,
+            title: "Build".to_string(),
+            body: "Green".to_string(),
+        }
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let standard_exe = dir.path().join("konnext");
+    let portable_exe = dir.path().join("konnext-portable.exe");
+    let portable_unix_exe = dir.path().join("konnext-portable");
+
+    // 1) --portable CLI flag resolves to <exe_dir>/konnext-portable-data
+    let by_flag = resolve_launch_config_resolution(
+        &standard_exe,
+        None,
+        true,
+        dir.path().join("fallback-default"),
+    );
+    assert!(by_flag.portable_active);
+    assert_eq!(by_flag.portable_source, Some(PortableSource::CliFlag));
+    assert_eq!(by_flag.config_dir, dir.path().join(PORTABLE_DATA_DIR_NAME));
+
+    // 2) *-portable.exe and *-portable stem auto-detect portable mode without --portable flag
+    assert_eq!(
+        resolve_launch_config_dir(&portable_exe, None, false),
+        dir.path().join(PORTABLE_DATA_DIR_NAME)
+    );
+    let by_stem = resolve_launch_config_resolution(
+        &portable_unix_exe,
+        None,
+        false,
+        dir.path().join("fallback-default"),
+    );
+    assert!(by_stem.portable_active);
+    assert_eq!(
+        by_stem.portable_source,
+        Some(PortableSource::ExecutableStem)
+    );
+    assert_eq!(by_stem.config_dir, dir.path().join(PORTABLE_DATA_DIR_NAME));
+
+    // 3) Sibling konnext-portable.marker activates portable mode
+    let marker_dir = tempfile::tempdir().unwrap();
+    let marker_exe = marker_dir.path().join("konnext.exe");
+    std::fs::write(
+        marker_dir.path().join(PORTABLE_MARKER_FILENAME),
+        b"portable=1\n",
+    )
+    .unwrap();
+    let by_marker = resolve_launch_config_resolution(
+        &marker_exe,
+        None,
+        false,
+        marker_dir.path().join("fallback-default"),
+    );
+    assert!(by_marker.portable_active);
+    assert_eq!(by_marker.portable_source, Some(PortableSource::MarkerFile));
+    assert_eq!(
+        by_marker.config_dir,
+        marker_dir.path().join(PORTABLE_DATA_DIR_NAME)
+    );
+
+    // 4) Explicit --config-dir overrides portable data path
+    let override_dir = dir.path().join("explicit-override");
+    assert_eq!(
+        resolve_launch_config_dir(&portable_exe, Some(override_dir.clone()), true),
+        override_dir
+    );
+
+    // 5) Without any trigger, fallback profile directory is returned
+    let non_portable = resolve_launch_config_resolution(
+        &standard_exe,
+        None,
+        false,
+        dir.path().join("fallback-default"),
+    );
+    assert!(!non_portable.portable_active);
+    assert_eq!(non_portable.portable_source, None);
+    assert_eq!(non_portable.config_dir, dir.path().join("fallback-default"));
+}

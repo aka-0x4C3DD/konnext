@@ -571,6 +571,10 @@ where
 }
 
 /// Probe real host `SystemWide` privilege / greeter / UAC capabilities without panicking in CI.
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "windows", target_os = "macos")),
+    allow(clippy::unused_async)
+)]
 pub async fn probe_system_wide_readiness() -> SystemWideBackendReadiness {
     #[cfg(target_os = "linux")]
     {
@@ -602,15 +606,17 @@ pub async fn probe_system_wide_readiness() -> SystemWideBackendReadiness {
     }
     #[cfg(target_os = "macos")]
     {
-        SystemWideBackendReadiness {
-            os: "macos",
-            pam_available: Path::new("/etc/pam.d/authorization").exists(),
-            polkit_available: false,
-            uinput_available: false,
-            logind_available: false,
-            winlogon_uac_available: false,
-            detail: "macOS Authorization Services / PAM probe".to_string(),
-        }
+        tokio::task::spawn_blocking(probe_macos_system_wide)
+            .await
+            .unwrap_or_else(|e| SystemWideBackendReadiness {
+                os: "macos",
+                pam_available: false,
+                polkit_available: false,
+                uinput_available: false,
+                logind_available: false,
+                winlogon_uac_available: false,
+                detail: format!("macOS system-wide probe failed: {e}"),
+            })
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
@@ -623,6 +629,19 @@ pub async fn probe_system_wide_readiness() -> SystemWideBackendReadiness {
             winlogon_uac_available: false,
             detail: "konnextd system-wide service is desktop-only".to_string(),
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn probe_macos_system_wide() -> SystemWideBackendReadiness {
+    SystemWideBackendReadiness {
+        os: "macos",
+        pam_available: Path::new("/etc/pam.d/authorization").exists(),
+        polkit_available: false,
+        uinput_available: false,
+        logind_available: false,
+        winlogon_uac_available: false,
+        detail: "macOS Authorization Services / PAM probe".to_string(),
     }
 }
 

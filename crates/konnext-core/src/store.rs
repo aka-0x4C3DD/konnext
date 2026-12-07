@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use konnext_proto::identity::CertFingerprint;
 use konnext_proto::message::{DEFAULT_AUTO_ACCEPT_CAP_BYTES, PeerOs};
+use konnext_proto::phase4::DaemonMode;
 use konnext_proto::{CapabilitySet, DEFAULT_DISCOVERY_PORT, DEFAULT_QUIC_PORT};
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +22,14 @@ const fn default_true() -> bool {
 
 fn default_usb_iso_layout() -> String {
     "US".to_string()
+}
+
+const fn default_proximity_rssi_threshold_dbm() -> i16 {
+    -75
+}
+
+const fn default_proximity_grace_secs() -> u16 {
+    15
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +99,24 @@ pub struct AppConfig {
     pub photo_backup_dir: Option<PathBuf>,
     #[serde(default = "default_usb_iso_layout")]
     pub usb_keyboard_iso_layout: String,
+    #[serde(default)]
+    pub daemon_mode: DaemonMode,
+    #[serde(default)]
+    pub across_devices_notifications: bool,
+    #[serde(default)]
+    pub proximity_lock_enabled: bool,
+    #[serde(default = "default_proximity_rssi_threshold_dbm")]
+    pub proximity_rssi_threshold_dbm: i16,
+    #[serde(default = "default_proximity_grace_secs")]
+    pub proximity_grace_secs: u16,
+    #[serde(default)]
+    pub biometric_unlock_enabled: bool,
+    #[serde(default)]
+    pub airplay_receiver_enabled: bool,
+    #[serde(default)]
+    pub smb_share_enabled: bool,
+    #[serde(default)]
+    pub ipa_auto_refresh_enabled: bool,
 }
 
 impl AppConfig {
@@ -127,6 +154,15 @@ impl AppConfig {
             send_context_hook_enabled: false,
             photo_backup_dir: None,
             usb_keyboard_iso_layout: default_usb_iso_layout(),
+            daemon_mode: DaemonMode::Off,
+            across_devices_notifications: false,
+            proximity_lock_enabled: false,
+            proximity_rssi_threshold_dbm: default_proximity_rssi_threshold_dbm(),
+            proximity_grace_secs: default_proximity_grace_secs(),
+            biometric_unlock_enabled: false,
+            airplay_receiver_enabled: false,
+            smb_share_enabled: false,
+            ipa_auto_refresh_enabled: false,
         }
     }
 }
@@ -229,5 +265,36 @@ impl CoreStore {
     #[must_use]
     pub fn pinned_fingerprint_set(&self) -> HashSet<CertFingerprint> {
         self.peers.keys().copied().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_config_serde_backward_compat_defaults_phase4_fields() {
+        let minimal_json = r#"{
+            "device_name": "Legacy-Desk",
+            "theme_preference": "Auto",
+            "color_mode": "System",
+            "subtle_glass": false,
+            "hide_to_tray": true,
+            "quic_port": 47900,
+            "discovery_port": 47901,
+            "receive_dir": "/tmp/konnext-rx",
+            "auto_accept_cap_bytes": 2147483648
+        }"#;
+        let parsed: AppConfig = serde_json::from_str(minimal_json)
+            .expect("deserialize legacy AppConfig without Phase 4 fields");
+        assert_eq!(parsed.daemon_mode, DaemonMode::Off);
+        assert!(!parsed.across_devices_notifications);
+        assert!(!parsed.proximity_lock_enabled);
+        assert_eq!(parsed.proximity_rssi_threshold_dbm, -75);
+        assert_eq!(parsed.proximity_grace_secs, 15);
+        assert!(!parsed.biometric_unlock_enabled);
+        assert!(!parsed.airplay_receiver_enabled);
+        assert!(!parsed.smb_share_enabled);
+        assert!(!parsed.ipa_auto_refresh_enabled);
     }
 }

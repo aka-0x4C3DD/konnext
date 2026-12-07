@@ -40,6 +40,13 @@ const fn page_keywords(page: Page) -> &'static str {
         Page::Debug => {
             "debug telemetry engines diagnostics logs redact export bundle issue bug report feedback"
         }
+        Page::MultiDevice => "multi-device mesh screen map matrix manager wol wake-on-lan",
+        Page::Deck => "deck presets media dev gaming streaming tiles layout obs ci quota",
+        Page::ReZume => "rezume handoff browser tab youtube live edit webdav window chooser",
+        Page::LoginAdmin => "login admin uac konnextd daemon greeter polkit portable",
+        Page::PhoneUnlock => "phone unlock proximity rssi biometric touch id windows hello",
+        Page::AirPlaySmb => "airplay smb receiver ios files share",
+        Page::KonnextIphone => "konnext iphone usb ipa signer apple id refresh",
         Page::General => "general settings theme appearance language modules tray",
         Page::About => "about version updates logs editions report issue bug feedback",
     }

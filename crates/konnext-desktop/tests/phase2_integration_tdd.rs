@@ -19,9 +19,9 @@ use konnext_proto::{Capability, CapabilitySet};
 use tempfile::TempDir;
 
 #[test]
-fn page_enum_covers_all_22_modules_and_labels() {
-    assert_eq!(Page::ALL.len(), 26);
-    assert_eq!(ToggleableModule::ALL.len(), 22);
+fn page_enum_covers_all_29_modules_and_labels() {
+    assert_eq!(Page::ALL.len(), 33);
+    assert_eq!(ToggleableModule::ALL.len(), 29);
     for module in ToggleableModule::ALL {
         let matched = Page::ALL
             .iter()
@@ -43,6 +43,20 @@ fn page_enum_covers_all_22_modules_and_labels() {
     assert_eq!(Page::Terminal.label(), "Terminal");
     assert_eq!(Page::Debug.label(), "Debug");
     assert_eq!(Page::Debug.scope(), PageScope::Global);
+    assert_eq!(Page::MultiDevice.label(), "Multi-device");
+    assert_eq!(Page::MultiDevice.scope(), PageScope::Global);
+    assert_eq!(Page::Deck.label(), "Deck");
+    assert_eq!(Page::Deck.scope(), PageScope::Computer);
+    assert_eq!(Page::ReZume.label(), "ReZume");
+    assert_eq!(Page::ReZume.scope(), PageScope::Computer);
+    assert_eq!(Page::LoginAdmin.label(), "Login & admin");
+    assert_eq!(Page::LoginAdmin.scope(), PageScope::Computer);
+    assert_eq!(Page::PhoneUnlock.label(), "Phone unlock");
+    assert_eq!(Page::PhoneUnlock.scope(), PageScope::Computer);
+    assert_eq!(Page::AirPlaySmb.label(), "AirPlay & SMB");
+    assert_eq!(Page::AirPlaySmb.scope(), PageScope::Computer);
+    assert_eq!(Page::KonnextIphone.label(), "Konnext iPhone");
+    assert_eq!(Page::KonnextIphone.scope(), PageScope::Computer);
 
     assert_eq!(Page::CameraController.scope(), PageScope::Computer);
     assert_eq!(Page::Mirroring.scope(), PageScope::Computer);

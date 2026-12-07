@@ -106,7 +106,7 @@ async fn pair_phone_peer_over_quic(
 
 #[test]
 fn phone_modules_and_seven_language_translations_are_complete() {
-    assert_eq!(ToggleableModule::ALL.len(), 22);
+    assert_eq!(ToggleableModule::ALL.len(), 29);
     for module in [
         ToggleableModule::Messages,
         ToggleableModule::Calls,

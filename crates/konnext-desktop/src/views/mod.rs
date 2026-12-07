@@ -210,9 +210,9 @@ pub fn action_pair<'a>(
 pub fn sidebar_view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Message> {
     let locale = app.locale();
     let groups: &[&[Page]] = &[
-        &[Page::Overview, Page::Connection],
-        &[Page::Mouse, Page::Keyboard, Page::Remote],
-        &[Page::Mirroring, Page::ShareScreen, Page::Apps],
+        &[Page::Overview, Page::Connection, Page::MultiDevice],
+        &[Page::Mouse, Page::Keyboard, Page::Remote, Page::Deck],
+        &[Page::Mirroring, Page::ShareScreen, Page::Apps, Page::ReZume],
         &[
             Page::Messages,
             Page::Calls,
@@ -230,6 +230,12 @@ pub fn sidebar_view(app: &KonnextApp, tokens: ThemeTokens) -> Element<'_, Messag
             Page::Drop,
         ],
         &[Page::Audio, Page::CameraController, Page::Terminal],
+        &[
+            Page::LoginAdmin,
+            Page::PhoneUnlock,
+            Page::AirPlaySmb,
+            Page::KonnextIphone,
+        ],
         &[Page::Debug, Page::General, Page::About],
     ];
 

@@ -9,6 +9,7 @@ members = [
     "crates/konnext-mobile",
     "crates/konnext-tv",
     "crates/konnext-mobile-bridge",
+    "crates/konnextd",
 ]
 
 [workspace.package]
@@ -67,6 +68,7 @@ hyper = { version = "1.13", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 time = { version = "0.3", features = ["formatting"] }
+flate2 = "1.1"
 
 # Phase 2.5 (codecs / off-net crypto / BLE / macOS AV bindings) pins.
 openh264 = "0.9.10"

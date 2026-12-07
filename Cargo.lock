@@ -4811,14 +4811,18 @@ dependencies = [
  "mdns-sd",
  "postcard",
  "quinn",
+ "rcgen",
  "russh",
  "russh-sftp",
  "rustls",
  "serde",
+ "serde_json",
+ "sha2 0.11.3",
  "subtle",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "uuid",
  "windows 0.101.0",
@@ -4837,6 +4841,7 @@ dependencies = [
  "cpal",
  "dark-light",
  "directories",
+ "flate2",
  "fuser",
  "gilrs",
  "keyring",
@@ -4864,6 +4869,7 @@ dependencies = [
  "rustls-native-certs",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
  "time",
@@ -4911,6 +4917,26 @@ dependencies = [
  "slint",
  "slint-build",
  "uuid",
+]
+
+[[package]]
+name = "konnextd"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "konnext-core",
+ "konnext-platform",
+ "konnext-proto",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]

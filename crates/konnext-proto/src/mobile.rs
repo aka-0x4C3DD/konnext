@@ -32,7 +32,7 @@ fn bounded_no_ctrl(s: &str, max: usize, allow_empty: bool) -> bool {
     (allow_empty || !s.is_empty()) && s.len() <= max && !s.chars().any(char::is_control)
 }
 
-fn valid_package_name(pkg: &str) -> bool {
+pub(crate) fn valid_package_name(pkg: &str) -> bool {
     !pkg.is_empty()
         && pkg.len() <= MAX_PACKAGE_NAME_BYTES
         && pkg.contains('.')

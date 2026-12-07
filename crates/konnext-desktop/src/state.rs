@@ -39,6 +39,7 @@ use konnext_proto::message::{PeerOs, ScreenEdge};
 use konnext_proto::{Capability, CapabilitySet};
 use uuid::Uuid;
 
+use crate::app_phase4::{Phase4DesktopState, Phase4Msg};
 use crate::cli_send::SendIpcServer;
 use crate::theme::ThemeTokens;
 use crate::views::apps::{AppsMsg, AppsState};
@@ -101,12 +102,19 @@ pub enum Page {
     CameraController,
     Terminal,
     Debug,
+    MultiDevice,
+    Deck,
+    ReZume,
+    LoginAdmin,
+    PhoneUnlock,
+    AirPlaySmb,
+    KonnextIphone,
     General,
     About,
 }
 
 impl Page {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 33] = [
         Self::Overview,
         Self::Connection,
         Self::Mouse,
@@ -131,6 +139,13 @@ impl Page {
         Self::CameraController,
         Self::Terminal,
         Self::Debug,
+        Self::MultiDevice,
+        Self::Deck,
+        Self::ReZume,
+        Self::LoginAdmin,
+        Self::PhoneUnlock,
+        Self::AirPlaySmb,
+        Self::KonnextIphone,
         Self::General,
         Self::About,
     ];
@@ -167,6 +182,13 @@ impl Page {
             Self::CameraController => t(locale, TextKey::NavCameraController),
             Self::Terminal => t(locale, TextKey::NavTerminal),
             Self::Debug => t(locale, TextKey::NavDebug),
+            Self::MultiDevice => t(locale, TextKey::NavMultiDevice),
+            Self::Deck => t(locale, TextKey::NavDeck),
+            Self::ReZume => t(locale, TextKey::NavReZume),
+            Self::LoginAdmin => t(locale, TextKey::NavLoginAdmin),
+            Self::PhoneUnlock => t(locale, TextKey::NavPhoneUnlock),
+            Self::AirPlaySmb => t(locale, TextKey::NavAirPlaySmb),
+            Self::KonnextIphone => t(locale, TextKey::NavKonnextIphone),
             Self::General => t(locale, TextKey::NavGeneral),
             Self::About => t(locale, TextKey::NavAbout),
         }
@@ -197,6 +219,13 @@ impl Page {
             Self::CameraController => Some(ToggleableModule::CameraController),
             Self::Terminal => Some(ToggleableModule::Terminal),
             Self::Debug => Some(ToggleableModule::Debug),
+            Self::MultiDevice => Some(ToggleableModule::MultiDevice),
+            Self::Deck => Some(ToggleableModule::Deck),
+            Self::ReZume => Some(ToggleableModule::ReZume),
+            Self::LoginAdmin => Some(ToggleableModule::LoginAdmin),
+            Self::PhoneUnlock => Some(ToggleableModule::PhoneUnlock),
+            Self::AirPlaySmb => Some(ToggleableModule::AirPlaySmb),
+            Self::KonnextIphone => Some(ToggleableModule::KonnextIphone),
             Self::Overview | Self::Connection | Self::General | Self::About => None,
         }
     }
@@ -206,6 +235,7 @@ impl Page {
         match self {
             Self::Overview
             | Self::Connection
+            | Self::MultiDevice
             | Self::Activity
             | Self::Clipboard
             | Self::Notifications
@@ -223,7 +253,13 @@ impl Page {
             | Self::Mount
             | Self::Audio
             | Self::CameraController
-            | Self::Terminal => PageScope::Computer,
+            | Self::Terminal
+            | Self::Deck
+            | Self::ReZume
+            | Self::LoginAdmin
+            | Self::PhoneUnlock
+            | Self::AirPlaySmb
+            | Self::KonnextIphone => PageScope::Computer,
             Self::Messages
             | Self::Calls
             | Self::Photos
@@ -416,6 +452,7 @@ pub enum Message {
     InvokeNotifAction(Uuid, String),
     Debug(DebugMsg),
     Phone(PhoneMsg),
+    Phase4(Phase4Msg),
 }
 
 #[derive(Debug, Clone)]
@@ -1027,6 +1064,7 @@ pub struct KonnextApp {
     // Phase 2 Modules
     pub phase2: Phase2DesktopState,
     pub phone: PhoneDesktopState,
+    pub phase4: Phase4DesktopState,
 
     // General, About & Search
     pub device_name_draft: String,
@@ -1095,6 +1133,7 @@ impl KonnextApp {
         snap: EngineSnapshot,
     ) -> Self {
         let (mut phase2, phone) = init_phase2_and_phone(&snap);
+        let phase4 = Phase4DesktopState::from_snapshot(&snap);
         let main_id = window::Id::unique();
         let jump_device_target = snap
             .peers
@@ -1183,6 +1222,7 @@ impl KonnextApp {
             drop_scope: DropTargetScope::AllPeers,
             phase2,
             phone,
+            phase4,
             update_state: UpdateCheckState::Idle,
             update_status: "Not checked yet".to_string(),
             latest_release_url: None,

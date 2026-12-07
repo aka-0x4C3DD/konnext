@@ -26,6 +26,12 @@ use crate::mobile::{
     SmsThreadSummary, UsbKeyboardHidEvent, WirelessDebugPairSpec,
 };
 use crate::offnet::{OffNetAuthConfirm, OffNetSpakeHello};
+use crate::phase4::{
+    AirPlayReceiverStatus, BiometricUnlockChallenge, BiometricUnlockResponse, DeckActionInvoke,
+    DeckTelemetrySnapshot, IpaProvisionStatus, IphoneUsbSessionOffer, MeshClipboardRelay,
+    MeshManagerApproval, MeshNotificationRelay, MeshTopologyUpdate, ProximityLockSignal,
+    ReZumeDecision, ReZumeOffer, SmbShareOffer, WakeOnLanCommand,
+};
 use crate::screen::{
     AppWindowList, LaserAnnotationEvent, MoveWindowCommand, ScreenFrameMeta, ScreenStreamStart,
     ScreenStreamStop, VirtualDisplayConfig, check, signed_unit, unit,
@@ -302,12 +308,30 @@ pub enum Envelope {
     PhoneNetClose(PhoneNetClose),
     PhoneNetStatus(PhoneNetStatus),
     UsbKeyboardHid(UsbKeyboardHidEvent),
+    // Phase 4: Mesh, Deck, ReZume, Phone Unlock, AirPlay & SMB, Konnext iPhone
+    MeshClipboardRelay(MeshClipboardRelay),
+    MeshNotificationRelay(MeshNotificationRelay),
+    MeshTopologyUpdate(MeshTopologyUpdate),
+    MeshManagerApproval(MeshManagerApproval),
+    WakeOnLanCommand(WakeOnLanCommand),
+    DeckActionInvoke(DeckActionInvoke),
+    DeckTelemetrySnapshot(DeckTelemetrySnapshot),
+    ReZumeOffer(ReZumeOffer),
+    ReZumeDecision(ReZumeDecision),
+    BiometricUnlockChallenge(BiometricUnlockChallenge),
+    BiometricUnlockResponse(BiometricUnlockResponse),
+    ProximityLockSignal(ProximityLockSignal),
+    SmbShareOffer(SmbShareOffer),
+    AirPlayReceiverStatus(AirPlayReceiverStatus),
+    IphoneUsbSessionOffer(IphoneUsbSessionOffer),
+    IpaProvisionStatus(IpaProvisionStatus),
 }
 
 impl Envelope {
     /// Capability class of this message, `None` for handshake/control/notification traffic.
     /// The match is exhaustive on purpose: a new variant must pick its capability.
     #[must_use]
+    #[allow(clippy::too_many_lines)]
     pub const fn required_capability(&self) -> Option<Capability> {
         match self {
             Self::Hello { .. }
@@ -328,7 +352,8 @@ impl Envelope {
             | Self::PeerBattery(_)
             | Self::NotificationProgressUpdate(_)
             | Self::DebugTelemetry(_)
-            | Self::MobileProfile(_) => None,
+            | Self::MobileProfile(_)
+            | Self::MeshNotificationRelay(_) => None,
             Self::Kvm(_)
             | Self::StylusInput(_)
             | Self::PortalReturnPolicy(_)
@@ -337,10 +362,13 @@ impl Envelope {
             | Self::NotificationActionInvoke(_)
             | Self::NotificationInlineReply(_)
             | Self::PhoneTouch(_)
-            | Self::UsbKeyboardHid(_) => Some(Capability::Kvm),
-            Self::ClipText { .. } | Self::ClipImageMeta { .. } | Self::ClipboardPngChunk(_) => {
-                Some(Capability::Clipboard)
-            }
+            | Self::UsbKeyboardHid(_)
+            | Self::DeckActionInvoke(_)
+            | Self::DeckTelemetrySnapshot(_) => Some(Capability::Kvm),
+            Self::ClipText { .. }
+            | Self::ClipImageMeta { .. }
+            | Self::ClipboardPngChunk(_)
+            | Self::MeshClipboardRelay(_) => Some(Capability::Clipboard),
             Self::FileOffer { .. }
             | Self::FileDecision { .. }
             | Self::FileRangeHeader { .. }
@@ -356,7 +384,11 @@ impl Envelope {
             | Self::PhotoBackupManifest(_)
             | Self::PhotoBackupDelta(_)
             | Self::PhoneStorage(_)
-            | Self::ApkPushOffer(_) => Some(Capability::Files),
+            | Self::ApkPushOffer(_)
+            | Self::ReZumeOffer(_)
+            | Self::ReZumeDecision(_)
+            | Self::SmbShareOffer(_)
+            | Self::IpaProvisionStatus(_) => Some(Capability::Files),
             Self::ScreenStreamStart(_)
             | Self::ScreenStreamStop(_)
             | Self::ScreenFrame(_)
@@ -370,7 +402,10 @@ impl Envelope {
             | Self::VideoKeyframeRequest(_)
             | Self::PhoneApps(_)
             | Self::LaunchPhoneApp(_)
-            | Self::WirelessDebugPair(_) => Some(Capability::Screen),
+            | Self::WirelessDebugPair(_)
+            | Self::MeshTopologyUpdate(_)
+            | Self::AirPlayReceiverStatus(_)
+            | Self::IphoneUsbSessionOffer(_) => Some(Capability::Screen),
             Self::AudioConfig(_)
             | Self::AudioPcm(_)
             | Self::MixerState(_)
@@ -397,6 +432,10 @@ impl Envelope {
             | Self::PhoneNetData(_)
             | Self::PhoneNetClose(_)
             | Self::PhoneNetStatus(_) => Some(Capability::PhoneNet),
+            Self::MeshManagerApproval(_) | Self::WakeOnLanCommand(_) => Some(Capability::Power),
+            Self::BiometricUnlockChallenge(_)
+            | Self::BiometricUnlockResponse(_)
+            | Self::ProximityLockSignal(_) => Some(Capability::Unlock),
             Self::OverviewAction(action) => Some(action.required_capability()),
             Self::EdgeDragTransfer(drag) => Some(drag.required_capability()),
         }
@@ -447,6 +486,11 @@ impl Envelope {
                 | Self::WirelessDebugPair(_)
                 | Self::PhoneNetOpen(_)
                 | Self::UsbKeyboardHid(_)
+                | Self::MeshManagerApproval(_)
+                | Self::WakeOnLanCommand(_)
+                | Self::DeckActionInvoke(_)
+                | Self::BiometricUnlockChallenge(_)
+                | Self::ProximityLockSignal(_)
         )
     }
 
@@ -540,6 +584,28 @@ impl Envelope {
             Self::PhoneNetClose(m) => m.validate(),
             Self::PhoneNetStatus(m) => m.validate(),
             Self::UsbKeyboardHid(m) => m.validate(),
+            other => other.validate_phase4(),
+        }
+    }
+
+    fn validate_phase4(&self) -> Result<(), ProtoError> {
+        match self {
+            Self::MeshClipboardRelay(m) => m.validate(),
+            Self::MeshNotificationRelay(m) => m.validate(),
+            Self::MeshTopologyUpdate(m) => m.validate(),
+            Self::MeshManagerApproval(m) => m.validate(),
+            Self::WakeOnLanCommand(m) => m.validate(),
+            Self::DeckActionInvoke(m) => m.validate(),
+            Self::DeckTelemetrySnapshot(m) => m.validate(),
+            Self::ReZumeOffer(m) => m.validate(),
+            Self::ReZumeDecision(m) => m.validate(),
+            Self::BiometricUnlockChallenge(m) => m.validate(),
+            Self::BiometricUnlockResponse(m) => m.validate(),
+            Self::ProximityLockSignal(m) => m.validate(),
+            Self::SmbShareOffer(m) => m.validate(),
+            Self::AirPlayReceiverStatus(m) => m.validate(),
+            Self::IphoneUsbSessionOffer(m) => m.validate(),
+            Self::IpaProvisionStatus(m) => m.validate(),
             _ => Ok(()),
         }
     }

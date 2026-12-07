@@ -35,6 +35,13 @@ use konnext_proto::mobile::{
 };
 use konnext_proto::offnet::{OffNetAuthConfirm, OffNetSpakeHello, TransportKind};
 use konnext_proto::pairing::{PairQrPayload, SpakePairing, generate_sas_code};
+use konnext_proto::phase4::{
+    AirPlayReceiverStatus, BiometricModality, BiometricUnlockChallenge, BiometricUnlockResponse,
+    DeckActionInvoke, DeckPreset, DeckTelemetrySnapshot, DeckTileKind, IpaProvisionStatus,
+    IphoneUsbSessionOffer, MeshClipboardRelay, MeshManagerApproval, MeshNotificationRelay,
+    MeshOriginTag, MeshScreenPlacement, MeshShareCell, MeshTopologyUpdate, ProximityLockSignal,
+    ReZumeDecision, ReZumeKind, ReZumeOffer, SmbShareOffer, WakeOnLanCommand,
+};
 use konnext_proto::screen::{
     AnnotationAction, AppWindowInfo, AppWindowList, FrameFormat, LaserAnnotationEvent,
     MAX_APP_WINDOWS, MAX_FRAME_PAYLOAD_BYTES, MAX_NAME_BYTES, MAX_TITLE_BYTES,
@@ -1213,6 +1220,254 @@ fn p3_net_hid_samples() -> Vec<Sample> {
     ]
 }
 
+fn p4_mesh_pro_extras_samples() -> Vec<Sample> {
+    [
+        p4_mesh_samples(),
+        p4_deck_rezume_samples(),
+        p4_unlock_apple_samples(),
+    ]
+    .concat()
+}
+
+fn p4_mesh_samples() -> Vec<Sample> {
+    let fp_a = CertFingerprint::from_der(b"mesh-a");
+    let fp_b = CertFingerprint::from_der(b"mesh-b");
+    let origin = MeshOriginTag {
+        origin_fp: fp_a,
+        seq: 1,
+        hop_count: 1,
+    };
+    let power = Some(Capability::Power);
+    vec![
+        (
+            Envelope::MeshClipboardRelay(MeshClipboardRelay {
+                origin,
+                blake3_hash: hash(),
+                text: "mesh clip".into(),
+            }),
+            Some(Capability::Clipboard),
+            false,
+        ),
+        (
+            Envelope::MeshNotificationRelay(MeshNotificationRelay {
+                origin,
+                id: SID,
+                origin_name: "Desk-A".into(),
+                app_name: "Konnext".into(),
+                title: "Build".into(),
+                body: "Passed".into(),
+                timestamp_ms: 100,
+            }),
+            None,
+            false,
+        ),
+        (
+            Envelope::MeshTopologyUpdate(MeshTopologyUpdate {
+                origin_fp: fp_a,
+                revision: 1,
+                peer_fps: vec![fp_a, fp_b],
+                placements: vec![MeshScreenPlacement {
+                    peer_fp: fp_b,
+                    monitor_id: 0,
+                    label: "Main".into(),
+                    x: 1920,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                    docked_to_peer_fp: Some(fp_a),
+                    docked_edge: Some(ScreenEdge::Right),
+                }],
+                share_matrix: vec![MeshShareCell {
+                    source_fp: fp_a,
+                    target_fp: fp_b,
+                    shared_caps: CapabilitySet::default_desk(),
+                    sharing_screen: true,
+                    sharing_audio: false,
+                    sharing_camera: false,
+                }],
+            }),
+            Some(Capability::Screen),
+            false,
+        ),
+        (
+            Envelope::MeshManagerApproval(MeshManagerApproval {
+                request_id: SID,
+                manager_fp: fp_a,
+                target_fp: fp_b,
+                approved_caps: CapabilitySet::default_desk(),
+                approved: true,
+                timestamp_ms: 100,
+                signature: [0x11; 64],
+            }),
+            power,
+            true,
+        ),
+        (
+            Envelope::WakeOnLanCommand(WakeOnLanCommand {
+                target_mac: [0x02, 0x11, 0x22, 0x33, 0x44, 0x55],
+                target_name: "Desk-B".into(),
+                port: 9,
+            }),
+            power,
+            true,
+        ),
+    ]
+}
+
+fn p4_deck_rezume_samples() -> Vec<Sample> {
+    let kvm = Some(Capability::Kvm);
+    let files = Some(Capability::Files);
+    vec![
+        (
+            Envelope::DeckActionInvoke(DeckActionInvoke {
+                tile_id: SID,
+                preset: DeckPreset::Dev,
+                kind: DeckTileKind::MediaControl {
+                    action: "play_pause".into(),
+                },
+            }),
+            kvm,
+            true,
+        ),
+        (
+            Envelope::DeckTelemetrySnapshot(DeckTelemetrySnapshot {
+                preset: DeckPreset::Dev,
+                agent_status: "idle".into(),
+                quota_remaining_secs: Some(600),
+                ci_status: "green".into(),
+                obs_connected: false,
+                obs_streaming: false,
+                brightness_percent: 80,
+                master_volume_percent: 60,
+            }),
+            kvm,
+            false,
+        ),
+        (
+            Envelope::ReZumeOffer(ReZumeOffer {
+                offer_id: SID,
+                kind: ReZumeKind::BrowserTab,
+                app_name: "Firefox".into(),
+                title: "Konnext".into(),
+                url: Some("https://konnext.example/docs".into()),
+                doc_path: None,
+                live_edit_port: None,
+                live_edit_cert_fp: None,
+                live_edit_token: None,
+            }),
+            files,
+            false,
+        ),
+        (
+            Envelope::ReZumeDecision(ReZumeDecision {
+                offer_id: SID,
+                accepted: true,
+                selected_window_id: Some(1),
+                reason: None,
+            }),
+            files,
+            false,
+        ),
+    ]
+}
+
+fn p4_unlock_apple_samples() -> Vec<Sample> {
+    let fp_a = CertFingerprint::from_der(b"mesh-a");
+    let fp_b = CertFingerprint::from_der(b"mesh-b");
+    let screen = Some(Capability::Screen);
+    let files = Some(Capability::Files);
+    let unlock = Some(Capability::Unlock);
+    vec![
+        (
+            Envelope::BiometricUnlockChallenge(BiometricUnlockChallenge {
+                challenge_id: SID,
+                requester_fp: fp_a,
+                nonce: [0x22; 32],
+                issued_at_ms: 1000,
+                expires_at_ms: 31_000,
+                reason: "Unlock workstation".into(),
+            }),
+            unlock,
+            true,
+        ),
+        (
+            Envelope::BiometricUnlockResponse(BiometricUnlockResponse {
+                challenge_id: SID,
+                signer_fp: fp_b,
+                modality: BiometricModality::TouchId,
+                approved: true,
+                nonce: [0x22; 32],
+                signer_cert_der: vec![1, 2, 3],
+                signature: [0x33; 64],
+            }),
+            unlock,
+            false,
+        ),
+        (
+            Envelope::ProximityLockSignal(ProximityLockSignal {
+                peer_fp: fp_b,
+                rssi_dbm: -80,
+                threshold_dbm: -75,
+                grace_secs: 15,
+                should_lock: true,
+                timestamp_ms: 2000,
+            }),
+            unlock,
+            true,
+        ),
+        (
+            Envelope::SmbShareOffer(SmbShareOffer {
+                offer_id: SID,
+                share_name: "KonnextShare".into(),
+                port: 4450,
+                username: "konnext".into(),
+                read_only: false,
+                active: true,
+                auth_token_hash: hash(),
+            }),
+            files,
+            false,
+        ),
+        (
+            Envelope::AirPlayReceiverStatus(AirPlayReceiverStatus {
+                active: true,
+                receiver_name: "Konnext".into(),
+                raop_port: 5000,
+                airplay_port: 7000,
+                audio_enabled: true,
+                mirroring_active: false,
+                client_name: Some("iPhone".into()),
+            }),
+            screen,
+            false,
+        ),
+        (
+            Envelope::IphoneUsbSessionOffer(IphoneUsbSessionOffer {
+                session_id: SID,
+                udid_hash: hash(),
+                device_name: "iPhone 16".into(),
+                ios_version: "18.2".into(),
+                tunnel_port: 47960,
+                touch_enabled: true,
+            }),
+            screen,
+            false,
+        ),
+        (
+            Envelope::IpaProvisionStatus(IpaProvisionStatus {
+                bundle_id: "org.konnext.Konnext".into(),
+                app_name: "Konnext".into(),
+                expires_at_epoch_secs: 1_800_000_000,
+                auto_refresh_enabled: true,
+                signed_ready: true,
+                status_message: "Signed".into(),
+            }),
+            files,
+            false,
+        ),
+    ]
+}
+
 fn all_samples() -> Vec<Sample> {
     [
         core_samples(),
@@ -1226,6 +1481,7 @@ fn all_samples() -> Vec<Sample> {
         p25_desktop_deep_samples(),
         p25_notification_debug_samples(),
         p3_mobile_samples(),
+        p4_mesh_pro_extras_samples(),
     ]
     .concat()
 }

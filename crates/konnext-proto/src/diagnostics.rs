@@ -568,10 +568,17 @@ fn scrub_inline_pem_blocks(line: &str) -> String {
 
 fn redact_line(line: &str) -> String {
     let mut current = scrub_pair_uris(line);
+    current = scrub_smb_credentials(&current);
     for (key, tag) in [
         ("clipboard_text", "[REDACTED_CONTENT]"),
         ("message_body", "[REDACTED_CONTENT]"),
         ("shared_secret", "[REDACTED_SECRET]"),
+        ("apple_id_token", "[REDACTED_TOKEN]"),
+        ("anisette_token", "[REDACTED_TOKEN]"),
+        ("konnextd_token", "[REDACTED_TOKEN]"),
+        ("live_edit_token", "[REDACTED_TOKEN]"),
+        ("smb_password", "[REDACTED_SECRET]"),
+        ("obs_password", "[REDACTED_SECRET]"),
         ("phone_number", "[REDACTED_PHONE]"),
         ("session_key", "[REDACTED_SECRET]"),
         ("private_key", "[REDACTED_KEY]"),
@@ -590,6 +597,7 @@ fn redact_line(line: &str) -> String {
         ("cookie", "[REDACTED_TOKEN]"),
         ("spake2", "[REDACTED_SECRET]"),
         ("token", "[REDACTED_TOKEN]"),
+        ("udid", "[REDACTED-UDID]"),
         ("psk", "[REDACTED_SECRET]"),
         ("sas", "[REDACTED_SAS]"),
         ("otp", "[REDACTED_OTP]"),
@@ -601,6 +609,43 @@ fn redact_line(line: &str) -> String {
     current = scrub_emails(&current);
     current = scrub_mac_addresses(&current);
     scrub_digit_secrets(&current)
+}
+
+fn scrub_smb_credentials(input: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let prefix = "smb://";
+    let mut out = String::with_capacity(input.len());
+    let mut pos = 0usize;
+    while let Some(rel) = lower[pos..].find(prefix) {
+        let start = pos + rel;
+        let auth_start = start + prefix.len();
+        out.push_str(&input[pos..auth_start]);
+        let after = &input[auth_start..];
+        if after.starts_with("[REDACTED]@") {
+            out.push_str("[REDACTED]@");
+            pos = auth_start + "[REDACTED]@".len();
+            continue;
+        }
+        let auth_len = after
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '/' | '"' | '\'' | ')' | ']' | '}' | ',' | ';' | '>' | '?' | '#'
+                    )
+            })
+            .unwrap_or(after.len());
+        let authority = &after[..auth_len];
+        if let Some(at_idx) = authority.rfind('@') {
+            out.push_str("[REDACTED]@");
+            out.push_str(&authority[at_idx + 1..]);
+        } else {
+            out.push_str(authority);
+        }
+        pos = auth_start + auth_len;
+    }
+    out.push_str(&input[pos..]);
+    out
 }
 
 fn scrub_pair_uris(input: &str) -> String {
@@ -733,7 +778,7 @@ fn consume_field_value(
         let consumed = consume_quoted_len(val_rest, first_q);
         return (consumed, true);
     }
-    if val_rest.starts_with("[REDACTED_")
+    if (val_rest.starts_with("[REDACTED_") || val_rest.starts_with("[REDACTED-"))
         && let Some(end_bracket) = val_rest.find(']')
     {
         return (end_bracket + 1, false);

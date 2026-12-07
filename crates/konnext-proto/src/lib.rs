@@ -8,6 +8,7 @@ pub mod message;
 pub mod mobile;
 pub mod offnet;
 pub mod pairing;
+pub mod phase4;
 pub mod screen;
 pub mod terminal;
 pub mod transport;

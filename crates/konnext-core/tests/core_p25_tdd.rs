@@ -103,9 +103,21 @@ fn i18n_covers_all_seven_locales_without_missing_keys_and_detects_os_locale() {
 }
 
 #[test]
-fn modules_include_debug_22_total_and_persist_language_in_app_config() {
-    assert_eq!(ToggleableModule::ALL.len(), 22);
+fn modules_include_debug_29_total_and_persist_language_in_app_config() {
+    assert_eq!(ToggleableModule::ALL.len(), 29);
     assert!(ToggleableModule::ALL.contains(&ToggleableModule::Debug));
+    for module in [
+        ToggleableModule::MultiDevice,
+        ToggleableModule::Deck,
+        ToggleableModule::ReZume,
+        ToggleableModule::LoginAdmin,
+        ToggleableModule::PhoneUnlock,
+        ToggleableModule::AirPlaySmb,
+        ToggleableModule::KonnextIphone,
+    ] {
+        assert!(ToggleableModule::ALL.contains(&module));
+        assert!(!module.is_phone_scoped());
+    }
     assert_eq!(
         ToggleableModule::Debug.localized_label(Locale::De),
         t(Locale::De, TextKey::NavDebug)

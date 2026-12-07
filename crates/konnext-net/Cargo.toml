@@ -32,6 +32,10 @@ subtle.workspace = true
 futures-util = "0.3"
 btleplug.workspace = true
 zeroize.workspace = true
+sha2.workspace = true
+tokio-rustls.workspace = true
+rcgen.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "6.6"

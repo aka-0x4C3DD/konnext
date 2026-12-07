@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Arc, RwLock};
 
-use rcgen::{CertificateParams, DnType, KeyPair, PKCS_ED25519};
+use rcgen::{CertificateParams, DnType, KeyPair, PKCS_ED25519, SigningKey as _};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
@@ -152,6 +152,47 @@ impl DeviceIdentity {
     pub fn rustls_private_key(&self) -> PrivateKeyDer<'static> {
         PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.key_pkcs8_der.to_vec()))
     }
+
+    pub fn sign_message(&self, message: &[u8]) -> Result<[u8; 64], ProtoError> {
+        let pkcs8 = PrivatePkcs8KeyDer::from(self.key_pkcs8_der.as_slice());
+        let key_pair = KeyPair::from_pkcs8_der_and_sign_algo(&pkcs8, &PKCS_ED25519)
+            .map_err(|e| ProtoError::Identity(e.to_string()))?;
+        let sig = key_pair
+            .sign(message)
+            .map_err(|e| ProtoError::Identity(e.to_string()))?;
+        sig.try_into()
+            .map_err(|_| ProtoError::Identity("invalid Ed25519 signature length".to_string()))
+    }
+}
+
+/// Verify an Ed25519 signature over `message` against an X.509 certificate DER
+/// and return the certificate's `BLAKE3` [`CertFingerprint`].
+pub fn verify_cert_ed25519_signature(
+    cert_der: &[u8],
+    message: &[u8],
+    signature: &[u8; 64],
+) -> Result<CertFingerprint, ProtoError> {
+    let mut encoded_dss = Vec::with_capacity(4 + signature.len());
+    <SignatureScheme as rustls::internal::msgs::codec::Codec<'_>>::encode(
+        &SignatureScheme::ED25519,
+        &mut encoded_dss,
+    );
+    encoded_dss.extend_from_slice(&64u16.to_be_bytes());
+    encoded_dss.extend_from_slice(signature);
+    let mut reader = rustls::internal::msgs::codec::Reader::init(&encoded_dss);
+    let dss =
+        <DigitallySignedStruct as rustls::internal::msgs::codec::Codec<'_>>::read(&mut reader)
+            .map_err(|e| ProtoError::Identity(format!("invalid signature encoding: {e:?}")))?;
+    let cert = CertificateDer::from(cert_der);
+    let provider = rustls::crypto::ring::default_provider();
+    verify_tls13_signature(
+        message,
+        &cert,
+        &dss,
+        &provider.signature_verification_algorithms,
+    )
+    .map_err(|e| ProtoError::Identity(e.to_string()))?;
+    Ok(CertFingerprint::from_der(cert_der))
 }
 
 fn pem_to_der(cert_pem: &str) -> Result<Vec<u8>, ProtoError> {
@@ -361,5 +402,31 @@ impl ClientCertVerifier for PinnedPeerVerifier {
         self.provider
             .signature_verification_algorithms
             .supported_schemes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ed25519_sign_message_and_verify_cert_signature_unit_cases() {
+        let id = DeviceIdentity::generate("Unit-A").expect("generate identity");
+        let other = DeviceIdentity::generate("Unit-B").expect("generate other identity");
+        let payload = b"konnext-identity-unit-message";
+
+        let sig = id.sign_message(payload).expect("sign payload");
+        let fp = verify_cert_ed25519_signature(id.cert_der(), payload, &sig)
+            .expect("valid signature must verify");
+        assert_eq!(fp, id.fingerprint());
+
+        assert!(
+            verify_cert_ed25519_signature(id.cert_der(), b"tampered", &sig).is_err(),
+            "tampered payload must be rejected"
+        );
+        assert!(
+            verify_cert_ed25519_signature(other.cert_der(), payload, &sig).is_err(),
+            "wrong certificate must be rejected"
+        );
     }
 }

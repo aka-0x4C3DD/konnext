@@ -533,6 +533,9 @@ fn handle_user_action(app: &mut KonnextApp, msg: Message) -> Task<Message> {
     if let Message::Phone(phone_msg) = msg {
         return crate::app_phone::handle_phone_message(app, phone_msg);
     }
+    if let Message::Phase4(phase4_msg) = msg {
+        return crate::app_phase4::update_phase4(app, phase4_msg);
+    }
     if let Some(task) = update_phase2(app, msg.clone()) {
         return task;
     }
@@ -1830,6 +1833,13 @@ pub fn view_root(app: &KonnextApp) -> Element<'_, Message> {
             views::terminal::view(tokens, &app.phase2.terminal).map(Message::Terminal)
         }
         Page::Debug => views::debug::view(tokens, &app.phase2.debug, locale, Message::Debug),
+        Page::MultiDevice
+        | Page::Deck
+        | Page::ReZume
+        | Page::LoginAdmin
+        | Page::PhoneUnlock
+        | Page::AirPlaySmb
+        | Page::KonnextIphone => crate::app_phase4::render_phase4_page(app, tokens, app.page),
         Page::General => views::general::view(app, tokens),
         Page::About => views::about::view(app, tokens),
     };

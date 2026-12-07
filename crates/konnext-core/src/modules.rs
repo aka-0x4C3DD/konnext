@@ -26,10 +26,17 @@ pub enum ToggleableModule {
     PhoneFiles,
     PhoneScreen,
     PhoneApps,
+    MultiDevice,
+    Deck,
+    ReZume,
+    LoginAdmin,
+    PhoneUnlock,
+    AirPlaySmb,
+    KonnextIphone,
 }
 
 impl ToggleableModule {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 29] = [
         Self::Mouse,
         Self::Keyboard,
         Self::Remote,
@@ -52,6 +59,13 @@ impl ToggleableModule {
         Self::PhoneFiles,
         Self::PhoneScreen,
         Self::PhoneApps,
+        Self::MultiDevice,
+        Self::Deck,
+        Self::ReZume,
+        Self::LoginAdmin,
+        Self::PhoneUnlock,
+        Self::AirPlaySmb,
+        Self::KonnextIphone,
     ];
 
     #[must_use]
@@ -104,6 +118,13 @@ impl ToggleableModule {
                 Self::PhoneFiles => TextKey::NavPhoneFiles,
                 Self::PhoneScreen => TextKey::NavPhoneScreen,
                 Self::PhoneApps => TextKey::NavPhoneApps,
+                Self::MultiDevice => TextKey::NavMultiDevice,
+                Self::Deck => TextKey::NavDeck,
+                Self::ReZume => TextKey::NavReZume,
+                Self::LoginAdmin => TextKey::NavLoginAdmin,
+                Self::PhoneUnlock => TextKey::NavPhoneUnlock,
+                Self::AirPlaySmb => TextKey::NavAirPlaySmb,
+                Self::KonnextIphone => TextKey::NavKonnextIphone,
             },
         )
     }
@@ -135,6 +156,13 @@ impl ToggleableModule {
                 Self::PhoneFiles => TextKey::ModDescPhoneFiles,
                 Self::PhoneScreen => TextKey::ModDescPhoneScreen,
                 Self::PhoneApps => TextKey::ModDescPhoneApps,
+                Self::MultiDevice => TextKey::ModDescMultiDevice,
+                Self::Deck => TextKey::ModDescDeck,
+                Self::ReZume => TextKey::ModDescReZume,
+                Self::LoginAdmin => TextKey::ModDescLoginAdmin,
+                Self::PhoneUnlock => TextKey::ModDescPhoneUnlock,
+                Self::AirPlaySmb => TextKey::ModDescAirPlaySmb,
+                Self::KonnextIphone => TextKey::ModDescKonnextIphone,
             },
         )
     }

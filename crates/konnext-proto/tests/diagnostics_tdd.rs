@@ -314,3 +314,88 @@ fn diagnostic_bundle_export_requires_consent_rejects_traversal_and_symlinks_and_
         assert!(matches!(err, DiagnosticExportError::SymlinkRejected(_)));
     }
 }
+
+#[test]
+fn redacts_phase4_tokens_passwords_smb_urls_and_iphone_udids_idempotently() {
+    let raw = "\
+2026-12-07 DEBUG smb_password=smb_secret_pw1 obs_password=\"obs pass 22\" \
+apple_id_token='apple_tok_xyz' anisette_token=anisette_abc_99 \
+konnextd_token=daemon_tok_777 live_edit_token=\"live_edit_888\"\n\
+2026-12-07 DEBUG {\"smb_password\": \"json_smb_pw\", \"live_edit_token\": \"json_live_tok\"}\n\
+2026-12-07 DEBUG mount url=smb://alice:s3cr3tPass@nas.local/SharedDocs \
+uppercase=SMB://bob:pw99@10.0.0.9/media clean=smb://files.local/public\n\
+2026-12-07 DEBUG iphone usb attach udid=00008110001234567890001e \
+alt=\"udid\": \"00008110-001234567890001E\"\n";
+
+    let scrubbed = redact_diagnostics(raw);
+
+    assert!(
+        scrubbed.contains("smb_password=[REDACTED_SECRET]"),
+        "{scrubbed}"
+    );
+    assert!(
+        scrubbed.contains("obs_password=[REDACTED_SECRET]"),
+        "{scrubbed}"
+    );
+    assert!(
+        scrubbed.contains("apple_id_token=[REDACTED_TOKEN]"),
+        "{scrubbed}"
+    );
+    assert!(
+        scrubbed.contains("anisette_token=[REDACTED_TOKEN]"),
+        "{scrubbed}"
+    );
+    assert!(
+        scrubbed.contains("konnextd_token=[REDACTED_TOKEN]"),
+        "{scrubbed}"
+    );
+    assert!(
+        scrubbed.contains("live_edit_token=[REDACTED_TOKEN]"),
+        "{scrubbed}"
+    );
+    assert!(
+        scrubbed.contains("\"smb_password\": \"[REDACTED_SECRET]\""),
+        "{scrubbed}"
+    );
+    assert!(
+        scrubbed.contains("\"live_edit_token\": \"[REDACTED_TOKEN]\""),
+        "{scrubbed}"
+    );
+    assert!(
+        scrubbed.contains("smb://[REDACTED]@nas.local/SharedDocs"),
+        "{scrubbed}"
+    );
+    assert!(
+        scrubbed.contains("SMB://[REDACTED]@10.0.0.9/media"),
+        "{scrubbed}"
+    );
+    assert!(scrubbed.contains("smb://files.local/public"), "{scrubbed}");
+    assert!(scrubbed.contains("udid=[REDACTED-UDID]"), "{scrubbed}");
+    assert!(
+        scrubbed.contains("\"udid\": \"[REDACTED-UDID]\""),
+        "{scrubbed}"
+    );
+
+    for leaked in [
+        "smb_secret_pw1",
+        "obs pass 22",
+        "json_smb_pw",
+        "json_live_tok",
+        "apple_tok_xyz",
+        "anisette_abc_99",
+        "daemon_tok_777",
+        "live_edit_888",
+        "alice:s3cr3tPass",
+        "s3cr3tPass",
+        "bob:pw99",
+        "00008110001234567890001e",
+        "00008110-001234567890001E",
+    ] {
+        assert!(
+            !scrubbed.contains(leaked),
+            "Phase 4 secret `{leaked}` leaked:\n{scrubbed}"
+        );
+    }
+
+    assert_eq!(redact_diagnostics(&scrubbed), scrubbed);
+}

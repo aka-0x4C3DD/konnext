@@ -120,8 +120,8 @@ async fn phone_pages_stay_hidden_for_desktop_peers_and_appear_for_android_ios() 
         snap,
     );
 
-    assert_eq!(Page::ALL.len(), 26);
-    assert_eq!(ToggleableModule::ALL.len(), 22);
+    assert_eq!(Page::ALL.len(), 33);
+    assert_eq!(ToggleableModule::ALL.len(), 29);
 
     let phone_pages = [
         Page::Messages,

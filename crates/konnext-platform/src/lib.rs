@@ -6,6 +6,7 @@ pub mod camera_gamepad;
 pub mod clipboard;
 pub mod display_kvm;
 pub mod error;
+pub mod ipa_signer;
 pub mod keystore;
 pub mod logging;
 pub mod mount_fs;

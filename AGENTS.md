@@ -61,7 +61,7 @@ Every repository doc under `docs/` and `design/` must stay reachable from [AGENT
 
 - [docs/plan.md](docs/plan.md) — Master architecture, dependency pins, 30-module sidebar hierarchy, 4-tier CI gates, and 7-phase roadmap.
 - [docs/journal.md](docs/journal.md) — Chronological **Before / During / End** engineering run log.
-- [docs/security/threat-model.md](docs/security/threat-model.md) — STRIDE threat matrix and mandatory controls for Phases 1–3, PhoneNet, diagnostic redaction, and Android flavor isolation.
+- [docs/security/threat-model.md](docs/security/threat-model.md) — STRIDE threat matrix and mandatory controls for Phases 1–4, PhoneNet, diagnostic redaction, and Android flavor isolation.
 - [docs/ci-cd-resolution-spec.md](docs/ci-cd-resolution-spec.md) — Historical GitHub Actions RCA, packaging hardening baseline, and multi-arch release workflow specifications.
 - [design/README.md](design/README.md) — Jobs Map, UI kit primitives, adaptive mobile/tablet and 10-foot TV rules, and WCAG AA measured palettes.
 - [README.md](README.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [LICENSE](LICENSE) — User overview, contributor setup, vulnerability disclosure, community standards, and `GPL-3.0-or-later` license.

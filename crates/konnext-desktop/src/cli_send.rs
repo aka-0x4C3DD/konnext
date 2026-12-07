@@ -1,31 +1,123 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use konnext_platform::project_dirs;
 use konnext_proto::identity::CertFingerprint;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 
 const MAX_IPC_REQUEST_BYTES: u64 = 64 * 1024;
+pub const PORTABLE_MARKER_FILENAME: &str = "konnext-portable.marker";
+pub const PORTABLE_DATA_DIR_NAME: &str = "konnext-portable-data";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PortableSource {
+    CliFlag,
+    ExecutableStem,
+    MarkerFile,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchConfigResolution {
+    pub config_dir: PathBuf,
+    pub portable_active: bool,
+    pub portable_source: Option<PortableSource>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliCommand {
     Gui {
         config_dir: Option<PathBuf>,
         port_override: Option<u16>,
+        portable: bool,
     },
     PrintVersion,
     PrintAppId,
     Notify {
         config_dir: Option<PathBuf>,
+        portable: bool,
         title: String,
         body: String,
     },
     Send {
         config_dir: Option<PathBuf>,
+        portable: bool,
         peer_fp: Option<CertFingerprint>,
         paths: Vec<PathBuf>,
     },
+}
+
+fn exe_dir_or_dot(exe_path: &Path) -> &Path {
+    match exe_path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
+}
+
+#[must_use]
+pub fn detect_portable_source(exe_path: &Path, portable_flag: bool) -> Option<PortableSource> {
+    if portable_flag {
+        return Some(PortableSource::CliFlag);
+    }
+    if let Some(stem) = exe_path.file_stem().and_then(|s| s.to_str())
+        && stem.to_ascii_lowercase().ends_with("-portable")
+    {
+        return Some(PortableSource::ExecutableStem);
+    }
+    if exe_dir_or_dot(exe_path)
+        .join(PORTABLE_MARKER_FILENAME)
+        .is_file()
+    {
+        return Some(PortableSource::MarkerFile);
+    }
+    None
+}
+
+#[must_use]
+pub fn default_standard_config_dir() -> PathBuf {
+    project_dirs().map_or_else(
+        || PathBuf::from(".konnext-state"),
+        |d| d.config_dir().to_path_buf(),
+    )
+}
+
+#[must_use]
+pub fn resolve_launch_config_resolution(
+    exe_path: &Path,
+    custom_config_dir: Option<PathBuf>,
+    portable_flag: bool,
+    fallback_dir: PathBuf,
+) -> LaunchConfigResolution {
+    let portable_source = detect_portable_source(exe_path, portable_flag);
+    let portable_active = portable_source.is_some();
+    let config_dir = if let Some(custom) = custom_config_dir {
+        custom
+    } else if portable_active {
+        exe_dir_or_dot(exe_path).join(PORTABLE_DATA_DIR_NAME)
+    } else {
+        fallback_dir
+    };
+    LaunchConfigResolution {
+        config_dir,
+        portable_active,
+        portable_source,
+    }
+}
+
+#[must_use]
+pub fn resolve_launch_config_dir(
+    exe_path: &Path,
+    custom_config_dir: Option<PathBuf>,
+    portable_flag: bool,
+) -> PathBuf {
+    resolve_launch_config_resolution(
+        exe_path,
+        custom_config_dir,
+        portable_flag,
+        default_standard_config_dir(),
+    )
+    .config_dir
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +192,7 @@ where
     let mut iter = args.into_iter().map(Into::into);
     let mut config_dir: Option<PathBuf> = None;
     let mut port_override: Option<u16> = None;
+    let mut portable = false;
     let mut notify_args: Option<(String, String)> = None;
     let mut send_mode = false;
     let mut peer_fp: Option<CertFingerprint> = None;
@@ -115,6 +208,7 @@ where
             "--" => end_of_options = true,
             "--version" => return Ok(CliCommand::PrintVersion),
             "--app-id" => return Ok(CliCommand::PrintAppId),
+            "--portable" => portable = true,
             "--config-dir" => {
                 let val = iter
                     .next()
@@ -155,6 +249,7 @@ where
         let paths = validate_send_paths(&raw_paths)?;
         return Ok(CliCommand::Send {
             config_dir,
+            portable,
             peer_fp,
             paths,
         });
@@ -165,6 +260,7 @@ where
     if let Some((title, body)) = notify_args {
         return Ok(CliCommand::Notify {
             config_dir,
+            portable,
             title,
             body,
         });
@@ -172,6 +268,7 @@ where
     Ok(CliCommand::Gui {
         config_dir,
         port_override,
+        portable,
     })
 }
 

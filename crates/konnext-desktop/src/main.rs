@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 
 use konnext_desktop::app::{LaunchOptions, run_gui};
-use konnext_desktop::cli_send::{CliCommand, SendIpcRequest, parse_cli_args, send_over_ipc};
+use konnext_desktop::cli_send::{
+    CliCommand, SendIpcRequest, parse_cli_args, resolve_launch_config_dir, send_over_ipc,
+};
 use konnext_platform::logging::{DEFAULT_MAX_LOG_BYTES, RollingLogWriter};
-use konnext_platform::project_dirs;
 use konnext_platform::single_instance::SingleInstanceGuard;
 use konnext_proto::{APP_ID, PROTOCOL_VERSION};
 use tracing_subscriber::fmt::MakeWriter;
@@ -29,13 +30,9 @@ fn main() -> iced::Result {
         }
     };
 
-    let resolve_dir = |custom: Option<PathBuf>| {
-        custom.unwrap_or_else(|| {
-            project_dirs().map_or_else(
-                || PathBuf::from(".konnext-state"),
-                |d| d.config_dir().to_path_buf(),
-            )
-        })
+    let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("konnext"));
+    let resolve_dir = |custom: Option<PathBuf>, portable: bool| {
+        resolve_launch_config_dir(&exe_path, custom, portable)
     };
 
     match cmd {
@@ -52,10 +49,11 @@ fn main() -> iced::Result {
         }
         CliCommand::Notify {
             config_dir,
+            portable,
             title,
             body,
         } => {
-            let cfg_dir = resolve_dir(config_dir);
+            let cfg_dir = resolve_dir(config_dir, portable);
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -71,10 +69,11 @@ fn main() -> iced::Result {
         }
         CliCommand::Send {
             config_dir,
+            portable,
             peer_fp,
             paths,
         } => {
-            let cfg_dir = resolve_dir(config_dir);
+            let cfg_dir = resolve_dir(config_dir, portable);
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -89,8 +88,9 @@ fn main() -> iced::Result {
         CliCommand::Gui {
             config_dir,
             port_override,
+            portable,
         } => {
-            let cfg_dir = resolve_dir(config_dir);
+            let cfg_dir = resolve_dir(config_dir, portable);
             init_logging(&cfg_dir);
             run_gui(LaunchOptions {
                 config_dir: cfg_dir,

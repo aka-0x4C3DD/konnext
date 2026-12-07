@@ -1,3 +1,4 @@
+pub mod airplay;
 pub mod ble_transport;
 pub mod discovery;
 pub mod error;
@@ -8,5 +9,7 @@ pub mod offnet_session;
 pub mod phonenet;
 pub mod quic;
 pub mod quiet;
+pub mod smb_server;
 pub mod usb_adb;
+pub mod usbmux;
 pub mod wifi_direct;

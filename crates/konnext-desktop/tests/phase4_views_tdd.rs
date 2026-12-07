@@ -19,7 +19,8 @@ use konnext_platform::theme::{ColorMode, DesktopStyle, DetectedTheme};
 use konnext_proto::identity::CertFingerprint;
 use konnext_proto::message::{PeerOs, ScreenEdge};
 use konnext_proto::phase4::{
-    BiometricModality, DaemonMode, DeckPreset, IphoneUsbSessionOffer, ReZumeKind, ReZumeOffer,
+    BiometricModality, BiometricUnlockChallenge, DaemonMode, DeckPreset, IphoneUsbSessionOffer,
+    ReZumeKind, ReZumeOffer,
 };
 use konnext_proto::screen::AppWindowInfo;
 use konnext_proto::{Capability, CapabilitySet};
@@ -399,6 +400,29 @@ fn assert_mesh_and_deck_transitions(app: &mut KonnextApp, peer: CertFingerprint)
     let first_tile = app.phase4.deck_spaces[0].tiles[0].tile_id;
     let _ = update_app(app, Message::Phase4(Phase4Msg::InvokeDeckTile(first_tile)));
     assert_eq!(app.phase4.deck_invoke_count, 1);
+
+    for bad_slug in [
+        "owner/repo?q=1",
+        "owner/repo#frag",
+        "owner/a..b",
+        "../escape",
+    ] {
+        let _ = update_app(
+            app,
+            Message::Phase4(Phase4Msg::DeckCiRepoChanged(bad_slug.into())),
+        );
+        let _ = update_app(app, Message::Phase4(Phase4Msg::CheckGithubCi));
+        assert!(
+            app.phase4.error.is_some(),
+            "expected CI repo slug `{bad_slug}` to be rejected"
+        );
+    }
+    let _ = update_app(
+        app,
+        Message::Phase4(Phase4Msg::DeckCiRepoChanged("aka-0x4C3DD/konnext".into())),
+    );
+    let _ = update_app(app, Message::Phase4(Phase4Msg::CheckGithubCi));
+    assert_eq!(app.phase4.error, None);
 }
 
 fn assert_rezume_and_unlock_transitions(app: &mut KonnextApp) {
@@ -476,8 +500,15 @@ fn assert_airplay_smb_and_iphone_transitions(app: &mut KonnextApp) {
         app,
         Message::Phase4(Phase4Msg::ToggleAirPlayPinRequired(true)),
     );
-    let _ = update_app(app, Message::Phase4(Phase4Msg::SetAirPlayPin("12".into())));
+    let _ = update_app(
+        app,
+        Message::Phase4(Phase4Msg::SetAirPlayPin("airplay-pin-secret".into())),
+    );
     assert!(app.phase4.error.is_some());
+    assert!(
+        !format!("{:?}", app.phase4).contains("airplay-pin-secret"),
+        "airplay_pin_draft leaked plaintext into Debug output"
+    );
     let _ = update_app(
         app,
         Message::Phase4(Phase4Msg::SetAirPlayPin("4829".into())),
@@ -496,6 +527,30 @@ fn assert_airplay_smb_and_iphone_transitions(app: &mut KonnextApp) {
     assert_eq!(app.phase4.error, None);
     let _ = update_app(app, Message::Phase4(Phase4Msg::RegenerateSmbCredentials));
     assert!(app.phase4.smb_password_set);
+    let smb_secret = app.phase4.smb_password.as_str().to_string();
+    assert_ne!(smb_secret.len(), 0);
+
+    let live_edit_secret = app.phase4.rezume_live_edit_token.as_str().to_string();
+    assert_ne!(live_edit_secret.len(), 0);
+    app.phase4.rezume_offers.push(ReZumeOffer {
+        offer_id: Uuid::new_v4(),
+        kind: ReZumeKind::DocumentLiveEdit,
+        app_name: "LibreOffice Writer".into(),
+        title: "Confidential.odt".into(),
+        url: None,
+        doc_path: Some("docs/confidential.odt".into()),
+        live_edit_port: Some(8443),
+        live_edit_cert_fp: Some(CertFingerprint([0x33; 32])),
+        live_edit_token: Some("rezume-offer-secret-token".into()),
+    });
+    app.phase4.biometric_challenge = Some(BiometricUnlockChallenge {
+        challenge_id: Uuid::new_v4(),
+        requester_fp: CertFingerprint([0x11; 32]),
+        nonce: [0xAB; 32],
+        issued_at_ms: 1_700_000_000_000,
+        expires_at_ms: 1_700_000_060_000,
+        reason: "Unlock test".into(),
+    });
 
     let _ = update_app(
         app,
@@ -523,8 +578,22 @@ fn assert_airplay_smb_and_iphone_transitions(app: &mut KonnextApp) {
     assert!(app.phase4.ipa_status.signed_ready);
 
     let debug_dump = format!("{:?}", app.phase4);
-    assert!(!debug_dump.contains("super-secret-apple-token"));
-    assert!(!debug_dump.contains("super-secret-obs-pw"));
+    for secret in [
+        "super-secret-apple-token",
+        "super-secret-obs-pw",
+        smb_secret.as_str(),
+        live_edit_secret.as_str(),
+        "rezume-offer-secret-token",
+        "secret-bearer-token-never-shown",
+    ] {
+        assert!(
+            !debug_dump.contains(secret),
+            "secret `{secret}` leaked into Phase4DesktopState Debug output"
+        );
+    }
+    assert!(!debug_dump.contains("4829"));
+    assert!(!debug_dump.contains("171, 171, 171"));
+    assert!(debug_dump.contains("[REDACTED]"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

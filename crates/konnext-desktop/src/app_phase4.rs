@@ -239,7 +239,7 @@ pub enum Phase4Msg {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Phase4DesktopState {
     pub daemon_mode: DaemonMode,
@@ -316,7 +316,7 @@ pub struct Phase4DesktopState {
     // AirPlay & SMB
     pub airplay_status: AirPlayReceiverStatus,
     pub airplay_pin_required: bool,
-    pub airplay_pin_draft: String,
+    pub airplay_pin_draft: RedactedSecret,
     pub smb_offer: SmbShareOffer,
     pub smb_share_name_draft: String,
     pub smb_password: RedactedSecret,
@@ -417,7 +417,7 @@ impl Phase4DesktopState {
                 receiver_name,
             ),
             airplay_pin_required: false,
-            airplay_pin_draft: String::new(),
+            airplay_pin_draft: RedactedSecret::new(),
             smb_offer: default_smb_offer(snap.config.smb_share_enabled),
             smb_share_name_draft: "KonnextShare".to_string(),
             smb_password: RedactedSecret::new(),
@@ -433,6 +433,239 @@ impl Phase4DesktopState {
             active_usb_stream_ids: HashSet::new(),
             usb_mesh_shared_ids: HashSet::new(),
         }
+    }
+}
+
+struct RedactedReZumeOffer<'a>(&'a ReZumeOffer);
+
+impl fmt::Debug for RedactedReZumeOffer<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let offer = self.0;
+        let token = offer.live_edit_token.as_ref().map(|_| "[REDACTED]");
+        f.debug_struct("ReZumeOffer")
+            .field("offer_id", &offer.offer_id)
+            .field("kind", &offer.kind)
+            .field("app_name", &offer.app_name)
+            .field("title", &offer.title)
+            .field("url", &offer.url)
+            .field("doc_path", &offer.doc_path)
+            .field("live_edit_port", &offer.live_edit_port)
+            .field("live_edit_cert_fp", &offer.live_edit_cert_fp)
+            .field("live_edit_token", &token)
+            .finish()
+    }
+}
+
+struct RedactedReZumeOffers<'a>(&'a [ReZumeOffer]);
+
+impl fmt::Debug for RedactedReZumeOffers<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(RedactedReZumeOffer))
+            .finish()
+    }
+}
+
+struct RedactedBiometricChallenge<'a>(&'a BiometricUnlockChallenge);
+
+impl fmt::Debug for RedactedBiometricChallenge<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let ch = self.0;
+        f.debug_struct("BiometricUnlockChallenge")
+            .field("challenge_id", &ch.challenge_id)
+            .field("requester_fp", &ch.requester_fp)
+            .field("nonce", &"[REDACTED]")
+            .field("issued_at_ms", &ch.issued_at_ms)
+            .field("expires_at_ms", &ch.expires_at_ms)
+            .field("reason", &ch.reason)
+            .finish()
+    }
+}
+
+impl Phase4DesktopState {
+    fn debug_core_mesh_and_deck(&self, s: &mut fmt::DebugStruct<'_, '_>) {
+        s.field("daemon_mode", &self.daemon_mode)
+            .field(
+                "across_devices_notifications",
+                &self.across_devices_notifications,
+            )
+            .field("proximity_lock_enabled", &self.proximity_lock_enabled)
+            .field(
+                "proximity_rssi_threshold_dbm",
+                &self.proximity_rssi_threshold_dbm,
+            )
+            .field("proximity_grace_secs", &self.proximity_grace_secs)
+            .field("biometric_unlock_enabled", &self.biometric_unlock_enabled)
+            .field("airplay_receiver_enabled", &self.airplay_receiver_enabled)
+            .field("smb_share_enabled", &self.smb_share_enabled)
+            .field("ipa_auto_refresh_enabled", &self.ipa_auto_refresh_enabled)
+            .field("active_deck_preset", &self.active_deck_preset)
+            .field("error", &self.error)
+            .field("notice", &self.notice)
+            .field("loading_page", &self.loading_page)
+            .field("mesh_selected_peer", &self.mesh_selected_peer)
+            .field("mesh_selected_edge", &self.mesh_selected_edge)
+            .field("mesh_placements", &self.mesh_placements)
+            .field("mesh_share_cells", &self.mesh_share_cells)
+            .field("mesh_dedup_count", &self.mesh_dedup_count)
+            .field("mesh_managers", &self.mesh_managers)
+            .field("mesh_pending_approvals", &self.mesh_pending_approvals)
+            .field("wol_mac_draft", &self.wol_mac_draft)
+            .field("wol_name_draft", &self.wol_name_draft)
+            .field("wol_port_draft", &self.wol_port_draft)
+            .field("wol_packets_sent", &self.wol_packets_sent)
+            .field("deck_look", &self.deck_look)
+            .field("deck_spaces", &self.deck_spaces)
+            .field("active_deck_space_id", &self.active_deck_space_id)
+            .field("deck_telemetry", &self.deck_telemetry)
+            .field("last_invoked_tile_label", &self.last_invoked_tile_label)
+            .field("deck_invoke_count", &self.deck_invoke_count)
+            .field("deck_agent_name", &self.deck_agent_name)
+            .field("deck_ci_repo_draft", &self.deck_ci_repo_draft)
+            .field("obs_host_draft", &self.obs_host_draft)
+            .field("obs_password", &self.obs_password)
+            .field("obs_recording", &self.obs_recording)
+            .field("obs_active_scene", &self.obs_active_scene)
+            .field("obs_scenes", &self.obs_scenes)
+            .field("deck_mixer_app_name", &self.deck_mixer_app_name)
+            .field("deck_mixer_app_percent", &self.deck_mixer_app_percent);
+    }
+
+    fn debug_rezume_admin_and_devices(&self, s: &mut fmt::DebugStruct<'_, '_>) {
+        let redacted_offers = RedactedReZumeOffers(&self.rezume_offers);
+        let redacted_challenge = self
+            .biometric_challenge
+            .as_ref()
+            .map(RedactedBiometricChallenge);
+        s.field("rezume_offers", &redacted_offers)
+            .field("selected_rezume_offer", &self.selected_rezume_offer)
+            .field("rezume_live_edit_enabled", &self.rezume_live_edit_enabled)
+            .field("rezume_live_edit_port", &self.rezume_live_edit_port)
+            .field(
+                "rezume_live_edit_token_masked",
+                &self.rezume_live_edit_token_masked,
+            )
+            .field("rezume_live_edit_token", &self.rezume_live_edit_token)
+            .field("rezume_live_edit_cert_fp", &self.rezume_live_edit_cert_fp)
+            .field("rezume_windows", &self.rezume_windows)
+            .field("selected_rezume_window_id", &self.selected_rezume_window_id)
+            .field("rezume_url_draft", &self.rezume_url_draft)
+            .field("rezume_decisions", &self.rezume_decisions)
+            .field("daemon_socket_path", &self.daemon_socket_path)
+            .field("daemon_socket_ready", &self.daemon_socket_ready)
+            .field("portable_status", &self.portable_status)
+            .field("admin_readiness", &self.admin_readiness)
+            .field("proximity_live_rssi_dbm", &self.proximity_live_rssi_dbm)
+            .field("proximity_state", &self.proximity_state)
+            .field("biometric_modality", &self.biometric_modality)
+            .field("biometric_challenge", &redacted_challenge)
+            .field("biometric_status", &self.biometric_status)
+            .field("airplay_status", &self.airplay_status)
+            .field("airplay_pin_required", &self.airplay_pin_required)
+            .field("airplay_pin_draft", &self.airplay_pin_draft)
+            .field("smb_offer", &self.smb_offer)
+            .field("smb_share_name_draft", &self.smb_share_name_draft)
+            .field("smb_password", &self.smb_password)
+            .field("smb_password_set", &self.smb_password_set)
+            .field("apple_id_email", &self.apple_id_email)
+            .field("apple_id_secret", &self.apple_id_secret)
+            .field("apple_id_secret_set", &self.apple_id_secret_set)
+            .field("ipa_bundle_id_draft", &self.ipa_bundle_id_draft)
+            .field("ipa_status", &self.ipa_status)
+            .field("ipa_now_epoch_secs", &self.ipa_now_epoch_secs)
+            .field("usbmux_socket_ready", &self.usbmux_socket_ready)
+            .field("iphone_usb_devices", &self.iphone_usb_devices)
+            .field("active_usb_stream_ids", &self.active_usb_stream_ids)
+            .field("usb_mesh_shared_ids", &self.usb_mesh_shared_ids);
+    }
+}
+
+impl fmt::Debug for Phase4DesktopState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Exhaustive destructure guarantees any new secret field is explicitly handled in Debug.
+        let Self {
+            daemon_mode: _,
+            across_devices_notifications: _,
+            proximity_lock_enabled: _,
+            proximity_rssi_threshold_dbm: _,
+            proximity_grace_secs: _,
+            biometric_unlock_enabled: _,
+            airplay_receiver_enabled: _,
+            smb_share_enabled: _,
+            ipa_auto_refresh_enabled: _,
+            active_deck_preset: _,
+            error: _,
+            notice: _,
+            loading_page: _,
+            mesh_selected_peer: _,
+            mesh_selected_edge: _,
+            mesh_placements: _,
+            mesh_share_cells: _,
+            mesh_dedup_count: _,
+            mesh_managers: _,
+            mesh_pending_approvals: _,
+            wol_mac_draft: _,
+            wol_name_draft: _,
+            wol_port_draft: _,
+            wol_packets_sent: _,
+            deck_look: _,
+            deck_spaces: _,
+            active_deck_space_id: _,
+            deck_telemetry: _,
+            last_invoked_tile_label: _,
+            deck_invoke_count: _,
+            deck_agent_name: _,
+            deck_ci_repo_draft: _,
+            obs_host_draft: _,
+            obs_password: _,
+            obs_recording: _,
+            obs_active_scene: _,
+            obs_scenes: _,
+            deck_mixer_app_name: _,
+            deck_mixer_app_percent: _,
+            rezume_offers: _,
+            selected_rezume_offer: _,
+            rezume_live_edit_enabled: _,
+            rezume_live_edit_port: _,
+            rezume_live_edit_token_masked: _,
+            rezume_live_edit_token: _,
+            rezume_live_edit_cert_fp: _,
+            rezume_windows: _,
+            selected_rezume_window_id: _,
+            rezume_url_draft: _,
+            rezume_decisions: _,
+            daemon_socket_path: _,
+            daemon_socket_ready: _,
+            portable_status: _,
+            admin_readiness: _,
+            proximity_live_rssi_dbm: _,
+            proximity_state: _,
+            biometric_modality: _,
+            biometric_challenge: _,
+            biometric_status: _,
+            airplay_status: _,
+            airplay_pin_required: _,
+            airplay_pin_draft: _,
+            smb_offer: _,
+            smb_share_name_draft: _,
+            smb_password: _,
+            smb_password_set: _,
+            apple_id_email: _,
+            apple_id_secret: _,
+            apple_id_secret_set: _,
+            ipa_bundle_id_draft: _,
+            ipa_status: _,
+            ipa_now_epoch_secs: _,
+            usbmux_socket_ready: _,
+            iphone_usb_devices: _,
+            active_usb_stream_ids: _,
+            usb_mesh_shared_ids: _,
+        } = self;
+
+        let mut s = f.debug_struct("Phase4DesktopState");
+        self.debug_core_mesh_and_deck(&mut s);
+        self.debug_rezume_admin_and_devices(&mut s);
+        s.finish()
     }
 }
 
@@ -1307,6 +1540,27 @@ fn update_deck(app: &mut KonnextApp, msg: Phase4Msg) {
     }
 }
 
+fn is_valid_github_repo_slug(slug: &str) -> bool {
+    let Some((owner, repo)) = slug.split_once('/') else {
+        return false;
+    };
+    !owner.is_empty()
+        && owner.len() <= 39
+        && !owner.starts_with('-')
+        && !owner.ends_with('-')
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !repo.is_empty()
+        && repo.len() <= 100
+        && repo != "."
+        && repo != ".."
+        && !repo.contains("..")
+        && repo
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 fn update_deck_telemetry_and_obs(app: &mut KonnextApp, msg: Phase4Msg) {
     match msg {
         Phase4Msg::RefreshDeckTelemetry => {
@@ -1322,12 +1576,7 @@ fn update_deck_telemetry_and_obs(app: &mut KonnextApp, msg: Phase4Msg) {
         }
         Phase4Msg::CheckGithubCi => {
             let slug = app.phase4.deck_ci_repo_draft.trim().to_string();
-            let valid = !slug.is_empty()
-                && slug.split('/').count() == 2
-                && slug
-                    .split('/')
-                    .all(|p| !p.is_empty() && !p.contains(char::is_whitespace));
-            if valid {
+            if is_valid_github_repo_slug(&slug) {
                 clear_error_for(app, Page::Deck);
                 app.phase4.deck_telemetry.ci_status = format!("Passing ({slug})");
             } else {
@@ -1623,15 +1872,15 @@ fn update_airplay_smb(app: &mut KonnextApp, msg: Phase4Msg) {
         Phase4Msg::ToggleAirPlayPinRequired(req) => {
             app.phase4.airplay_pin_required = req;
             if req && app.phase4.airplay_pin_draft.is_empty() {
-                app.phase4.airplay_pin_draft = "1234".to_string();
+                app.phase4.airplay_pin_draft.set("1234".to_string());
             }
             clear_error_for(app, Page::AirPlaySmb);
         }
         Phase4Msg::SetAirPlayPin(pin) => {
-            app.phase4.airplay_pin_draft.clone_from(&pin);
-            if app.phase4.airplay_pin_required
-                && (pin.len() != 4 || !pin.chars().all(|c| c.is_ascii_digit()))
-            {
+            let invalid = app.phase4.airplay_pin_required
+                && (pin.len() != 4 || !pin.chars().all(|c| c.is_ascii_digit()));
+            app.phase4.airplay_pin_draft.set(pin);
+            if invalid {
                 set_error(
                     app,
                     Page::AirPlaySmb,

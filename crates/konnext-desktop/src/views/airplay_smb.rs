@@ -84,7 +84,7 @@ fn airplay_receiver_card(
                 row![
                     toggler(app.phase4.airplay_pin_required)
                         .on_toggle(|v| Message::Phase4(Phase4Msg::ToggleAirPlayPinRequired(v))),
-                    text_input("4-digit PIN", &app.phase4.airplay_pin_draft)
+                    text_input("4-digit PIN", app.phase4.airplay_pin_draft.as_str())
                         .secure(true)
                         .on_input(|s| Message::Phase4(Phase4Msg::SetAirPlayPin(s)))
                         .width(110),

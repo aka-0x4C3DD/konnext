@@ -288,9 +288,9 @@ fn probe_windows_hello() -> BiometricOsProbe {
 fn probe_macos_local_auth() -> BiometricOsProbe {
     use core::ptr::null_mut;
 
+    use objc2::msg_send;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Bool};
-    use objc2::{msg_send, sel};
 
     let path = c"/System/Library/Frameworks/LocalAuthentication.framework/LocalAuthentication";
     // SAFETY: `path` is a static C string to Apple's LocalAuthentication framework.

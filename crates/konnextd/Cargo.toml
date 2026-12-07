@@ -18,7 +18,7 @@ path = "src/main.rs"
 konnext-proto = { version = "0.1.0", path = "../konnext-proto" }
 konnext-core = { version = "0.1.0", path = "../konnext-core" }
 konnext-platform = { version = "0.1.0", path = "../konnext-platform" }
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 serde.workspace = true
 serde_json.workspace = true
 blake3.workspace = true

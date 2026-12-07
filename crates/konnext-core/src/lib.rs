@@ -19,6 +19,8 @@ pub mod modules;
 pub mod notifications;
 pub mod otp;
 pub mod phone_modules;
+pub mod phone_unlock;
+pub mod rezume;
 pub mod screen_apps;
 pub mod shelf;
 pub mod store;

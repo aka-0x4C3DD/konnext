@@ -14,10 +14,10 @@ use konnext_net::smb_server::{
     SMB2_CMD_LOGOFF, SMB2_CMD_NEGOTIATE, SMB2_CMD_QUERY_DIRECTORY, SMB2_CMD_QUERY_INFO,
     SMB2_CMD_READ, SMB2_CMD_SESSION_SETUP, SMB2_CMD_SET_INFO, SMB2_CMD_TREE_CONNECT,
     SMB2_CMD_TREE_DISCONNECT, SMB2_CMD_WRITE, SMB2_HEADER_LEN, STATUS_ACCESS_DENIED,
-    STATUS_BAD_NETWORK_NAME, STATUS_LOGON_FAILURE, STATUS_OBJECT_NAME_INVALID, STATUS_SUCCESS,
-    SmbServer, SmbServerConfig, build_ntlmssp_authenticate, build_ntlmssp_negotiate,
-    build_simple_auth_blob, encode_netbios_smb2_frame, read_netbios_smb2_frame,
-    write_netbios_smb2_frame,
+    STATUS_BAD_NETWORK_NAME, STATUS_LOGON_FAILURE, STATUS_NO_MORE_FILES,
+    STATUS_OBJECT_NAME_INVALID, STATUS_SUCCESS, SmbServer, SmbServerConfig,
+    build_ntlmssp_authenticate, build_ntlmssp_negotiate, build_simple_auth_blob,
+    encode_netbios_smb2_frame, read_netbios_smb2_frame, write_netbios_smb2_frame,
 };
 use konnext_net::usbmux::{
     PlistValue, USBMUX_MESSAGE_PLIST, USBMUX_PROTOCOL_VERSION, UsbRelayMessage, UsbmuxClient,
@@ -468,19 +468,28 @@ fn build_smb2_read_body(file_id: [u8; 16], offset: u64, len: u32) -> Vec<u8> {
     b
 }
 
-fn build_smb2_query_dir_body(file_id: [u8; 16], pattern: &str) -> Vec<u8> {
+fn build_smb2_query_dir_body_with_opts(
+    file_id: [u8; 16],
+    flags: u8,
+    pattern: &str,
+    max_out: u32,
+) -> Vec<u8> {
     let pat = encode_utf16le(pattern);
     let mut b = Vec::new();
     b.extend_from_slice(&33u16.to_le_bytes());
     b.push(3); // FileBothDirectoryInformation
-    b.push(1); // SMB2_RESTART_SCANS
+    b.push(flags);
     b.extend_from_slice(&0u32.to_le_bytes()); // FileIndex
     b.extend_from_slice(&file_id);
     b.extend_from_slice(&(64u16 + 32).to_le_bytes());
     b.extend_from_slice(&u16::try_from(pat.len()).unwrap().to_le_bytes());
-    b.extend_from_slice(&65536u32.to_le_bytes());
+    b.extend_from_slice(&max_out.to_le_bytes());
     b.extend_from_slice(&pat);
     b
+}
+
+fn build_smb2_query_dir_body(file_id: [u8; 16], pattern: &str) -> Vec<u8> {
+    build_smb2_query_dir_body_with_opts(file_id, 1, pattern, 65_536)
 }
 
 fn build_smb2_query_info_body(file_id: [u8; 16], info_type: u8, info_class: u8) -> Vec<u8> {
@@ -1205,4 +1214,196 @@ async fn usbmuxd_list_devices_connect_port_listen_udid_hash_and_mesh_relay_e2e()
         .unwrap();
     relay.shutdown().await.unwrap();
     server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn airplay_pin_rate_limit_persists_across_reconnects_and_teardown_requires_auth() {
+    let cfg = AirPlayReceiverConfig::new("Konnext PIN Guard", IpAddr::V4(Ipv4Addr::LOCALHOST))
+        .with_pin("7319");
+    let (handle, _frames_rx) = AirPlayReceiver::start(cfg).await.expect("start airplay");
+
+    let mut authed = TcpStream::connect(handle.airplay_addr()).await.unwrap();
+    assert_eq!(
+        send_http_or_rtsp(
+            &mut authed,
+            "POST /pair-pin-verify HTTP/1.1\r\nHost: localhost\r\nCSeq: 1\r\nContent-Length: 14\r\n\r\n{\"pin\":\"7319\"}",
+        )
+        .await
+        .0,
+        200
+    );
+    let (_, setup_head, _) = send_http_or_rtsp(
+        &mut authed,
+        "SETUP rtsp://127.0.0.1/stream/video RTSP/1.0\r\nCSeq: 2\r\nX-Apple-Device-Name: Legit\r\nTransport: RTP/AVP/UDP;unicast;mode=screen\r\n\r\n",
+    )
+    .await;
+    let session = header_value(&setup_head, "Session").unwrap().to_string();
+    assert_eq!(
+        send_http_or_rtsp(
+            &mut authed,
+            &format!(
+                "RECORD rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 3\r\nSession: {session}\r\n\r\n"
+            ),
+        )
+        .await
+        .0,
+        200
+    );
+    assert!(handle.status().mirroring_active);
+
+    // Unverified connection attempting TEARDOWN must fail with 401 and leave active stream intact
+    let mut attacker = TcpStream::connect(handle.airplay_addr()).await.unwrap();
+    let (td_code, _, _) = send_http_or_rtsp(
+        &mut attacker,
+        &format!(
+            "TEARDOWN rtsp://127.0.0.1/stream RTSP/1.0\r\nCSeq: 1\r\nSession: {session}\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(td_code, 401);
+    assert!(handle.status().mirroring_active);
+
+    // Cross-connection brute-force: 5 bad PIN guesses across fresh TCP sockets trigger 429
+    for attempt in 0..5 {
+        let mut c = TcpStream::connect(handle.airplay_addr()).await.unwrap();
+        let body = br#"{"pin":"0000"}"#;
+        let req = format!(
+            "POST /pair-pin-verify HTTP/1.1\r\nHost: localhost\r\nCSeq: {}\r\nContent-Length: {}\r\n\r\n{}",
+            attempt + 1,
+            body.len(),
+            std::str::from_utf8(body).unwrap()
+        );
+        let (code, _, _) = send_http_or_rtsp(&mut c, &req).await;
+        assert_eq!(code, 401);
+    }
+
+    let mut locked = TcpStream::connect(handle.airplay_addr()).await.unwrap();
+    let (start_code, _, _) = send_http_or_rtsp(
+        &mut locked,
+        "POST /pair-pin-start HTTP/1.1\r\nHost: localhost\r\nCSeq: 1\r\nContent-Length: 0\r\n\r\n",
+    )
+    .await;
+    assert_eq!(start_code, 429);
+
+    let mut locked_verify = TcpStream::connect(handle.airplay_addr()).await.unwrap();
+    let (verify_code, _, _) = send_http_or_rtsp(
+        &mut locked_verify,
+        "POST /pair-pin-verify HTTP/1.1\r\nHost: localhost\r\nCSeq: 2\r\nContent-Length: 14\r\n\r\n{\"pin\":\"7319\"}",
+    )
+    .await;
+    assert_eq!(verify_code, 429);
+
+    drop(authed);
+    handle.shutdown().await.unwrap();
+}
+
+fn collect_dir_page_names(resp: &[u8]) -> Vec<String> {
+    let buf_len = usize::try_from(u32::from_le_bytes(resp[68..72].try_into().unwrap())).unwrap();
+    assert_ne!(buf_len, 0);
+    let slice = &resp[72..72 + buf_len];
+    let mut names = Vec::new();
+    let mut off = 0usize;
+    loop {
+        let next = u32::from_le_bytes(slice[off..off + 4].try_into().unwrap()) as usize;
+        let name_len = u32::from_le_bytes(slice[off + 60..off + 64].try_into().unwrap()) as usize;
+        let utf16: Vec<u16> = slice[off + 94..off + 94 + name_len]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect();
+        names.push(String::from_utf16(&utf16).unwrap());
+        if next == 0 {
+            break;
+        }
+        assert!(
+            off + next < slice.len(),
+            "NextEntryOffset {next} exceeds returned OutputBufferLength {}",
+            slice.len()
+        );
+        off += next;
+    }
+    names
+}
+
+#[tokio::test]
+async fn smb2_query_directory_truncation_zeroes_trailing_next_offset_and_paginates() {
+    let dir = TempDir::new().unwrap();
+    for name in ["alpha.txt", "beta.txt", "gamma.txt"] {
+        std::fs::write(dir.path().join(name), name.as_bytes()).unwrap();
+    }
+    let root = SharedRoot::open(dir.path(), false).unwrap();
+    let token = MountToken::generate();
+    let handle = SmbServer::start(SmbServerConfig::new(
+        root,
+        "KonnextShare",
+        "konnext",
+        token.clone(),
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+    ))
+    .await
+    .unwrap();
+
+    let (mut sock, session_id, tree_id) = smb2_connect_tree(handle.local_addr(), &token).await;
+    let create_dir = smb2_roundtrip(
+        &mut sock,
+        SMB2_CMD_CREATE,
+        5,
+        session_id,
+        tree_id,
+        &build_smb2_create_body(
+            0x0012_0089,
+            CreateDisposition::Open as u32,
+            CreateOptions::DIRECTORY_FILE,
+            "",
+        ),
+    )
+    .await;
+    assert_eq!(smb2_resp_status(&create_dir), STATUS_SUCCESS);
+    let dir_fid = parse_create_file_id(&create_dir);
+
+    let mut seen = Vec::new();
+    let mut msg_id = 6u64;
+    let mut flags = 1u8; // first request uses SMB2_RESTART_SCANS
+    loop {
+        let q = smb2_roundtrip(
+            &mut sock,
+            SMB2_CMD_QUERY_DIRECTORY,
+            msg_id,
+            session_id,
+            tree_id,
+            &build_smb2_query_dir_body_with_opts(dir_fid, flags, "*", 128),
+        )
+        .await;
+        msg_id += 1;
+        flags = 0;
+        let st = smb2_resp_status(&q);
+        if st == STATUS_NO_MORE_FILES {
+            break;
+        }
+        assert_eq!(st, STATUS_SUCCESS);
+        seen.extend(collect_dir_page_names(&q));
+    }
+    seen.sort();
+    assert_eq!(seen, vec!["alpha.txt", "beta.txt", "gamma.txt"]);
+
+    drop(sock);
+    handle.shutdown().await.unwrap();
+}
+
+#[test]
+fn usbmux_plist_rejects_excessive_nesting_depth() {
+    let mut xml = String::from("<plist version=\"1.0\">");
+    for _ in 0..80 {
+        xml.push_str("<dict><key>n</key>");
+    }
+    xml.push_str("<string>leaf</string>");
+    for _ in 0..80 {
+        xml.push_str("</dict>");
+    }
+    xml.push_str("</plist>");
+    assert!(
+        PlistValue::from_xml_bytes(xml.as_bytes()).is_err(),
+        "deeply nested usbmux plist must be rejected before overflowing the stack"
+    );
 }

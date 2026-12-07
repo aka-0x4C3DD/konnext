@@ -437,6 +437,16 @@ impl<'a> XmlPlistParser<'a> {
     }
 
     fn parse_value(&mut self) -> Result<PlistValue, NetError> {
+        self.parse_value_with_depth(0)
+    }
+
+    fn parse_value_with_depth(&mut self, depth: usize) -> Result<PlistValue, NetError> {
+        const MAX_PLIST_NESTING_DEPTH: usize = 64;
+        if depth > MAX_PLIST_NESTING_DEPTH {
+            return Err(NetError::UsbAdb(
+                "XML plist exceeds maximum nesting depth".into(),
+            ));
+        }
         let tag = self.read_tag_open()?;
         match tag {
             "dict" => {
@@ -452,7 +462,7 @@ impl<'a> XmlPlistParser<'a> {
                         return Err(NetError::UsbAdb("expected <key> inside <dict>".into()));
                     }
                     let key = self.read_text_until_close("</key>")?;
-                    let val = self.parse_value()?;
+                    let val = self.parse_value_with_depth(depth + 1)?;
                     pairs.push((key, val));
                 }
                 Ok(PlistValue::Dict(pairs))
@@ -466,7 +476,7 @@ impl<'a> XmlPlistParser<'a> {
                         self.pos += "</array>".len();
                         break;
                     }
-                    items.push(self.parse_value()?);
+                    items.push(self.parse_value_with_depth(depth + 1)?);
                 }
                 Ok(PlistValue::Array(items))
             }

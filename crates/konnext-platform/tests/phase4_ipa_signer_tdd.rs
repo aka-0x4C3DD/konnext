@@ -319,3 +319,52 @@ fn apple_session_redaction_keystore_file_and_seven_day_refresh_math() {
     AppleSessionStore::delete_file_only("iphone-test", dir.path()).expect("delete session");
     assert!(AppleSessionStore::load_file_only("iphone-test", dir.path()).is_err());
 }
+
+#[test]
+fn ipa_info_plist_rejects_excessive_nesting_depth() {
+    let mut nested = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <plist version=\"1.0\"><dict>\
+         <key>CFBundleIdentifier</key><string>org.konnext.Deep</string>\
+         <key>CFBundleDisplayName</key><string>Deep</string>\
+         <key>CFBundleExecutable</key><string>Konnext</string>\
+         <key>Deep</key>",
+    );
+    for _ in 0..80 {
+        nested.push_str("<dict><key>k</key>");
+    }
+    nested.push_str("<string>leaf</string>");
+    for _ in 0..80 {
+        nested.push_str("</dict>");
+    }
+    nested.push_str("</dict></plist>");
+
+    let macho = build_minimal_macho64(b"\x00\x00\x80\xd2\xc0\x03\x5f\xd6");
+    let deep_ipa = write_zip_archive(&[
+        ZipEntry {
+            name: "Payload/Konnext.app/Info.plist".to_string(),
+            data: nested.into_bytes(),
+            unix_mode: 0o100_644,
+            compress: true,
+        },
+        ZipEntry {
+            name: "Payload/Konnext.app/Konnext".to_string(),
+            data: macho,
+            unix_mode: 0o100_755,
+            compress: false,
+        },
+    ])
+    .unwrap();
+    let id = DeviceIdentity::generate("Deep Test").unwrap();
+    assert!(
+        sign_ipa(&IpaSigningRequest {
+            ipa_bytes: &deep_ipa,
+            bundle_id: "org.konnext.Konnext",
+            display_name: "Konnext",
+            mobileprovision: b"prov",
+            identity: &id,
+        })
+        .is_err(),
+        "deeply nested Info.plist must be rejected"
+    );
+}

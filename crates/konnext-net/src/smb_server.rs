@@ -47,6 +47,7 @@ pub const SMB2_CMD_SET_INFO: u16 = 0x0011;
 pub const STATUS_SUCCESS: u32 = 0x0000_0000;
 pub const STATUS_NO_MORE_FILES: u32 = 0x8000_0006;
 pub const STATUS_MORE_PROCESSING_REQUIRED: u32 = 0xC000_0016;
+const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xC000_0004;
 pub const STATUS_INVALID_HANDLE: u32 = 0xC000_0008;
 pub const STATUS_INVALID_PARAMETER: u32 = 0xC000_000D;
 pub const STATUS_NO_SUCH_FILE: u32 = 0xC000_000F;
@@ -498,10 +499,20 @@ impl FileId {
 
 enum OpenTarget {
     File(tokio::fs::File),
-    Dir { exhausted: bool },
+    Dir {
+        exhausted: bool,
+        pending: Vec<(String, OpenHandleMeta)>,
+    },
 }
 
 impl OpenTarget {
+    const fn empty_dir() -> Self {
+        Self::Dir {
+            exhausted: false,
+            pending: Vec::new(),
+        }
+    }
+
     const fn is_dir(&self) -> bool {
         matches!(self, Self::Dir { .. })
     }
@@ -1478,11 +1489,7 @@ async fn open_existing_smb_target(
         return Err(STATUS_OBJECT_NAME_COLLISION);
     }
     if meta.is_dir() {
-        return Ok((
-            OpenTarget::Dir { exhausted: false },
-            1,
-            OpenHandleMeta::from_std(meta),
-        ));
+        return Ok((OpenTarget::empty_dir(), 1, OpenHandleMeta::from_std(meta)));
     }
     let mut oo = tokio::fs::OpenOptions::new();
     oo.read(true);
@@ -1537,7 +1544,7 @@ async fn create_new_smb_target(
             |_| OpenHandleMeta::empty(true),
             |m| OpenHandleMeta::from_std(&m),
         );
-        return Ok((OpenTarget::Dir { exhausted: false }, 2, meta));
+        return Ok((OpenTarget::empty_dir(), 2, meta));
     }
     let mut oo = tokio::fs::OpenOptions::new();
     oo.read(true).write(true);
@@ -1740,6 +1747,44 @@ async fn handle_write(
     hdr.build_response(STATUS_SUCCESS, sid, tid, &b)
 }
 
+struct QueryDirReq {
+    info_class: u8,
+    flags: u8,
+    fid: FileId,
+    pattern: String,
+    max_out: usize,
+}
+
+fn parse_query_dir_req(pkt: &[u8], prev_fid: Option<FileId>) -> Result<QueryDirReq, u32> {
+    let body = &pkt[SMB2_HEADER_LEN..];
+    if body.len() < 32 {
+        return Err(STATUS_INVALID_PARAMETER);
+    }
+    let fid = resolve_file_id(&body[8..24], prev_fid)?;
+    let name_off = usize::from(u16::from_le_bytes([body[24], body[25]]));
+    let name_len = usize::from(u16::from_le_bytes([body[26], body[27]]));
+    let pattern = if name_len == 0 {
+        "*".to_string()
+    } else {
+        if name_off < SMB2_HEADER_LEN || name_off + name_len > pkt.len() {
+            return Err(STATUS_INVALID_PARAMETER);
+        }
+        decode_utf16le(&pkt[name_off..name_off + name_len]).unwrap_or_else(|_| "*".to_string())
+    };
+    let max_out = usize::try_from(u32::from_le_bytes(
+        body[28..32].try_into().unwrap_or([0; 4]),
+    ))
+    .unwrap_or(MAX_SMB_IO_BYTES)
+    .min(MAX_SMB_IO_BYTES);
+    Ok(QueryDirReq {
+        info_class: body[2],
+        flags: body[3],
+        fid,
+        pattern,
+        max_out,
+    })
+}
+
 async fn handle_query_directory(
     state: &mut ConnectionState,
     hdr: &ParsedSmb2Header,
@@ -1751,67 +1796,81 @@ async fn handle_query_directory(
     if let Err(st) = require_tree(state, sid, tid) {
         return hdr.build_error(st, sid, tid);
     }
-    let body = &pkt[SMB2_HEADER_LEN..];
-    if body.len() < 32 {
-        return hdr.build_error(STATUS_INVALID_PARAMETER, sid, tid);
-    }
-    let info_class = body[2];
-    let flags = body[3];
-    let fid = match resolve_file_id(&body[8..24], prev_fid) {
-        Ok(f) => f,
+    let req = match parse_query_dir_req(pkt, prev_fid) {
+        Ok(r) => r,
         Err(st) => return hdr.build_error(st, sid, tid),
     };
-    let name_off = usize::from(u16::from_le_bytes([body[24], body[25]]));
-    let name_len = usize::from(u16::from_le_bytes([body[26], body[27]]));
-    let pattern = if name_len == 0 {
-        "*".to_string()
-    } else {
-        if name_off < SMB2_HEADER_LEN || name_off + name_len > pkt.len() {
-            return hdr.build_error(STATUS_INVALID_PARAMETER, sid, tid);
-        }
-        decode_utf16le(&pkt[name_off..name_off + name_len]).unwrap_or_else(|_| "*".to_string())
-    };
-    let max_out = usize::try_from(u32::from_le_bytes(
-        body[28..32].try_into().unwrap_or([0; 4]),
-    ))
-    .unwrap_or(MAX_SMB_IO_BYTES)
-    .min(MAX_SMB_IO_BYTES);
-
-    let (dir_rel, dir_abs) = {
-        let Some(handle) = state.handles.get_mut(&fid) else {
+    let restart_or_reopen = (req.flags & 0x11) != 0;
+    let return_single = (req.flags & 0x02) != 0;
+    let (dir_rel, dir_abs, need_scan) = {
+        let Some(handle) = state.handles.get_mut(&req.fid) else {
             return hdr.build_error(STATUS_INVALID_HANDLE, sid, tid);
         };
         if handle.session_id != sid || handle.tree_id != tid {
             return hdr.build_error(STATUS_INVALID_HANDLE, sid, tid);
         }
-        let OpenTarget::Dir { exhausted } = &mut handle.target else {
+        let OpenTarget::Dir { exhausted, pending } = &mut handle.target else {
             return hdr.build_error(STATUS_NOT_A_DIRECTORY, sid, tid);
         };
-        if (flags & 0x01) != 0 {
+        if restart_or_reopen {
             *exhausted = false;
+            pending.clear();
         }
         if *exhausted {
             return hdr.build_error(STATUS_NO_MORE_FILES, sid, tid);
         }
-        *exhausted = true;
-        (handle.rel_path.clone(), handle.abs_path.clone())
+        (
+            handle.rel_path.clone(),
+            handle.abs_path.clone(),
+            pending.is_empty(),
+        )
     };
 
-    let Ok(entries) = collect_smb_dir_entries(
-        &state.ctx.root,
-        &dir_rel,
-        &dir_abs,
-        &pattern,
-        (flags & 0x02) != 0,
-    )
-    .await
-    else {
-        return hdr.build_error(STATUS_ACCESS_DENIED, sid, tid);
+    let fresh_entries = if need_scan {
+        let Ok(entries) =
+            collect_smb_dir_entries(&state.ctx.root, &dir_rel, &dir_abs, &req.pattern).await
+        else {
+            return hdr.build_error(STATUS_ACCESS_DENIED, sid, tid);
+        };
+        Some(entries)
+    } else {
+        None
     };
-    if entries.is_empty() {
-        return hdr.build_error(STATUS_NO_MORE_FILES, sid, tid);
-    }
-    let packed = match pack_dir_entries(info_class, &entries, state.ctx.root.read_only(), max_out) {
+
+    let packed_res = {
+        let Some(handle) = state.handles.get_mut(&req.fid) else {
+            return hdr.build_error(STATUS_INVALID_HANDLE, sid, tid);
+        };
+        let OpenTarget::Dir { exhausted, pending } = &mut handle.target else {
+            return hdr.build_error(STATUS_NOT_A_DIRECTORY, sid, tid);
+        };
+        if let Some(entries) = fresh_entries {
+            *pending = entries;
+        }
+        if pending.is_empty() {
+            *exhausted = true;
+            Err(STATUS_NO_MORE_FILES)
+        } else {
+            match pack_dir_entries(
+                req.info_class,
+                pending,
+                state.ctx.root.read_only(),
+                req.max_out,
+                return_single,
+            ) {
+                Ok((buf, consumed)) => {
+                    pending.drain(..consumed);
+                    if pending.is_empty() {
+                        *exhausted = true;
+                    }
+                    Ok(buf)
+                }
+                Err(st) => Err(st),
+            }
+        }
+    };
+
+    let packed = match packed_res {
         Ok(buf) => buf,
         Err(st) => return hdr.build_error(st, sid, tid),
     };
@@ -1829,7 +1888,6 @@ async fn collect_smb_dir_entries(
     dir_rel: &str,
     dir_abs: &PathBuf,
     pattern: &str,
-    single_entry: bool,
 ) -> Result<Vec<(String, OpenHandleMeta)>, io::Error> {
     let mut rd = tokio::fs::read_dir(dir_abs).await?;
     let mut entries = Vec::new();
@@ -1862,11 +1920,70 @@ async fn collect_smb_dir_entries(
             continue;
         }
         entries.push((name.to_string(), OpenHandleMeta::from_std(&std_meta)));
-        if single_entry {
-            break;
-        }
     }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(entries)
+}
+
+fn encode_dir_entry_record(
+    info_class: u8,
+    name: &str,
+    meta: &OpenHandleMeta,
+    read_only: bool,
+) -> Result<Vec<u8>, u32> {
+    let name_u16 = encode_utf16le(name);
+    let name_len = u32::try_from(name_u16.len()).unwrap_or(0);
+    let attrs = meta.attrs(read_only);
+    match info_class {
+        1 => {
+            // FileDirectoryInformation
+            let mut r = vec![0u8; 64];
+            write_file_times_and_sizes(&mut r, 8, meta, attrs);
+            r[60..64].copy_from_slice(&name_len.to_le_bytes());
+            r.extend_from_slice(&name_u16);
+            Ok(r)
+        }
+        2 => {
+            // FileFullDirectoryInformation
+            let mut r = vec![0u8; 68];
+            write_file_times_and_sizes(&mut r, 8, meta, attrs);
+            r[60..64].copy_from_slice(&name_len.to_le_bytes());
+            r.extend_from_slice(&name_u16);
+            Ok(r)
+        }
+        3 => {
+            // FileBothDirectoryInformation
+            let mut r = vec![0u8; 94];
+            write_file_times_and_sizes(&mut r, 8, meta, attrs);
+            r[60..64].copy_from_slice(&name_len.to_le_bytes());
+            r.extend_from_slice(&name_u16);
+            Ok(r)
+        }
+        12 => {
+            // FileNamesInformation
+            let mut r = vec![0u8; 12];
+            r[8..12].copy_from_slice(&name_len.to_le_bytes());
+            r.extend_from_slice(&name_u16);
+            Ok(r)
+        }
+        37 => {
+            // FileIdBothDirectoryInformation
+            let mut r = vec![0u8; 104];
+            write_file_times_and_sizes(&mut r, 8, meta, attrs);
+            r[60..64].copy_from_slice(&name_len.to_le_bytes());
+            r.extend_from_slice(&name_u16);
+            Ok(r)
+        }
+        38 => {
+            // FileIdFullDirectoryInformation
+            let mut r = vec![0u8; 80];
+            write_file_times_and_sizes(&mut r, 8, meta, attrs);
+            r[60..64].copy_from_slice(&name_len.to_le_bytes());
+            r.extend_from_slice(&name_u16);
+            Ok(r)
+        }
+        _ => Err(STATUS_NOT_SUPPORTED),
+    }
 }
 
 fn pack_dir_entries(
@@ -1874,75 +1991,33 @@ fn pack_dir_entries(
     entries: &[(String, OpenHandleMeta)],
     read_only: bool,
     max_out: usize,
-) -> Result<Vec<u8>, u32> {
+    return_single: bool,
+) -> Result<(Vec<u8>, usize), u32> {
     let mut out = Vec::new();
-    for (idx, (name, meta)) in entries.iter().enumerate() {
-        let name_u16 = encode_utf16le(name);
-        let name_len = u32::try_from(name_u16.len()).unwrap_or(0);
-        let attrs = meta.attrs(read_only);
-        let mut rec = match info_class {
-            1 => {
-                // FileDirectoryInformation
-                let mut r = vec![0u8; 64];
-                write_file_times_and_sizes(&mut r, 8, meta, attrs);
-                r[60..64].copy_from_slice(&name_len.to_le_bytes());
-                r.extend_from_slice(&name_u16);
-                r
-            }
-            2 => {
-                // FileFullDirectoryInformation
-                let mut r = vec![0u8; 68];
-                write_file_times_and_sizes(&mut r, 8, meta, attrs);
-                r[60..64].copy_from_slice(&name_len.to_le_bytes());
-                r.extend_from_slice(&name_u16);
-                r
-            }
-            3 => {
-                // FileBothDirectoryInformation
-                let mut r = vec![0u8; 94];
-                write_file_times_and_sizes(&mut r, 8, meta, attrs);
-                r[60..64].copy_from_slice(&name_len.to_le_bytes());
-                r.extend_from_slice(&name_u16);
-                r
-            }
-            12 => {
-                // FileNamesInformation
-                let mut r = vec![0u8; 12];
-                r[8..12].copy_from_slice(&name_len.to_le_bytes());
-                r.extend_from_slice(&name_u16);
-                r
-            }
-            37 => {
-                // FileIdBothDirectoryInformation
-                let mut r = vec![0u8; 104];
-                write_file_times_and_sizes(&mut r, 8, meta, attrs);
-                r[60..64].copy_from_slice(&name_len.to_le_bytes());
-                r.extend_from_slice(&name_u16);
-                r
-            }
-            38 => {
-                // FileIdFullDirectoryInformation
-                let mut r = vec![0u8; 80];
-                write_file_times_and_sizes(&mut r, 8, meta, attrs);
-                r[60..64].copy_from_slice(&name_len.to_le_bytes());
-                r.extend_from_slice(&name_u16);
-                r
-            }
-            _ => return Err(STATUS_NOT_SUPPORTED),
-        };
-        let is_last = idx + 1 == entries.len();
-        if !is_last {
-            let padded = (rec.len() + 7) & !7;
-            rec.resize(padded, 0);
-            let next_off = u32::try_from(padded).unwrap_or(0);
-            rec[0..4].copy_from_slice(&next_off.to_le_bytes());
-        }
-        if out.len() + rec.len() > max_out && !out.is_empty() {
+    let mut prev_start: Option<usize> = None;
+    let mut consumed = 0usize;
+    for (name, meta) in entries {
+        if return_single && consumed > 0 {
             break;
         }
+        let rec = encode_dir_entry_record(info_class, name, meta, read_only)?;
+        let pad_len = (8 - (out.len() % 8)) % 8;
+        if let Some(prev) = prev_start {
+            if out.len() + pad_len + rec.len() > max_out {
+                break;
+            }
+            out.resize(out.len() + pad_len, 0);
+            let next_off = u32::try_from(out.len() - prev).unwrap_or(0);
+            out[prev..prev + 4].copy_from_slice(&next_off.to_le_bytes());
+        } else if rec.len() > max_out {
+            return Err(STATUS_INFO_LENGTH_MISMATCH);
+        }
+        let start = out.len();
         out.extend_from_slice(&rec);
+        prev_start = Some(start);
+        consumed += 1;
     }
-    Ok(out)
+    Ok((out, consumed))
 }
 
 fn write_file_times_and_sizes(buf: &mut [u8], off: usize, meta: &OpenHandleMeta, attrs: u32) {

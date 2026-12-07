@@ -5,7 +5,7 @@ use std::fmt::{self, Write as _};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use konnext_proto::phase4::AirPlayReceiverStatus;
 use konnext_proto::screen::MAX_NAME_BYTES;
@@ -33,6 +33,8 @@ const MAX_RTSP_BODY_BYTES: usize = 256 * 1024;
 const MAX_RTP_PACKET_BYTES: usize = 65_536;
 const FRAME_CHANNEL_CAPACITY: usize = 128;
 const MAX_FAILED_PIN_ATTEMPTS: u32 = 5;
+const PIN_LOCKOUT_DURATION: Duration = Duration::from_secs(30);
+const MAX_TRACKED_PIN_IPS: usize = 1024;
 
 /// Configuration for [`AirPlayReceiver`].
 #[derive(Clone)]
@@ -420,6 +422,11 @@ struct ActiveSession {
     recording: bool,
 }
 
+struct PinRateEntry {
+    failures: u32,
+    blocked_until: Option<Instant>,
+}
+
 struct SharedAirPlayState {
     enabled: AtomicBool,
     audio_enabled: bool,
@@ -431,6 +438,7 @@ struct SharedAirPlayState {
     pin_digest: Option<[u8; 32]>,
     pin_len: usize,
     sessions: Mutex<HashMap<String, ActiveSession>>,
+    pin_attempts: Mutex<HashMap<IpAddr, PinRateEntry>>,
     client_name: RwLock<Option<String>>,
     mirroring_active: AtomicBool,
     video_frames_rx: AtomicU64,
@@ -470,6 +478,44 @@ impl SharedAirPlayState {
             .to_le_bytes()
             .ct_eq(&candidate.len().to_le_bytes());
         bool::from(digest_eq & len_eq)
+    }
+
+    fn is_pin_rate_limited(&self, peer_ip: IpAddr, now: Instant) -> bool {
+        let Ok(mut guard) = self.pin_attempts.lock() else {
+            return false;
+        };
+        guard.retain(|_, entry| entry.blocked_until.is_none_or(|until| now < until));
+        guard
+            .get(&peer_ip)
+            .is_some_and(|entry| entry.failures >= MAX_FAILED_PIN_ATTEMPTS)
+    }
+
+    fn record_pin_failure(&self, peer_ip: IpAddr, now: Instant) {
+        self.pin_failures.fetch_add(1, Ordering::Relaxed);
+        let Ok(mut guard) = self.pin_attempts.lock() else {
+            return;
+        };
+        guard.retain(|_, entry| entry.blocked_until.is_none_or(|until| now < until));
+        if guard.len() >= MAX_TRACKED_PIN_IPS
+            && !guard.contains_key(&peer_ip)
+            && let Some(evict_ip) = guard.keys().next().copied()
+        {
+            guard.remove(&evict_ip);
+        }
+        let entry = guard.entry(peer_ip).or_insert(PinRateEntry {
+            failures: 0,
+            blocked_until: None,
+        });
+        entry.failures = entry.failures.saturating_add(1);
+        if entry.failures >= MAX_FAILED_PIN_ATTEMPTS {
+            entry.blocked_until = Some(now + PIN_LOCKOUT_DURATION);
+        }
+    }
+
+    fn clear_pin_failures(&self, peer_ip: IpAddr) {
+        if let Ok(mut guard) = self.pin_attempts.lock() {
+            guard.remove(&peer_ip);
+        }
     }
 
     fn has_recording_session(&self) -> bool {
@@ -551,6 +597,7 @@ impl AirPlayReceiver {
             pin_digest,
             pin_len,
             sessions: Mutex::new(HashMap::new()),
+            pin_attempts: Mutex::new(HashMap::new()),
             client_name: RwLock::new(None),
             mirroring_active: AtomicBool::new(false),
             video_frames_rx: AtomicU64::new(0),
@@ -698,14 +745,14 @@ async fn run_receiver_loops(
                 if let Ok((stream, peer)) = accepted && is_private_or_tailscale_ip(peer.ip()) {
                     let s = Arc::clone(&state);
                     let rx = shutdown_rx.clone();
-                    workers.spawn(handle_control_connection(s, stream, false, rx));
+                    workers.spawn(handle_control_connection(s, stream, peer.ip(), false, rx));
                 }
             }
             accepted = raop_listener.accept() => {
                 if let Ok((stream, peer)) = accepted && is_private_or_tailscale_ip(peer.ip()) {
                     let s = Arc::clone(&state);
                     let rx = shutdown_rx.clone();
-                    workers.spawn(handle_control_connection(s, stream, true, rx));
+                    workers.spawn(handle_control_connection(s, stream, peer.ip(), true, rx));
                 }
             }
         }
@@ -780,6 +827,7 @@ struct ControlRequest {
 }
 
 struct ConnectionAuthState {
+    peer_ip: IpAddr,
     pin_verified: bool,
     pin_started: bool,
     failed_pin_attempts: u32,
@@ -883,10 +931,12 @@ async fn write_control_response(
 async fn handle_control_connection(
     state: Arc<SharedAirPlayState>,
     mut stream: TcpStream,
+    peer_ip: IpAddr,
     default_audio: bool,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     let mut auth = ConnectionAuthState {
+        peer_ip,
         pin_verified: state.pin_digest.is_none(),
         pin_started: false,
         failed_pin_attempts: 0,
@@ -980,25 +1030,7 @@ async fn dispatch_request(
         }
         ("GET", "/info") => handle_get_info(state, proto, cseq, stream).await,
         ("POST", "/pair-pin-start") => {
-            auth.pin_started = true;
-            let body = serde_json::to_vec(&serde_json::json!({
-                "salt": Uuid::new_v4().to_string(),
-                "pk": "konnext-pair-pin-v1",
-            }))
-            .unwrap_or_default();
-            write_control_response(
-                stream,
-                proto,
-                200,
-                "OK",
-                &[
-                    ("CSeq", cseq.to_string()),
-                    ("Content-Type", "application/json".into()),
-                ],
-                &body,
-            )
-            .await?;
-            Ok(false)
+            handle_pair_pin_start(state, auth, proto, cseq, stream).await
         }
         ("POST", "/pair-pin-verify") => {
             handle_pair_pin_verify(state, auth, req, proto, cseq, stream).await
@@ -1019,7 +1051,7 @@ async fn dispatch_request(
             .await
         }
         ("RECORD", _) => handle_record(state, auth, req, proto, cseq, stream).await,
-        ("TEARDOWN", _) => handle_teardown(state, req, proto, cseq, stream).await,
+        ("TEARDOWN", _) => handle_teardown(state, auth, req, proto, cseq, stream).await,
         _ => {
             write_control_response(
                 stream,
@@ -1070,6 +1102,46 @@ async fn handle_get_info(
     Ok(false)
 }
 
+async fn handle_pair_pin_start(
+    state: &SharedAirPlayState,
+    auth: &mut ConnectionAuthState,
+    proto: &str,
+    cseq: &str,
+    stream: &mut TcpStream,
+) -> Result<bool, NetError> {
+    if state.pin_digest.is_some() && state.is_pin_rate_limited(auth.peer_ip, Instant::now()) {
+        write_control_response(
+            stream,
+            proto,
+            429,
+            "Too Many Requests",
+            &[("CSeq", cseq.to_string())],
+            b"",
+        )
+        .await?;
+        return Ok(true);
+    }
+    auth.pin_started = true;
+    let body = serde_json::to_vec(&serde_json::json!({
+        "salt": Uuid::new_v4().to_string(),
+        "pk": "konnext-pair-pin-v1",
+    }))
+    .unwrap_or_default();
+    write_control_response(
+        stream,
+        proto,
+        200,
+        "OK",
+        &[
+            ("CSeq", cseq.to_string()),
+            ("Content-Type", "application/json".into()),
+        ],
+        &body,
+    )
+    .await?;
+    Ok(false)
+}
+
 async fn handle_pair_pin_verify(
     state: &SharedAirPlayState,
     auth: &mut ConnectionAuthState,
@@ -1078,7 +1150,10 @@ async fn handle_pair_pin_verify(
     cseq: &str,
     stream: &mut TcpStream,
 ) -> Result<bool, NetError> {
-    if auth.failed_pin_attempts >= MAX_FAILED_PIN_ATTEMPTS {
+    let now = Instant::now();
+    if auth.failed_pin_attempts >= MAX_FAILED_PIN_ATTEMPTS
+        || state.is_pin_rate_limited(auth.peer_ip, now)
+    {
         write_control_response(
             stream,
             proto,
@@ -1093,6 +1168,8 @@ async fn handle_pair_pin_verify(
     let pin_candidate = extract_pin_candidate(req);
     if pin_candidate.is_some_and(|p| state.verify_pin(&p)) {
         auth.pin_verified = true;
+        auth.failed_pin_attempts = 0;
+        state.clear_pin_failures(auth.peer_ip);
         write_control_response(
             stream,
             proto,
@@ -1107,7 +1184,7 @@ async fn handle_pair_pin_verify(
         .await?;
     } else {
         auth.failed_pin_attempts = auth.failed_pin_attempts.saturating_add(1);
-        state.pin_failures.fetch_add(1, Ordering::Relaxed);
+        state.record_pin_failure(auth.peer_ip, now);
         write_control_response(
             stream,
             proto,
@@ -1270,11 +1347,24 @@ async fn handle_record(
 
 async fn handle_teardown(
     state: &SharedAirPlayState,
+    auth: &ConnectionAuthState,
     req: &ControlRequest,
     proto: &str,
     cseq: &str,
     stream: &mut TcpStream,
 ) -> Result<bool, NetError> {
+    if !auth.pin_verified {
+        write_control_response(
+            stream,
+            proto,
+            401,
+            "Unauthorized",
+            &[("CSeq", cseq.to_string())],
+            b"",
+        )
+        .await?;
+        return Ok(false);
+    }
     let session_id = req.headers.get("session").map_or("", String::as_str);
     let any_recording = if let Ok(mut guard) = state.sessions.lock() {
         guard.remove(session_id);

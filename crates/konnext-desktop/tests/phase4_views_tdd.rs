@@ -718,3 +718,79 @@ fn phase4_seven_locale_labels_and_sidebar_headroom() {
         }
     }
 }
+
+#[tokio::test]
+async fn phase4_ui_actions_drive_live_engine_and_drain_background_events() {
+    let dir = TempDir::new().expect("tempdir");
+    let (engine, mut app) =
+        spawn_desktop_app(&dir, DesktopStyle::GnomeAdwaita, ColorMode::Dark).await;
+    app.config.receive_dir = dir.path().join("share");
+    app.lan_ips = vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)];
+
+    let _ = update_app(
+        &mut app,
+        Message::Phase4(Phase4Msg::SetDaemonMode(DaemonMode::Simple)),
+    );
+    let _ = update_app(
+        &mut app,
+        Message::Phase4(Phase4Msg::ToggleAirPlayReceiver(true)),
+    );
+    let _ = update_app(&mut app, Message::Phase4(Phase4Msg::ToggleSmbShare(true)));
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let _ = update_app(&mut app, Message::EngineTick);
+        if app.phase4.airplay_status.active
+            && app.phase4.airplay_status.airplay_port != 7000
+            && app.phase4.smb_offer.active
+            && app.phase4.smb_offer.port != 4450
+            && app.phase4.notice.is_some()
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out draining Phase 4 engine events into app.phase4: ap={:?}, smb={:?}",
+            app.phase4.airplay_status,
+            app.phase4.smb_offer
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    assert_eq!(app.phase4.daemon_mode, DaemonMode::Simple);
+    let ap_port = app.phase4.airplay_status.airplay_port;
+    let smb_port = app.phase4.smb_offer.port;
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", ap_port))
+            .await
+            .is_ok(),
+        "AirPlay UI toggle must bind real listening port {ap_port}"
+    );
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", smb_port))
+            .await
+            .is_ok(),
+        "SMB UI toggle must bind real listening port {smb_port}"
+    );
+
+    let _ = update_app(
+        &mut app,
+        Message::Phase4(Phase4Msg::ToggleAirPlayReceiver(false)),
+    );
+    let _ = update_app(&mut app, Message::Phase4(Phase4Msg::ToggleSmbShare(false)));
+
+    let stop_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let _ = update_app(&mut app, Message::EngineTick);
+        if !app.phase4.airplay_status.active && !app.phase4.smb_offer.active {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < stop_deadline,
+            "timed out waiting for AirPlay/SMB stop events"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    let _ = engine.send(EngineCommand::Shutdown);
+}

@@ -90,6 +90,5 @@ Every repository doc under `docs/` and `design/` must stay reachable from [AGENT
 
 ## 2.4 Status
 
-Phases 0, 1, 2, 2.5, 3, and CI/CD & Multi-Platform Release Hardening (`fix/ci-cd-hardening`) are complete and verified across 26 desktop/phone views, mobile/TV Slint apps, Android/iOS bridges, and 4-tier CI.
-Active pre-Phase 4 hardening branch adds OSS contributor documentation, GitHub issue/PR templates, and consent-gated secret-redacted diagnostic reporting across desktop, mobile, and TV.
-Next: Phase 4 (`feat/phase-4-mesh-pro-extras` — Mesh `Multi-device`, `Deck`, `ReZume`, `konnextd`, `Phone unlock`, `AirPlay & SMB`, `Konnext iPhone`) and Phase 5 release distribution; see [docs/plan.md](docs/plan.md).
+Phases 0, 1, 2, 2.5, 3, CI/CD & Multi-Platform Release Hardening (`fix/ci-cd-hardening`), Contributor Docs/Redacted Diagnostics (`feat/contributor-docs-issue-pipeline`), and Phase 4 (`feat/phase-4-mesh-pro-extras`) are complete and verified across 33 desktop/phone views (`konnext` + `--portable` CLI mode), `crates/konnextd` full-KVM daemon, mobile/TV Slint apps, Android/iOS bridges, and 4-tier CI.
+Next: Phase 5 (`feat/phase-5-release-distribution`) release distribution; see [docs/plan.md](docs/plan.md).

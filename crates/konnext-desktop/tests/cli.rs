@@ -153,10 +153,10 @@ async fn cli_send_delivers_canonical_paths_over_ipc_socket_without_shell() {
 }
 
 #[test]
-fn portable_mode_cli_flag_exe_stem_marker_and_config_dir_override() {
+fn portable_mode_cli_flag_and_exe_stem_variants() {
     use konnext_desktop::cli_send::{
-        CliCommand, PORTABLE_DATA_DIR_NAME, PORTABLE_MARKER_FILENAME, PortableSource,
-        parse_cli_args, resolve_launch_config_dir, resolve_launch_config_resolution,
+        CliCommand, PORTABLE_DATA_DIR_NAME, PortableSource, parse_cli_args,
+        resolve_launch_config_dir, resolve_launch_config_resolution,
     };
 
     let gui_portable = parse_cli_args(["--portable", "--port", "47955"]).expect("parse --portable");
@@ -214,6 +214,61 @@ fn portable_mode_cli_flag_exe_stem_marker_and_config_dir_override() {
         Some(PortableSource::ExecutableStem)
     );
     assert_eq!(by_stem.config_dir, dir.path().join(PORTABLE_DATA_DIR_NAME));
+
+    for stem_name in [
+        "konnext-portable-windows-x86_64.exe",
+        "konnext-portable (1).exe",
+        "KONNEXT-PORTABLE-WINDOWS-ARM64.EXE",
+    ] {
+        let exe = dir.path().join(stem_name);
+        let res = resolve_launch_config_resolution(
+            &exe,
+            None,
+            false,
+            dir.path().join("fallback-default"),
+        );
+        assert!(
+            res.portable_active,
+            "{stem_name} should activate portable mode"
+        );
+        assert_eq!(
+            res.portable_source,
+            Some(PortableSource::ExecutableStem),
+            "{stem_name} should trigger ExecutableStem"
+        );
+        assert_eq!(res.config_dir, dir.path().join(PORTABLE_DATA_DIR_NAME));
+    }
+
+    for non_stem_name in [
+        "konnext.exe",
+        "konnext-portables.exe",
+        "konnextportable.exe",
+    ] {
+        let exe = dir.path().join(non_stem_name);
+        let res = resolve_launch_config_resolution(
+            &exe,
+            None,
+            false,
+            dir.path().join("fallback-default"),
+        );
+        assert!(
+            !res.portable_active,
+            "{non_stem_name} must not activate portable mode"
+        );
+        assert_eq!(res.portable_source, None);
+    }
+}
+
+#[test]
+fn portable_marker_and_config_dir_override() {
+    use konnext_desktop::cli_send::{
+        PORTABLE_DATA_DIR_NAME, PORTABLE_MARKER_FILENAME, PortableSource,
+        resolve_launch_config_dir, resolve_launch_config_resolution,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let standard_exe = dir.path().join("konnext.exe");
+    let portable_exe = dir.path().join("konnext-portable.exe");
 
     // 3) Sibling konnext-portable.marker activates portable mode
     let marker_dir = tempfile::tempdir().unwrap();

@@ -332,6 +332,7 @@ pub struct QuicPeerSession {
     send: Mutex<SendStream>,
     recv: Mutex<RecvStream>,
     info: PeerSessionInfo,
+    peer_cert_der: Option<Vec<u8>>,
 }
 
 impl QuicPeerSession {
@@ -342,6 +343,7 @@ impl QuicPeerSession {
         recv: RecvStream,
         peer_fingerprint: CertFingerprint,
     ) -> Self {
+        let peer_cert_der = extract_peer_cert_der(&conn).ok();
         let info = PeerSessionInfo {
             peer_fingerprint,
             remote_addr: conn.remote_address(),
@@ -351,6 +353,7 @@ impl QuicPeerSession {
             send: Mutex::new(send),
             recv: Mutex::new(recv),
             info,
+            peer_cert_der,
         }
     }
 
@@ -368,6 +371,10 @@ impl QuicPeerSession {
 impl PeerTransport for QuicPeerSession {
     fn info(&self) -> &PeerSessionInfo {
         &self.info
+    }
+
+    fn peer_cert_der(&self) -> Option<&[u8]> {
+        self.peer_cert_der.as_deref()
     }
 
     async fn send_control(&self, envelope: &Envelope) -> Result<(), ProtoError> {
@@ -471,7 +478,7 @@ fn default_transport_config() -> TransportConfig {
     t
 }
 
-fn peer_cert_fingerprint(conn: &Connection) -> Result<CertFingerprint, NetError> {
+fn extract_peer_cert_der(conn: &Connection) -> Result<Vec<u8>, NetError> {
     let identity = conn
         .peer_identity()
         .ok_or_else(|| NetError::Tls("peer presented no certificate".into()))?;
@@ -481,7 +488,11 @@ fn peer_cert_fingerprint(conn: &Connection) -> Result<CertFingerprint, NetError>
     let first = certs
         .first()
         .ok_or_else(|| NetError::Tls("empty peer certificate chain".into()))?;
-    Ok(CertFingerprint::from_der(first.as_ref()))
+    Ok(first.as_ref().to_vec())
+}
+
+fn peer_cert_fingerprint(conn: &Connection) -> Result<CertFingerprint, NetError> {
+    Ok(CertFingerprint::from_der(&extract_peer_cert_der(conn)?))
 }
 
 async fn write_envelope(send: &mut SendStream, env: &Envelope) -> Result<(), NetError> {

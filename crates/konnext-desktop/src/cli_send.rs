@@ -60,10 +60,14 @@ pub fn detect_portable_source(exe_path: &Path, portable_flag: bool) -> Option<Po
     if portable_flag {
         return Some(PortableSource::CliFlag);
     }
-    if let Some(stem) = exe_path.file_stem().and_then(|s| s.to_str())
-        && stem.to_ascii_lowercase().ends_with("-portable")
-    {
-        return Some(PortableSource::ExecutableStem);
+    if let Some(stem) = exe_path.file_stem().and_then(|s| s.to_str()) {
+        let lower = stem.to_ascii_lowercase();
+        if lower.ends_with("-portable")
+            || lower.contains("-portable-")
+            || lower.contains("-portable ")
+        {
+            return Some(PortableSource::ExecutableStem);
+        }
     }
     if exe_dir_or_dot(exe_path)
         .join(PORTABLE_MARKER_FILENAME)

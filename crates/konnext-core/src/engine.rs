@@ -14,6 +14,7 @@ use konnext_net::quic::{KonnextEndpoint, LocalDeviceMeta, QuicPeerSession};
 use konnext_net::wifi_direct::WifiDirectTransport;
 use konnext_platform::display_kvm::{MonitorInfo, enumerate_monitors};
 use konnext_platform::keystore::IdentityKeystore;
+use konnext_platform::rezume_os::WindowChooserEntry;
 use konnext_platform::video_codec::negotiate_stream_codec;
 use konnext_proto::desktop_deep::{
     DebugTelemetrySnapshot, EdgeDragTransfer, MediaKeyAction, NotificationActionInvoke,
@@ -38,6 +39,13 @@ use konnext_proto::mobile::{
 };
 use konnext_proto::offnet::TransportKind;
 use konnext_proto::pairing::{PairQrPayload, generate_sas_code};
+use konnext_proto::phase4::{
+    AirPlayReceiverStatus, BiometricModality, BiometricUnlockChallenge, DaemonMode,
+    DeckActionInvoke, DeckPreset, DeckTelemetrySnapshot, IpaProvisionStatus, IphoneUsbSessionOffer,
+    MeshClipboardRelay, MeshManagerApproval, MeshNotificationRelay, MeshScreenPlacement,
+    MeshShareCell, MeshTopologyUpdate, ProximityLockSignal, ReZumeDecision, ReZumeOffer,
+    SmbShareOffer,
+};
 use konnext_proto::screen::{
     AnnotationAction, AppWindowInfo, MoveWindowCommand, ScreenStreamStart, VirtualDisplayConfig,
 };
@@ -57,6 +65,7 @@ use crate::debug_diag::{
 use crate::drive::{DriveFolderSummary, DriveManager};
 use crate::drop_room::{DropItem, DropRoom};
 use crate::engine_phase2::{DriveOp, EnginePhase2, LocalDisplayOp};
+use crate::engine_phase4::{EnginePhase4, Phase4Ctx, Phase4InternalEvent};
 use crate::error::CoreError;
 use crate::kvm::{
     DatagramSequenceFilter, LayoutMap, ModifierGuard, MonitorRect, PeerDockPlacement,
@@ -73,6 +82,7 @@ use crate::phone_modules::{
     CallMediaDriver, DefaultCallMediaDriver, DefaultPhoneNetDriver, DefaultUsbAdbDriver,
     PhoneManager, PhoneNetDriver, UsbAdbDriver,
 };
+use crate::phone_unlock::ProximityLockConfig;
 use crate::screen_apps::ReceivedFrame;
 use crate::shelf::{
     OfferDisposition, PendingFileOffer, TransferRecord, TransferStatus, evaluate_incoming_offer,
@@ -111,6 +121,11 @@ impl PeerSession {
     #[must_use]
     pub fn info(&self) -> &PeerSessionInfo {
         delegate_transport!(self, s => s.info())
+    }
+
+    #[must_use]
+    pub fn peer_cert_der(&self) -> Option<&[u8]> {
+        delegate_transport!(self, s => s.peer_cert_der())
     }
 
     #[must_use]
@@ -514,6 +529,145 @@ pub enum EngineCommand {
         peer_fp: CertFingerprint,
         enabled: bool,
     },
+    // Phase 4: Mesh, Deck, ReZume, Login/Daemon, Phone Unlock, AirPlay & SMB, Konnext iPhone
+    SendMeshClipboardRelay {
+        text: String,
+    },
+    SendMeshNotificationRelay {
+        id: Uuid,
+        app_name: String,
+        title: String,
+        body: String,
+    },
+    UpdateMeshPeerStreams {
+        screen: bool,
+        audio: bool,
+        camera: bool,
+    },
+    UpdateMeshPlacements {
+        placements: Vec<MeshScreenPlacement>,
+    },
+    SetMeshShareCell {
+        cell: MeshShareCell,
+    },
+    BroadcastMeshTopology,
+    ApproveMeshManager {
+        peer_fp: CertFingerprint,
+        cert_der: Option<Vec<u8>>,
+    },
+    RevokeMeshManager {
+        peer_fp: CertFingerprint,
+    },
+    SendMeshManagerApproval {
+        to_peer: CertFingerprint,
+        target_fp: CertFingerprint,
+        approved_caps: CapabilitySet,
+        approved: bool,
+    },
+    SetWolDestinationIp {
+        ip: Option<IpAddr>,
+    },
+    SendWakeOnLan {
+        peer_fp: Option<CertFingerprint>,
+        mac: String,
+        target_name: String,
+        port: u16,
+        destination: Option<SocketAddr>,
+    },
+    SetAcrossDevicesNotifications {
+        enabled: bool,
+    },
+    SelectDeckPreset {
+        preset: DeckPreset,
+    },
+    InvokeDeckAction {
+        peer_fp: Option<CertFingerprint>,
+        action: DeckActionInvoke,
+    },
+    CheckDeckGithubCi {
+        repo_slug: String,
+    },
+    ToggleDeckObs {
+        addr: String,
+        password: Option<String>,
+        connect: bool,
+    },
+    DeckObsControl {
+        scene_or_action: String,
+    },
+    SendReZumeOffer {
+        peer_fp: CertFingerprint,
+        offer: ReZumeOffer,
+    },
+    StartReZumeLiveEditHost {
+        peer_fp: Option<CertFingerprint>,
+        root_dir: PathBuf,
+        doc_path: String,
+        app_name: String,
+        title: String,
+    },
+    StopReZumeLiveEditHost {
+        offer_id: Option<Uuid>,
+    },
+    RespondReZumeOffer {
+        peer_fp: CertFingerprint,
+        offer_id: Uuid,
+        accepted: bool,
+        selected_window_id: Option<u64>,
+        reason: Option<String>,
+    },
+    RefreshReZumeCandidates,
+    SetDaemonMode {
+        mode: DaemonMode,
+    },
+    ProbeDaemonStatus,
+    ConfigureProximityLock {
+        config: ProximityLockConfig,
+    },
+    RecordProximityRssi {
+        peer_fp: CertFingerprint,
+        rssi_dbm: i16,
+    },
+    SendBiometricUnlockChallenge {
+        peer_fp: CertFingerprint,
+        ttl_ms: u64,
+        reason: String,
+    },
+    RespondBiometricUnlockChallenge {
+        peer_fp: CertFingerprint,
+        challenge: BiometricUnlockChallenge,
+        modality: BiometricModality,
+        approved: bool,
+    },
+    StartAirPlayReceiver {
+        receiver_name: String,
+        pin: Option<String>,
+        bind: Option<IpAddr>,
+        airplay_port: u16,
+        raop_port: u16,
+        advertise_mdns: bool,
+    },
+    StopAirPlayReceiver,
+    SetAirPlayPin {
+        pin: Option<String>,
+    },
+    StartSmbShare {
+        share_root: PathBuf,
+        share_name: String,
+        username: String,
+        password: Option<String>,
+        read_only: bool,
+        bind: Option<IpAddr>,
+        port: u16,
+        announce_to_peer: Option<CertFingerprint>,
+    },
+    StopSmbShare,
+    ProbeIphoneUsb,
+    SignIphoneIpa {
+        bundle_id: String,
+        app_name: String,
+        auto_refresh: bool,
+    },
     BroadcastDiscovery,
     Shutdown,
 }
@@ -709,6 +863,117 @@ pub enum EngineEvent {
         peer_fp: CertFingerprint,
         revoked_caps: CapabilitySet,
     },
+    // Phase 4: Mesh, Deck, ReZume, Login/Daemon, Phone Unlock, AirPlay & SMB, Konnext iPhone
+    MeshTopologyUpdated {
+        update: MeshTopologyUpdate,
+        peer_count: usize,
+        placements: Vec<MeshScreenPlacement>,
+        share_matrix: Vec<MeshShareCell>,
+    },
+    MeshClipboardRelayed {
+        from_peer: CertFingerprint,
+        relay: MeshClipboardRelay,
+    },
+    MeshNotificationRelayed {
+        from_peer: CertFingerprint,
+        relay: MeshNotificationRelay,
+    },
+    MeshDedupStatsUpdated {
+        accepted: u64,
+        suppressed: u64,
+    },
+    MeshManagerAclUpdated {
+        approved_managers: Vec<CertFingerprint>,
+    },
+    MeshManagerApprovalReceived {
+        from_peer: CertFingerprint,
+        approval: MeshManagerApproval,
+    },
+    WakeOnLanDispatched {
+        from_peer: Option<CertFingerprint>,
+        target_name: String,
+        bytes_sent: usize,
+    },
+    DeckTelemetryUpdated {
+        snapshot: DeckTelemetrySnapshot,
+    },
+    DeckActionReceived {
+        from_peer: CertFingerprint,
+        action: DeckActionInvoke,
+    },
+    ReZumeOfferReceived {
+        from_peer: CertFingerprint,
+        offer: ReZumeOffer,
+        https_warning: bool,
+    },
+    ReZumeDecisionReceived {
+        from_peer: CertFingerprint,
+        decision: ReZumeDecision,
+    },
+    ReZumeLiveEditStarted {
+        offer: ReZumeOffer,
+    },
+    ReZumeLiveEditStopped {
+        offer_id: Option<Uuid>,
+    },
+    ReZumeCandidatesUpdated {
+        windows: Vec<WindowChooserEntry>,
+    },
+    DaemonStatusUpdated {
+        mode: DaemonMode,
+        socket_ready: bool,
+        ipc_reachable: bool,
+        detail: String,
+    },
+    ProximityLockUpdated {
+        peer_fp: CertFingerprint,
+        signal: ProximityLockSignal,
+        locked: bool,
+    },
+    BiometricChallengeIssued {
+        peer_fp: CertFingerprint,
+        challenge: BiometricUnlockChallenge,
+    },
+    BiometricChallengeReceived {
+        from_peer: CertFingerprint,
+        challenge: BiometricUnlockChallenge,
+    },
+    BiometricUnlockVerified {
+        peer_fp: CertFingerprint,
+        challenge_id: Uuid,
+        modality: BiometricModality,
+    },
+    BiometricUnlockRejected {
+        peer_fp: CertFingerprint,
+        challenge_id: Uuid,
+        reason: String,
+    },
+    AirPlayStatusUpdated {
+        status: AirPlayReceiverStatus,
+    },
+    SmbShareStatusUpdated {
+        offer: Option<SmbShareOffer>,
+        addr: Option<SocketAddr>,
+    },
+    RemoteSmbShareOfferReceived {
+        from_peer: CertFingerprint,
+        offer: SmbShareOffer,
+    },
+    RemoteAirPlayStatusReceived {
+        from_peer: CertFingerprint,
+        status: AirPlayReceiverStatus,
+    },
+    RemoteIphoneUsbOfferReceived {
+        from_peer: CertFingerprint,
+        offer: IphoneUsbSessionOffer,
+    },
+    IphoneUsbDevicesUpdated {
+        usbmux_ready: bool,
+        devices: Vec<IphoneUsbSessionOffer>,
+    },
+    IpaProvisionStatusUpdated {
+        status: IpaProvisionStatus,
+    },
     EnginesStatusUpdated(EnginesStatus),
     Notice(String),
     Error(String),
@@ -745,6 +1010,7 @@ pub(crate) enum InternalEvent {
         peer_fp: CertFingerprint,
         result: Result<(), String>,
     },
+    Phase4(Phase4InternalEvent),
 }
 
 struct PendingOutgoing {
@@ -783,8 +1049,25 @@ struct EngineRuntime {
     discovered_os: HashMap<CertFingerprint, PeerOs>,
     phase2: EnginePhase2,
     phone: PhoneManager,
+    phase4: EnginePhase4,
     ev_tx: mpsc::UnboundedSender<EngineEvent>,
     int_tx: mpsc::UnboundedSender<InternalEvent>,
+}
+
+macro_rules! phase4_ctx {
+    ($self:expr) => {
+        Phase4Ctx {
+            identity: &$self.identity,
+            store: &mut $self.store,
+            clipboard: &mut $self.clipboard,
+            persistent_clipboard: &mut $self.persistent_clipboard,
+            drivers: &$self.drivers,
+            sessions: &$self.sessions,
+            ev_tx: &$self.ev_tx,
+            int_tx: &$self.int_tx,
+            host_dnd: $self.host_dnd,
+        }
+    };
 }
 
 pub struct KonnextEngine;
@@ -847,6 +1130,12 @@ impl KonnextEngine {
             )
             .await?;
 
+        let phase4 = EnginePhase4::new(
+            identity.fingerprint(),
+            &store.config,
+            &config_dir,
+            &store.peers(),
+        );
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
         let (int_tx, int_rx) = mpsc::unbounded_channel();
@@ -876,6 +1165,7 @@ impl KonnextEngine {
             discovered_os: HashMap::new(),
             phase2,
             phone,
+            phase4,
             ev_tx,
             int_tx,
         };
@@ -1097,6 +1387,7 @@ impl EngineRuntime {
                         }
                         Some(cmd) = cmd_rx.recv() => {
                             if matches!(cmd, EngineCommand::Shutdown) {
+                                self.phase4.shutdown_all().await;
                                 return;
                             }
                             if matches!(cmd, EngineCommand::CancelPairingHost) {
@@ -1123,6 +1414,7 @@ impl EngineRuntime {
                     }
                     Some(cmd) = cmd_rx.recv() => {
                         if matches!(cmd, EngineCommand::Shutdown) {
+                            self.phase4.shutdown_all().await;
                             return;
                         }
                         self.handle_command(cmd, &mut active_pairing).await;
@@ -1715,14 +2007,20 @@ impl EngineRuntime {
                 }
             }
             other => {
-                let mut ctx = crate::engine_phase3::PhoneDispatchCtx {
-                    store: &mut self.store,
-                    phone: &mut self.phone,
-                    drivers: &self.drivers,
-                    sessions: &self.sessions,
-                    ev_tx: &self.ev_tx,
+                let remaining = {
+                    let mut ctx4 = phase4_ctx!(self);
+                    self.phase4.handle_command(&mut ctx4, other).await
                 };
-                crate::engine_phase3::handle_command(&mut ctx, other).await;
+                if let Some(rem) = remaining {
+                    let mut ctx = crate::engine_phase3::PhoneDispatchCtx {
+                        store: &mut self.store,
+                        phone: &mut self.phone,
+                        drivers: &self.drivers,
+                        sessions: &self.sessions,
+                        ev_tx: &self.ev_tx,
+                    };
+                    crate::engine_phase3::handle_command(&mut ctx, rem).await;
+                }
             }
         }
     }
@@ -1762,6 +2060,7 @@ impl EngineRuntime {
     async fn teardown_disconnected_peer(&mut self, peer_fp: CertFingerprint) {
         self.sessions.remove(&peer_fp);
         self.phase2.on_peer_disconnected(peer_fp).await;
+        self.phase4.on_peer_disconnected(peer_fp);
         {
             let mut ctx = crate::engine_phase3::PhoneDispatchCtx {
                 store: &mut self.store,
@@ -1778,6 +2077,7 @@ impl EngineRuntime {
 
     async fn forget_peer(&mut self, peer_fp: CertFingerprint) {
         self.teardown_disconnected_peer(peer_fp).await;
+        self.phase4.on_peer_forgotten(peer_fp);
         self.store.remove_peer(&peer_fp);
         if let Ok(mut pins) = self.pinned_peers.write() {
             pins.remove(&peer_fp);
@@ -1847,6 +2147,9 @@ impl EngineRuntime {
             };
             crate::engine_phase3::on_caps_updated(&mut ctx, peer_fp, prev_caps, caps).await;
         }
+        self.phase4
+            .on_caps_updated(&self.store.peers(), peer_fp, prev_caps, caps, &self.ev_tx)
+            .await;
         if let Some(sess) = self.sessions.get(&peer_fp) {
             let _ = sess
                 .send_control(&Envelope::CapabilityUpdate {
@@ -1943,9 +2246,26 @@ impl EngineRuntime {
         }
     }
 
-    async fn send_notification_envelope(&self, app_name: String, title: String, body: String) {
+    async fn send_notification_envelope(&mut self, app_name: String, title: String, body: String) {
+        let id = Uuid::new_v4();
+        if self.store.config.across_devices_notifications {
+            let mut ctx4 = phase4_ctx!(self);
+            let _ = self
+                .phase4
+                .handle_command(
+                    &mut ctx4,
+                    EngineCommand::SendMeshNotificationRelay {
+                        id,
+                        app_name,
+                        title,
+                        body,
+                    },
+                )
+                .await;
+            return;
+        }
         let env = Envelope::Notification {
-            id: Uuid::new_v4(),
+            id,
             app_name,
             title,
             body,
@@ -2100,6 +2420,10 @@ impl EngineRuntime {
                     self.trigger_drive_sync_peer(peer_fp);
                 }
             }
+            InternalEvent::Phase4(ev) => {
+                let mut ctx4 = phase4_ctx!(self);
+                self.phase4.handle_internal(&mut ctx4, ev);
+            }
         }
     }
 
@@ -2198,7 +2522,16 @@ impl EngineRuntime {
             };
             crate::engine_phase3::dispatch_inbound(&mut ctx, peer_fp, remaining).await
         };
-        let Some(rem) = after_phone else {
+        let Some(after_phone) = after_phone else {
+            return;
+        };
+        let after_phase4 = {
+            let mut ctx4 = phase4_ctx!(self);
+            self.phase4
+                .dispatch_inbound(&mut ctx4, peer_fp, after_phone)
+                .await
+        };
+        let Some(rem) = after_phase4 else {
             return;
         };
         let granted = self
@@ -2806,6 +3139,7 @@ impl EngineRuntime {
         };
         self.store.upsert_peer(peer.clone());
         let _ = self.store.save();
+        self.phase4.sync_store_peers(&self.store.peers());
         let _ = self.ev_tx.send(EngineEvent::PeerPaired(peer));
         let _ = self
             .ev_tx

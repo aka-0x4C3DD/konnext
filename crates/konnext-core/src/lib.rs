@@ -9,6 +9,7 @@ pub mod drop_room;
 pub mod engine;
 mod engine_phase2;
 mod engine_phase3;
+pub mod engine_phase4;
 pub mod error;
 pub mod i18n;
 pub mod kvm;

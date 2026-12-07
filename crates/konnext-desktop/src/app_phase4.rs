@@ -1,23 +1,25 @@
 //! Phase 4 desktop UI state, validation, localization helpers, and view routing.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use iced::widget::{Space, column, row, text};
 use iced::{Alignment, Element, Fill, Task};
-use konnext_core::engine::{EngineCommand, EngineSnapshot};
+use konnext_core::engine::{EngineCommand, EngineEvent, EngineSnapshot};
 use konnext_core::i18n::{Locale, TextKey, t};
+use konnext_core::phone_unlock::ProximityLockConfig;
 use konnext_proto::Capability;
 use konnext_proto::identity::CertFingerprint;
 use konnext_proto::message::ScreenEdge;
 use konnext_proto::phase4::{
     AirPlayReceiverStatus, BiometricModality, BiometricUnlockChallenge, DaemonMode,
-    DeckLayoutSpace, DeckPreset, DeckTelemetrySnapshot, DeckTileKind, DeckTileLook, DeckTileSpec,
-    IpaProvisionStatus, IphoneUsbSessionOffer, MAX_BIOMETRIC_CHALLENGE_TTL_MS, MAX_MESH_PEERS,
-    MeshManagerApproval, MeshScreenPlacement, MeshShareCell, ProximityLockSignal, ReZumeDecision,
-    ReZumeKind, ReZumeOffer, SmbShareOffer, WakeOnLanCommand,
+    DeckActionInvoke, DeckLayoutSpace, DeckPreset, DeckTelemetrySnapshot, DeckTileKind,
+    DeckTileLook, DeckTileSpec, IpaProvisionStatus, IphoneUsbSessionOffer,
+    MAX_BIOMETRIC_CHALLENGE_TTL_MS, MAX_MESH_PEERS, MeshManagerApproval, MeshScreenPlacement,
+    MeshShareCell, ProximityLockSignal, ReZumeDecision, ReZumeKind, ReZumeOffer, SmbShareOffer,
+    WakeOnLanCommand,
 };
 use konnext_proto::screen::AppWindowInfo;
 use uuid::Uuid;
@@ -299,6 +301,7 @@ pub struct Phase4DesktopState {
     pub selected_rezume_window_id: Option<u64>,
     pub rezume_url_draft: String,
     pub rezume_decisions: Vec<ReZumeDecision>,
+    pub rezume_offer_peers: HashMap<Uuid, CertFingerprint>,
 
     // Login & Admin
     pub daemon_socket_path: PathBuf,
@@ -403,6 +406,7 @@ impl Phase4DesktopState {
             selected_rezume_window_id: None,
             rezume_url_draft: "https://github.com/aka-0x4C3DD/konnext".to_string(),
             rezume_decisions: Vec::new(),
+            rezume_offer_peers: HashMap::new(),
             daemon_socket_path,
             daemon_socket_ready,
             portable_status,
@@ -551,6 +555,7 @@ impl Phase4DesktopState {
             .field("selected_rezume_window_id", &self.selected_rezume_window_id)
             .field("rezume_url_draft", &self.rezume_url_draft)
             .field("rezume_decisions", &self.rezume_decisions)
+            .field("rezume_offer_peers", &self.rezume_offer_peers)
             .field("daemon_socket_path", &self.daemon_socket_path)
             .field("daemon_socket_ready", &self.daemon_socket_ready)
             .field("portable_status", &self.portable_status)
@@ -634,6 +639,7 @@ impl fmt::Debug for Phase4DesktopState {
             selected_rezume_window_id: _,
             rezume_url_draft: _,
             rezume_decisions: _,
+            rezume_offer_peers: _,
             daemon_socket_path: _,
             daemon_socket_ready: _,
             portable_status: _,
@@ -1128,11 +1134,15 @@ pub fn update_phase4(app: &mut KonnextApp, msg: Phase4Msg) -> Task<Message> {
             app.phase4.daemon_mode = mode;
             app.config.daemon_mode = mode;
             clear_error_for(app, Page::LoginAdmin);
+            let _ = app.engine.send(EngineCommand::SetDaemonMode { mode });
             true
         }
         Phase4Msg::ToggleAcrossDevicesNotifs(on) => {
             app.phase4.across_devices_notifications = on;
             app.config.across_devices_notifications = on;
+            let _ = app
+                .engine
+                .send(EngineCommand::SetAcrossDevicesNotifications { enabled: on });
             true
         }
         Phase4Msg::ToggleProximityLock(on) => {
@@ -1143,6 +1153,7 @@ pub fn update_phase4(app: &mut KonnextApp, msg: Phase4Msg) -> Task<Message> {
             } else {
                 ProximityState::Disabled
             };
+            send_proximity_config(app);
             true
         }
         Phase4Msg::ToggleBiometricUnlock(on) => {
@@ -1152,18 +1163,11 @@ pub fn update_phase4(app: &mut KonnextApp, msg: Phase4Msg) -> Task<Message> {
             true
         }
         Phase4Msg::ToggleAirPlayReceiver(on) => {
-            app.phase4.airplay_receiver_enabled = on;
-            app.config.airplay_receiver_enabled = on;
-            app.phase4.airplay_status.active = on;
-            if !on {
-                app.phase4.airplay_status.mirroring_active = false;
-            }
+            toggle_airplay_receiver(app, on);
             true
         }
         Phase4Msg::ToggleSmbShare(on) => {
-            app.phase4.smb_share_enabled = on;
-            app.config.smb_share_enabled = on;
-            app.phase4.smb_offer.active = on;
+            toggle_smb_share(app, on);
             true
         }
         Phase4Msg::ToggleIpaAutoRefresh(on) => {
@@ -1178,6 +1182,7 @@ pub fn update_phase4(app: &mut KonnextApp, msg: Phase4Msg) -> Task<Message> {
             if let Some(space) = app.phase4.deck_spaces.iter().find(|s| s.preset == preset) {
                 app.phase4.active_deck_space_id = space.space_id;
             }
+            let _ = app.engine.send(EngineCommand::SelectDeckPreset { preset });
             false
         }
         Phase4Msg::DismissError => {
@@ -1189,8 +1194,10 @@ pub fn update_phase4(app: &mut KonnextApp, msg: Phase4Msg) -> Task<Message> {
             app.phase4.loading_page = None;
             if page == Page::LoginAdmin {
                 refresh_daemon_readiness(app);
+                let _ = app.engine.send(EngineCommand::ProbeDaemonStatus);
             } else if page == Page::KonnextIphone {
                 app.phase4.usbmux_socket_ready = probe_usbmux_ready();
+                let _ = app.engine.send(EngineCommand::ProbeIphoneUsb);
             }
             false
         }
@@ -1200,6 +1207,72 @@ pub fn update_phase4(app: &mut KonnextApp, msg: Phase4Msg) -> Task<Message> {
         save_app_config(app);
     }
     Task::none()
+}
+
+fn first_private_ipv4(ips: &[std::net::IpAddr]) -> Option<std::net::IpAddr> {
+    ips.iter()
+        .copied()
+        .find(|ip| ip.is_ipv4() && konnext_net::net_guard::is_private_or_tailscale_ip(*ip))
+}
+
+fn toggle_airplay_receiver(app: &mut KonnextApp, on: bool) {
+    app.phase4.airplay_receiver_enabled = on;
+    app.config.airplay_receiver_enabled = on;
+    app.phase4.airplay_status.active = on;
+    if on {
+        let pin = (app.phase4.airplay_pin_required && !app.phase4.airplay_pin_draft.is_empty())
+            .then(|| app.phase4.airplay_pin_draft.as_str().to_string());
+        let _ = app.engine.send(EngineCommand::StartAirPlayReceiver {
+            receiver_name: app.phase4.airplay_status.receiver_name.clone(),
+            pin,
+            bind: first_private_ipv4(&app.lan_ips),
+            airplay_port: 0,
+            raop_port: 0,
+            advertise_mdns: true,
+        });
+    } else {
+        app.phase4.airplay_status.mirroring_active = false;
+        let _ = app.engine.send(EngineCommand::StopAirPlayReceiver);
+    }
+}
+
+fn toggle_smb_share(app: &mut KonnextApp, on: bool) {
+    app.phase4.smb_share_enabled = on;
+    app.config.smb_share_enabled = on;
+    app.phase4.smb_offer.active = on;
+    if on {
+        let _ = std::fs::create_dir_all(&app.config.receive_dir);
+        let password = (!app.phase4.smb_password.is_empty())
+            .then(|| app.phase4.smb_password.as_str().to_string());
+        let announce_to_peer = app
+            .active_peer()
+            .filter(|p| app.connected.contains(&p.fingerprint))
+            .map(|p| p.fingerprint);
+        let _ = app.engine.send(EngineCommand::StartSmbShare {
+            share_root: app.config.receive_dir.clone(),
+            share_name: app.phase4.smb_offer.share_name.clone(),
+            username: app.phase4.smb_offer.username.clone(),
+            password,
+            read_only: app.phase4.smb_offer.read_only,
+            bind: first_private_ipv4(&app.lan_ips),
+            port: 0,
+            announce_to_peer,
+        });
+    } else {
+        let _ = app.engine.send(EngineCommand::StopSmbShare);
+    }
+}
+
+fn send_proximity_config(app: &KonnextApp) {
+    let config = ProximityLockConfig {
+        enabled: app.phase4.proximity_lock_enabled,
+        threshold_dbm: app.phase4.proximity_rssi_threshold_dbm.clamp(-127, 0),
+        grace_secs: app.phase4.proximity_grace_secs.clamp(1, 300),
+        ..ProximityLockConfig::default()
+    };
+    let _ = app
+        .engine
+        .send(EngineCommand::ConfigureProximityLock { config });
 }
 
 fn update_phase4_sections(app: &mut KonnextApp, msg: Phase4Msg) -> Task<Message> {
@@ -1248,6 +1321,7 @@ fn update_phase4_sections(app: &mut KonnextApp, msg: Phase4Msg) -> Task<Message>
 
         Phase4Msg::ProbeDaemonStatus => {
             refresh_daemon_readiness(app);
+            let _ = app.engine.send(EngineCommand::ProbeDaemonStatus);
         }
 
         Phase4Msg::SetProximityThresholdDbm(_)
@@ -1284,18 +1358,45 @@ fn update_mesh(app: &mut KonnextApp, msg: Phase4Msg) {
         Phase4Msg::SelectMeshPeer(fp) => {
             app.phase4.mesh_selected_peer = Some(fp);
         }
-        Phase4Msg::SetMeshPeerEdge { peer_fp, edge } => set_mesh_peer_edge(app, peer_fp, edge),
+        Phase4Msg::SetMeshPeerEdge { peer_fp, edge } => {
+            set_mesh_peer_edge(app, peer_fp, edge);
+            let _ = app.engine.send(EngineCommand::UpdateMeshPlacements {
+                placements: app.phase4.mesh_placements.clone(),
+            });
+            let _ = app.engine.send(EngineCommand::BroadcastMeshTopology);
+        }
         Phase4Msg::RemoveMeshPeerPlacement(peer_fp) => {
             app.phase4.mesh_placements.retain(|p| p.peer_fp != peer_fp);
+            let _ = app.engine.send(EngineCommand::UpdateMeshPlacements {
+                placements: app.phase4.mesh_placements.clone(),
+            });
+            let _ = app.engine.send(EngineCommand::BroadcastMeshTopology);
         }
         Phase4Msg::ToggleMeshShareStream { target_fp, kind } => {
             toggle_mesh_share_stream(app, target_fp, kind);
+            if let Some(cell) = app
+                .phase4
+                .mesh_share_cells
+                .iter()
+                .find(|c| c.target_fp == target_fp)
+                .copied()
+            {
+                let _ = app.engine.send(EngineCommand::SetMeshShareCell { cell });
+                let _ = app.engine.send(EngineCommand::BroadcastMeshTopology);
+            }
         }
         Phase4Msg::ToggleMeshManager { peer_fp, approved } => {
             if approved {
                 app.phase4.mesh_managers.insert(peer_fp);
+                let _ = app.engine.send(EngineCommand::ApproveMeshManager {
+                    peer_fp,
+                    cert_der: None,
+                });
             } else {
                 app.phase4.mesh_managers.remove(&peer_fp);
+                let _ = app
+                    .engine
+                    .send(EngineCommand::RevokeMeshManager { peer_fp });
             }
             set_notice(
                 app,
@@ -1320,6 +1421,10 @@ fn update_mesh(app: &mut KonnextApp, msg: Phase4Msg) {
                 let item = app.phase4.mesh_pending_approvals.remove(pos);
                 if approved {
                     app.phase4.mesh_managers.insert(item.manager_fp);
+                    let _ = app.engine.send(EngineCommand::ApproveMeshManager {
+                        peer_fp: item.manager_fp,
+                        cert_der: None,
+                    });
                 }
             }
         }
@@ -1460,6 +1565,19 @@ fn send_wol_from_ui(app: &mut KonnextApp) {
 
     clear_error_for(app, Page::MultiDevice);
     app.phase4.wol_packets_sent = app.phase4.wol_packets_sent.saturating_add(1);
+    let target_peer = app
+        .active_peer()
+        .filter(|p| {
+            p.granted_caps.contains(Capability::Power) && app.connected.contains(&p.fingerprint)
+        })
+        .map(|p| p.fingerprint);
+    let _ = app.engine.send(EngineCommand::SendWakeOnLan {
+        peer_fp: target_peer,
+        mac: app.phase4.wol_mac_draft.trim().to_string(),
+        target_name: cmd.target_name,
+        port,
+        destination: None,
+    });
     set_notice(
         app,
         Page::MultiDevice,
@@ -1494,6 +1612,9 @@ fn update_deck(app: &mut KonnextApp, msg: Phase4Msg) {
                 app.phase4.active_deck_space_id = id;
                 app.phase4.active_deck_preset = space.preset;
                 app.phase4.deck_telemetry.preset = space.preset;
+                let _ = app.engine.send(EngineCommand::SelectDeckPreset {
+                    preset: space.preset,
+                });
                 set_notice(
                     app,
                     Page::Deck,
@@ -1514,16 +1635,24 @@ fn update_deck(app: &mut KonnextApp, msg: Phase4Msg) {
             app.phase4.deck_look.columns = v.clamp(1, 8);
         }
         Phase4Msg::InvokeDeckTile(tile_id) => {
-            let label = app
+            let found = app
                 .phase4
                 .deck_spaces
                 .iter()
                 .flat_map(|s| s.tiles.iter())
                 .find(|t| t.tile_id == tile_id)
-                .map(|t| t.label.clone());
-            if let Some(lbl) = label {
+                .map(|t| (t.label.clone(), t.preset, t.kind.clone()));
+            if let Some((lbl, preset, kind)) = found {
                 app.phase4.deck_invoke_count = app.phase4.deck_invoke_count.saturating_add(1);
                 app.phase4.last_invoked_tile_label = Some(lbl.clone());
+                let _ = app.engine.send(EngineCommand::InvokeDeckAction {
+                    peer_fp: None,
+                    action: DeckActionInvoke {
+                        tile_id,
+                        preset,
+                        kind,
+                    },
+                });
                 set_notice(app, Page::Deck, format!("Triggered tile: {lbl}"));
             }
         }
@@ -1579,6 +1708,9 @@ fn update_deck_telemetry_and_obs(app: &mut KonnextApp, msg: Phase4Msg) {
             if is_valid_github_repo_slug(&slug) {
                 clear_error_for(app, Page::Deck);
                 app.phase4.deck_telemetry.ci_status = format!("Passing ({slug})");
+                let _ = app
+                    .engine
+                    .send(EngineCommand::CheckDeckGithubCi { repo_slug: slug });
             } else {
                 set_error(
                     app,
@@ -1605,11 +1737,21 @@ fn update_deck_telemetry_and_obs(app: &mut KonnextApp, msg: Phase4Msg) {
                     app.phase4.deck_telemetry.obs_streaming = false;
                     app.phase4.obs_recording = false;
                 }
+                let password = (!app.phase4.obs_password.is_empty())
+                    .then(|| app.phase4.obs_password.as_str().to_string());
+                let _ = app.engine.send(EngineCommand::ToggleDeckObs {
+                    addr: app.phase4.obs_host_draft.trim().to_string(),
+                    password,
+                    connect: next,
+                });
             }
         }
         Phase4Msg::ToggleObsStream => {
             if app.phase4.deck_telemetry.obs_connected {
                 app.phase4.deck_telemetry.obs_streaming = !app.phase4.deck_telemetry.obs_streaming;
+                let _ = app.engine.send(EngineCommand::DeckObsControl {
+                    scene_or_action: "ToggleStream".to_string(),
+                });
             } else {
                 set_error(
                     app,
@@ -1621,6 +1763,9 @@ fn update_deck_telemetry_and_obs(app: &mut KonnextApp, msg: Phase4Msg) {
         Phase4Msg::ToggleObsRecord => {
             if app.phase4.deck_telemetry.obs_connected {
                 app.phase4.obs_recording = !app.phase4.obs_recording;
+                let _ = app.engine.send(EngineCommand::DeckObsControl {
+                    scene_or_action: "ToggleRecord".to_string(),
+                });
             } else {
                 set_error(
                     app,
@@ -1630,7 +1775,12 @@ fn update_deck_telemetry_and_obs(app: &mut KonnextApp, msg: Phase4Msg) {
             }
         }
         Phase4Msg::SelectObsScene(scene) => {
-            app.phase4.obs_active_scene = scene;
+            app.phase4.obs_active_scene.clone_from(&scene);
+            if app.phase4.deck_telemetry.obs_connected {
+                let _ = app.engine.send(EngineCommand::DeckObsControl {
+                    scene_or_action: format!("scene:{scene}"),
+                });
+            }
         }
         _ => {}
     }
@@ -1655,6 +1805,20 @@ fn update_rezume(app: &mut KonnextApp, msg: Phase4Msg) {
                 app.phase4.selected_rezume_offer =
                     app.phase4.rezume_offers.first().map(|o| o.offer_id);
             }
+            let target_peer = app.phase4.rezume_offer_peers.remove(&offer_id).or_else(|| {
+                app.active_peer()
+                    .filter(|p| app.connected.contains(&p.fingerprint))
+                    .map(|p| p.fingerprint)
+            });
+            if let Some(peer_fp) = target_peer {
+                let _ = app.engine.send(EngineCommand::RespondReZumeOffer {
+                    peer_fp,
+                    offer_id,
+                    accepted,
+                    selected_window_id: app.phase4.selected_rezume_window_id,
+                    reason: None,
+                });
+            }
             set_notice(
                 app,
                 Page::ReZume,
@@ -1667,6 +1831,11 @@ fn update_rezume(app: &mut KonnextApp, msg: Phase4Msg) {
         }
         Phase4Msg::ToggleReZumeLiveEdit(on) => {
             app.phase4.rezume_live_edit_enabled = on;
+            if !on {
+                let _ = app
+                    .engine
+                    .send(EngineCommand::StopReZumeLiveEditHost { offer_id: None });
+            }
         }
         Phase4Msg::RotateReZumeToken => {
             let next_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
@@ -1688,6 +1857,7 @@ fn update_rezume(app: &mut KonnextApp, msg: Phase4Msg) {
                 app.phase4.selected_rezume_window_id =
                     app.phase4.rezume_windows.first().map(|w| w.window_id);
             }
+            let _ = app.engine.send(EngineCommand::RefreshReZumeCandidates);
             set_notice(
                 app,
                 Page::ReZume,
@@ -1699,34 +1869,47 @@ fn update_rezume(app: &mut KonnextApp, msg: Phase4Msg) {
             clear_error_for(app, Page::ReZume);
         }
         Phase4Msg::StageLocalReZumeOffer => {
-            let url = app.phase4.rezume_url_draft.trim().to_string();
-            let is_yt = url.to_ascii_lowercase().contains("youtube.com")
-                || url.to_ascii_lowercase().contains("youtu.be");
-            let offer = ReZumeOffer {
-                offer_id: Uuid::new_v4(),
-                kind: if is_yt {
-                    ReZumeKind::YouTubeVideo { position_secs: 90 }
-                } else {
-                    ReZumeKind::BrowserTab
-                },
-                app_name: "Browser".to_string(),
-                title: "Staged ReZume Handoff".to_string(),
-                url: Some(url),
-                doc_path: None,
-                live_edit_port: None,
-                live_edit_cert_fp: None,
-                live_edit_token: None,
-            };
-            if let Err(err) = offer.validate() {
-                set_error(app, Page::ReZume, err.to_string());
-            } else {
-                clear_error_for(app, Page::ReZume);
-                let id = offer.offer_id;
-                app.phase4.rezume_offers.insert(0, offer);
-                app.phase4.selected_rezume_offer = Some(id);
-            }
+            stage_local_rezume_offer(app);
         }
         _ => {}
+    }
+}
+
+fn stage_local_rezume_offer(app: &mut KonnextApp) {
+    let url = app.phase4.rezume_url_draft.trim().to_string();
+    let is_yt = url.to_ascii_lowercase().contains("youtube.com")
+        || url.to_ascii_lowercase().contains("youtu.be");
+    let offer = ReZumeOffer {
+        offer_id: Uuid::new_v4(),
+        kind: if is_yt {
+            ReZumeKind::YouTubeVideo { position_secs: 90 }
+        } else {
+            ReZumeKind::BrowserTab
+        },
+        app_name: "Browser".to_string(),
+        title: "Staged ReZume Handoff".to_string(),
+        url: Some(url),
+        doc_path: None,
+        live_edit_port: None,
+        live_edit_cert_fp: None,
+        live_edit_token: None,
+    };
+    if let Err(err) = offer.validate() {
+        set_error(app, Page::ReZume, err.to_string());
+    } else {
+        clear_error_for(app, Page::ReZume);
+        let id = offer.offer_id;
+        if let Some(peer) = app
+            .active_peer()
+            .filter(|p| app.connected.contains(&p.fingerprint))
+        {
+            let _ = app.engine.send(EngineCommand::SendReZumeOffer {
+                peer_fp: peer.fingerprint,
+                offer: offer.clone(),
+            });
+        }
+        app.phase4.rezume_offers.insert(0, offer);
+        app.phase4.selected_rezume_offer = Some(id);
     }
 }
 
@@ -1742,12 +1925,14 @@ fn update_phone_unlock(app: &mut KonnextApp, msg: &Phase4Msg) {
             let clamped = (*dbm).clamp(-127, 0);
             app.phase4.proximity_rssi_threshold_dbm = clamped;
             app.config.proximity_rssi_threshold_dbm = clamped;
+            send_proximity_config(app);
             save_app_config(app);
         }
         Phase4Msg::SetProximityGraceSecs(secs) => {
             let clamped = (*secs).clamp(1, 300);
             app.phase4.proximity_grace_secs = clamped;
             app.config.proximity_grace_secs = clamped;
+            send_proximity_config(app);
             save_app_config(app);
         }
         Phase4Msg::ProbeProximityRssi => {
@@ -1776,7 +1961,19 @@ fn update_phone_unlock(app: &mut KonnextApp, msg: &Phase4Msg) {
         Phase4Msg::ResolveBiometricChallenge { approved }
             if app.phase4.biometric_challenge.is_some() =>
         {
-            app.phase4.biometric_challenge = None;
+            if let Some(challenge) = app.phase4.biometric_challenge.take()
+                && challenge.requester_fp != app.identity_fp
+                && app.connected.contains(&challenge.requester_fp)
+            {
+                let _ = app
+                    .engine
+                    .send(EngineCommand::RespondBiometricUnlockChallenge {
+                        peer_fp: challenge.requester_fp,
+                        challenge,
+                        modality: app.phase4.biometric_modality,
+                        approved: *approved,
+                    });
+            }
             app.phase4.biometric_status = if *approved {
                 BiometricChallengeStatus::Unlocked
             } else {
@@ -1814,6 +2011,15 @@ fn apply_rssi_sample(app: &mut KonnextApp, rssi_dbm: i16) {
     } else {
         app.phase4.proximity_state = ProximityState::InRange;
     }
+    if let Some(peer) = app
+        .active_peer()
+        .filter(|p| app.connected.contains(&p.fingerprint))
+    {
+        let _ = app.engine.send(EngineCommand::RecordProximityRssi {
+            peer_fp: peer.fingerprint,
+            rssi_dbm: clamped,
+        });
+    }
 }
 
 fn trigger_biometric_challenge(app: &mut KonnextApp) {
@@ -1840,19 +2046,32 @@ fn trigger_biometric_challenge(app: &mut KonnextApp) {
     nonce[..16].copy_from_slice(Uuid::new_v4().as_bytes());
     nonce[16..].copy_from_slice(Uuid::new_v4().as_bytes());
     let now_ms = current_epoch_secs().saturating_mul(1000);
+    let reason = "Unlock desktop session via Konnext".to_string();
     let challenge = BiometricUnlockChallenge {
         challenge_id: Uuid::new_v4(),
         requester_fp: app.identity_fp,
         nonce,
         issued_at_ms: now_ms,
         expires_at_ms: now_ms.saturating_add(MAX_BIOMETRIC_CHALLENGE_TTL_MS.min(30_000)),
-        reason: "Unlock desktop session via Konnext".to_string(),
+        reason: reason.clone(),
     };
     if let Err(err) = challenge.validate() {
         set_error(app, Page::PhoneUnlock, err.to_string());
         return;
     }
     clear_error_for(app, Page::PhoneUnlock);
+    if let Some(peer) = app
+        .active_peer()
+        .filter(|p| app.connected.contains(&p.fingerprint))
+    {
+        let _ = app
+            .engine
+            .send(EngineCommand::SendBiometricUnlockChallenge {
+                peer_fp: peer.fingerprint,
+                ttl_ms: MAX_BIOMETRIC_CHALLENGE_TTL_MS.min(30_000),
+                reason,
+            });
+    }
     app.phase4.biometric_challenge = Some(challenge);
     app.phase4.biometric_status = BiometricChallengeStatus::Pending;
 }
@@ -1879,7 +2098,7 @@ fn update_airplay_smb(app: &mut KonnextApp, msg: Phase4Msg) {
         Phase4Msg::SetAirPlayPin(pin) => {
             let invalid = app.phase4.airplay_pin_required
                 && (pin.len() != 4 || !pin.chars().all(|c| c.is_ascii_digit()));
-            app.phase4.airplay_pin_draft.set(pin);
+            app.phase4.airplay_pin_draft.set(pin.clone());
             if invalid {
                 set_error(
                     app,
@@ -1888,6 +2107,11 @@ fn update_airplay_smb(app: &mut KonnextApp, msg: Phase4Msg) {
                 );
             } else {
                 clear_error_for(app, Page::AirPlaySmb);
+                if app.phase4.airplay_pin_required {
+                    let _ = app
+                        .engine
+                        .send(EngineCommand::SetAirPlayPin { pin: Some(pin) });
+                }
             }
         }
         Phase4Msg::ToggleAirPlayMirroringPreview(mirror) => {
@@ -1950,6 +2174,7 @@ fn update_iphone(app: &mut KonnextApp, msg: Phase4Msg) {
         Phase4Msg::SignAndStageIpa => sign_and_stage_ipa(app),
         Phase4Msg::RefreshIphoneUsbDevices => {
             app.phase4.usbmux_socket_ready = probe_usbmux_ready();
+            let _ = app.engine.send(EngineCommand::ProbeIphoneUsb);
             set_notice(
                 app,
                 Page::KonnextIphone,
@@ -2013,6 +2238,11 @@ fn sign_and_stage_ipa(app: &mut KonnextApp) {
     }
     clear_error_for(app, Page::KonnextIphone);
     app.phase4.ipa_now_epoch_secs = now_secs;
+    let _ = app.engine.send(EngineCommand::SignIphoneIpa {
+        bundle_id: next_status.bundle_id.clone(),
+        app_name: next_status.app_name.clone(),
+        auto_refresh: next_status.auto_refresh_enabled,
+    });
     app.phase4.ipa_status = next_status;
     set_notice(
         app,
@@ -2554,5 +2784,306 @@ pub const fn p4_t(locale: Locale, key: P4Key) -> &'static str {
         P4Key::ReZumeAccept => t(locale, TextKey::Accept),
         P4Key::ReZumeDecline => t(locale, TextKey::Decline),
         other => pick_p4(locale, *p4_row(other)),
+    }
+}
+
+pub(crate) fn apply_phase4_engine_event(
+    app: &mut KonnextApp,
+    event: EngineEvent,
+) -> Result<(), Box<EngineEvent>> {
+    let rem = match apply_phase4_mesh_deck_event(app, event) {
+        Ok(()) => return Ok(()),
+        Err(rem) => *rem,
+    };
+    let rem = match apply_phase4_rezume_event(app, rem) {
+        Ok(()) => return Ok(()),
+        Err(rem) => *rem,
+    };
+    let rem = match apply_phase4_daemon_unlock_event(app, rem) {
+        Ok(()) => return Ok(()),
+        Err(rem) => *rem,
+    };
+    apply_phase4_media_iphone_event(app, rem)
+}
+
+fn apply_phase4_mesh_deck_event(
+    app: &mut KonnextApp,
+    event: EngineEvent,
+) -> Result<(), Box<EngineEvent>> {
+    match event {
+        EngineEvent::MeshTopologyUpdated {
+            placements,
+            share_matrix,
+            ..
+        } => {
+            app.phase4.mesh_placements = placements;
+            app.phase4.mesh_share_cells = share_matrix;
+            Ok(())
+        }
+        EngineEvent::MeshClipboardRelayed { from_peer, relay } => {
+            set_notice(
+                app,
+                Page::MultiDevice,
+                format!(
+                    "Synced mesh clipboard from {} ({} bytes).",
+                    from_peer.device_id(),
+                    relay.text.len()
+                ),
+            );
+            Ok(())
+        }
+        EngineEvent::MeshNotificationRelayed { from_peer, relay } => {
+            set_notice(
+                app,
+                Page::MultiDevice,
+                format!(
+                    "Relayed notification '{}' from {}.",
+                    relay.title,
+                    from_peer.device_id()
+                ),
+            );
+            Ok(())
+        }
+        EngineEvent::MeshDedupStatsUpdated { suppressed, .. } => {
+            app.phase4.mesh_dedup_count = suppressed;
+            Ok(())
+        }
+        EngineEvent::MeshManagerAclUpdated { approved_managers } => {
+            app.phase4.mesh_managers = approved_managers.into_iter().collect();
+            Ok(())
+        }
+        EngineEvent::MeshManagerApprovalReceived {
+            from_peer,
+            approval,
+        } => {
+            if !app
+                .phase4
+                .mesh_pending_approvals
+                .iter()
+                .any(|a| a.request_id == approval.request_id)
+            {
+                app.phase4.mesh_pending_approvals.push(approval);
+            }
+            set_notice(
+                app,
+                Page::MultiDevice,
+                format!(
+                    "Verified signed mesh approval from {}.",
+                    from_peer.device_id()
+                ),
+            );
+            Ok(())
+        }
+        EngineEvent::WakeOnLanDispatched {
+            target_name,
+            bytes_sent,
+            ..
+        } => {
+            set_notice(
+                app,
+                Page::MultiDevice,
+                format!("Sent Wake-on-LAN magic packet ({bytes_sent} bytes) for {target_name}."),
+            );
+            Ok(())
+        }
+        EngineEvent::DeckTelemetryUpdated { snapshot } => {
+            app.phase4.active_deck_preset = snapshot.preset;
+            app.phase4.deck_telemetry = snapshot;
+            Ok(())
+        }
+        EngineEvent::DeckActionReceived { action, .. } => {
+            app.phase4.active_deck_preset = action.preset;
+            app.phase4.deck_invoke_count = app.phase4.deck_invoke_count.saturating_add(1);
+            Ok(())
+        }
+        other => Err(Box::new(other)),
+    }
+}
+
+fn apply_phase4_rezume_event(
+    app: &mut KonnextApp,
+    event: EngineEvent,
+) -> Result<(), Box<EngineEvent>> {
+    match event {
+        EngineEvent::ReZumeOfferReceived {
+            from_peer, offer, ..
+        } => {
+            let id = offer.offer_id;
+            app.phase4.rezume_offer_peers.insert(id, from_peer);
+            app.phase4.rezume_offers.retain(|o| o.offer_id != id);
+            app.phase4.rezume_offers.insert(0, offer);
+            app.phase4.selected_rezume_offer.get_or_insert(id);
+            Ok(())
+        }
+        EngineEvent::ReZumeDecisionReceived { decision, .. } => {
+            app.phase4.rezume_decisions.push(decision);
+            Ok(())
+        }
+        EngineEvent::ReZumeLiveEditStarted { offer } => {
+            app.phase4.rezume_live_edit_enabled = true;
+            if let Some(port) = offer.live_edit_port {
+                app.phase4.rezume_live_edit_port = port;
+            }
+            if let Some(fp) = offer.live_edit_cert_fp {
+                app.phase4.rezume_live_edit_cert_fp = Some(fp);
+            }
+            if let Some(tok) = offer.live_edit_token {
+                app.phase4.rezume_live_edit_token_masked =
+                    format!("Bearer •••••••••••• ({} chars)", tok.len());
+                app.phase4.rezume_live_edit_token.set(tok);
+            }
+            Ok(())
+        }
+        EngineEvent::ReZumeLiveEditStopped { .. } => {
+            app.phase4.rezume_live_edit_enabled = false;
+            Ok(())
+        }
+        EngineEvent::ReZumeCandidatesUpdated { windows } => {
+            app.phase4.rezume_windows = windows
+                .into_iter()
+                .map(|w| AppWindowInfo {
+                    window_id: w.window_id,
+                    app_name: w.app_name,
+                    title: w.title,
+                    monitor_id: w.monitor_id,
+                    x: 0,
+                    y: 0,
+                    width: 1280,
+                    height: 720,
+                })
+                .collect();
+            if app.phase4.selected_rezume_window_id.is_none() {
+                app.phase4.selected_rezume_window_id =
+                    app.phase4.rezume_windows.first().map(|w| w.window_id);
+            }
+            Ok(())
+        }
+        other => Err(Box::new(other)),
+    }
+}
+
+fn apply_phase4_daemon_unlock_event(
+    app: &mut KonnextApp,
+    event: EngineEvent,
+) -> Result<(), Box<EngineEvent>> {
+    match event {
+        EngineEvent::DaemonStatusUpdated {
+            mode,
+            socket_ready,
+            ipc_reachable,
+            detail,
+        } => {
+            app.phase4.daemon_mode = mode;
+            app.config.daemon_mode = mode;
+            app.phase4.daemon_socket_ready = socket_ready || ipc_reachable;
+            refresh_daemon_readiness(app);
+            set_notice(app, Page::LoginAdmin, detail);
+            Ok(())
+        }
+        EngineEvent::ProximityLockUpdated { signal, locked, .. } => {
+            app.phase4.proximity_live_rssi_dbm = Some(signal.rssi_dbm);
+            app.phase4.proximity_state = if !app.phase4.proximity_lock_enabled {
+                ProximityState::Disabled
+            } else if locked {
+                ProximityState::Locked
+            } else if signal.rssi_dbm < signal.threshold_dbm {
+                ProximityState::GraceCountdown {
+                    secs_left: signal.grace_secs,
+                }
+            } else {
+                ProximityState::InRange
+            };
+            Ok(())
+        }
+        EngineEvent::BiometricChallengeIssued { challenge, .. }
+        | EngineEvent::BiometricChallengeReceived { challenge, .. } => {
+            app.phase4.biometric_challenge = Some(challenge);
+            app.phase4.biometric_status = BiometricChallengeStatus::Pending;
+            Ok(())
+        }
+        EngineEvent::BiometricUnlockVerified { .. } => {
+            app.phase4.biometric_challenge = None;
+            app.phase4.biometric_status = BiometricChallengeStatus::Unlocked;
+            Ok(())
+        }
+        EngineEvent::BiometricUnlockRejected { reason, .. } => {
+            app.phase4.biometric_challenge = None;
+            app.phase4.biometric_status = BiometricChallengeStatus::Denied(reason);
+            Ok(())
+        }
+        other => Err(Box::new(other)),
+    }
+}
+
+fn apply_phase4_media_iphone_event(
+    app: &mut KonnextApp,
+    event: EngineEvent,
+) -> Result<(), Box<EngineEvent>> {
+    match event {
+        EngineEvent::AirPlayStatusUpdated { status } => {
+            app.phase4.airplay_receiver_enabled = status.active;
+            app.config.airplay_receiver_enabled = status.active;
+            app.phase4.airplay_status = status;
+            Ok(())
+        }
+        EngineEvent::SmbShareStatusUpdated { offer, .. } => {
+            if let Some(o) = offer {
+                app.phase4.smb_share_enabled = o.active;
+                app.config.smb_share_enabled = o.active;
+                app.phase4.smb_offer = o;
+            } else {
+                app.phase4.smb_share_enabled = false;
+                app.config.smb_share_enabled = false;
+                app.phase4.smb_offer.active = false;
+            }
+            Ok(())
+        }
+        EngineEvent::RemoteSmbShareOfferReceived { from_peer, offer } => {
+            set_notice(
+                app,
+                Page::AirPlaySmb,
+                format!(
+                    "Peer {} offered SMB share '{}' on port {}.",
+                    from_peer.device_id(),
+                    offer.share_name,
+                    offer.port
+                ),
+            );
+            Ok(())
+        }
+        EngineEvent::RemoteAirPlayStatusReceived { from_peer, status } => {
+            set_notice(
+                app,
+                Page::AirPlaySmb,
+                format!(
+                    "Peer {} AirPlay '{}' active={}.",
+                    from_peer.device_id(),
+                    status.receiver_name,
+                    status.active
+                ),
+            );
+            Ok(())
+        }
+        EngineEvent::RemoteIphoneUsbOfferReceived { offer, .. } => {
+            app.phase4
+                .iphone_usb_devices
+                .retain(|d| d.session_id != offer.session_id);
+            app.phase4.iphone_usb_devices.push(offer);
+            Ok(())
+        }
+        EngineEvent::IphoneUsbDevicesUpdated {
+            usbmux_ready,
+            devices,
+        } => {
+            app.phase4.usbmux_socket_ready = usbmux_ready;
+            app.phase4.iphone_usb_devices = devices;
+            Ok(())
+        }
+        EngineEvent::IpaProvisionStatusUpdated { status } => {
+            app.phase4.ipa_auto_refresh_enabled = status.auto_refresh_enabled;
+            app.phase4.ipa_status = status;
+            Ok(())
+        }
+        other => Err(Box::new(other)),
     }
 }

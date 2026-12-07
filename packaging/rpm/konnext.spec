@@ -44,10 +44,11 @@ EOF
 fi
 
 %build
-cargo build --release --offline --locked -p konnext-desktop
+cargo build --release --offline --locked -p konnext-desktop -p konnextd
 
 %install
 install -Dm755 target/release/konnext %{buildroot}%{_bindir}/konnext
+install -Dm755 target/release/konnextd %{buildroot}%{_bindir}/konnextd
 install -Dm644 packaging/linux/org.konnext.Konnext.desktop %{buildroot}%{_datadir}/applications/org.konnext.Konnext.desktop
 install -Dm644 packaging/linux/org.konnext.Konnext.metainfo.xml %{buildroot}%{_datadir}/metainfo/org.konnext.Konnext.metainfo.xml
 install -Dm644 packaging/icons/org.konnext.Konnext.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/org.konnext.Konnext.svg
@@ -61,6 +62,7 @@ appstreamcli validate --no-net %{buildroot}%{_datadir}/metainfo/org.konnext.Konn
 %files
 %license LICENSE
 %{_bindir}/konnext
+%{_bindir}/konnextd
 %{_datadir}/applications/org.konnext.Konnext.desktop
 %{_datadir}/metainfo/org.konnext.Konnext.metainfo.xml
 %{_datadir}/icons/hicolor/scalable/apps/org.konnext.Konnext.svg

@@ -29,6 +29,10 @@ impl PeerSessionInfo {
 pub trait PeerTransport: Send + Sync {
     fn info(&self) -> &PeerSessionInfo;
 
+    fn peer_cert_der(&self) -> Option<&[u8]> {
+        None
+    }
+
     fn transport_kind(&self) -> TransportKind {
         TransportKind::QuicLan
     }

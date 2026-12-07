@@ -2,7 +2,7 @@
 
 - **App ID:** `org.konnext.Konnext` (binary `konnext`, daemon `konnextd`)
 - **Repository:** `aka-0x4C3DD/konnext` (`GPL-3.0-or-later`, Rust Edition `2024`, Rust & Cargo latest stable `1.100`)
-- **Active Plan & Roadmap:** [docs/plan.md](docs/plan.md) (7 phases targeting TwinDesk v3.3.2 parity excluding Web & legacy Electron wire interop: Phase 0 ✓ → Phase 1 ✓ → Phase 2 ✓ → Phase 2.5 ✓ → Phase 3 ✓ → CI/CD Hardening ✓ → Phase 4 next (Mesh/Full-KVM/AirPlay/SMB/iOS-Signer) → Phase 5 Release Distribution)
+- **Active Plan & Roadmap:** [docs/plan.md](docs/plan.md) (7 phases targeting TwinDesk v3.3.2 parity excluding Web & legacy Electron wire interop: Phase 0 ✓ → Phase 1 ✓ → Phase 2 ✓ → Phase 2.5 ✓ → Phase 3 ✓ → CI/CD Hardening ✓ → Contributor Docs/Diagnostics ✓ → Phase 4 ✓ (`feat/phase-4-mesh-pro-extras`, 33 desktop/phone views, `crates/konnextd`, `--portable` CLI) → Phase 5 next (`feat/phase-5-release-distribution`))
 
 ## Agent Skill and Tool Usage
 

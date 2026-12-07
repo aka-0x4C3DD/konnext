@@ -1676,7 +1676,9 @@ fn apply_engine_event(app: &mut KonnextApp, ev: EngineEvent) -> Task<Message> {
         other => match crate::app_phone::apply_phone_engine_event(app, other) {
             Ok(task) => return task,
             Err(rem) => {
-                let _ = apply_phase2_engine_event(app, *rem);
+                if let Err(rem2) = crate::app_phase4::apply_phase4_engine_event(app, *rem) {
+                    let _ = apply_phase2_engine_event(app, *rem2);
+                }
             }
         },
     }

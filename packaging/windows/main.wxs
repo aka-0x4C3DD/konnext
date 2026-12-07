@@ -15,11 +15,15 @@
         <Component Id="KonnextExe" Guid="*">
           <File Id="konnext.exe" Source="$(var.BinPath)" KeyPath="yes" />
         </Component>
+        <Component Id="KonnextDaemonExe" Guid="*">
+          <File Id="konnextd.exe" Source="$(var.DaemonBinPath)" KeyPath="yes" />
+        </Component>
       </Directory>
     </StandardDirectory>
 
     <Feature Id="Main" Title="Konnext" Level="1">
       <ComponentRef Id="KonnextExe" />
+      <ComponentRef Id="KonnextDaemonExe" />
     </Feature>
   </Package>
 </Wix>

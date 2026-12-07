@@ -12,7 +12,7 @@
 Konnext connects your computers, phones, tablets, and TVs into a single local or mesh workspace without cloud accounts or telemetry servers. It pairs devices via **SPAKE2 + 6-digit SAS / QR** over pinned **Ed25519 mutual-TLS QUIC** (`UDP 47900`), **mDNS-SD** (`_konnext._udp.local.` / `UDP 47901`), **BLE GATT**, and **Wi-Fi Direct**, while adapting natively to each host operating system.
 
 > [!NOTE]
-> Konnext targets feature parity with TwinDesk v3.3.2 across 30 desktop, phone, mobile, and TV modules while deliberately excluding **Konnext Web** and legacy Electron/WebRTC wire protocols. Phases 0–3 and CI/CD hardening are complete; Phase 4 (`konnextd`, Mesh, Deck, ReZume, AirPlay/SMB, iOS signer) is next in [docs/plan.md](docs/plan.md).
+> Konnext targets feature parity with TwinDesk v3.3.2 across 30 desktop, phone, mobile, and TV modules while deliberately excluding **Konnext Web** and legacy Electron/WebRTC wire protocols. Phases 0–4, CI/CD hardening, and contributor/redaction pipelines are complete; Phase 5 (`feat/phase-5-release-distribution`) is next in [docs/plan.md](docs/plan.md).
 
 ---
 
@@ -36,6 +36,7 @@ cargo run -p konnext-desktop
 | `--notify <title> [body]` | Sends a native task-alert notification through the running Konnext IPC socket |
 | `--send [--peer <fingerprint>] [--] <path>...` | Queues or immediately sends file(s) to a paired peer over local IPC |
 | `--config-dir <path>` | Overrides the default OS configuration and state directory |
+| `--portable` | Stores config/logs/state in `<exe_dir>/konnext-portable-data` (also auto-detected via `*-portable*` executable stem or `konnext-portable.marker`) |
 | `--port <u16>` | Overrides the default QUIC listening port (`47900`) |
 
 ---
@@ -80,7 +81,8 @@ All UIs ship full **7-language localization** (`en`, `de`, `es`, `pt-BR`, `ru`, 
 | [`crates/konnext-net`](crates/konnext-net/Cargo.toml) | QUIC (`quinn` + `rustls`), mDNS-SD, BLE GATT, Wi-Fi Direct, `OffNetSession`, parallel BLAKE3 streams, WebDAV/SFTP, PhoneNet, USB `adb`/HID |
 | [`crates/konnext-platform`](crates/konnext-platform/Cargo.toml) | OS keystore, desktop theme detection, concealed & AEAD persistent clipboard, KVM/display/screen/audio/camera/PTY/FUSE/Trash adapters, rolling logs, TLS updater, safe OS opener |
 | [`crates/konnext-core`](crates/konnext-core/Cargo.toml) | Pairing store, 2D `LayoutMap`, stateful modifier mapper, clipboard/OTP/notifications/Drop/Shelf/Drive/Mount/AV/PTY engines, Phone session & Photo Backup, 7-locale `i18n` |
-| [`crates/konnext-desktop`](crates/konnext-desktop/Cargo.toml) | Desktop `konnext` binary & `iced 0.14` multi-window UI (26 desktop/phone views + `Ctrl/Cmd+K` quick search) |
+| [`crates/konnext-desktop`](crates/konnext-desktop/Cargo.toml) | Desktop `konnext` binary & `iced 0.14` multi-window UI (33 desktop/phone views + `Ctrl/Cmd+K` quick search) |
+| [`crates/konnextd`](crates/konnextd/Cargo.toml) | Full-KVM `konnextd` login/UAC/greeter & biometric unlock system daemon (`blake3::keyed_hash` IPC) |
 | [`crates/konnext-mobile`](crates/konnext-mobile/Cargo.toml) | `slint 1.19.1` mobile/tablet application UI (Material 3 & Cupertino) |
 | [`crates/konnext-tv`](crates/konnext-tv/Cargo.toml) | `slint 1.19.1` 10-foot Android TV D-pad UI |
 | [`crates/konnext-mobile-bridge`](crates/konnext-mobile-bridge/Cargo.toml) | Shared Rust FFI bridge (`cdylib` / `staticlib` / `rlib`) exporting Kotlin JNI and Swift UniFFI bindings |

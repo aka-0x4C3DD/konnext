@@ -45,7 +45,19 @@ Konnext renders via `iced 0.14` (desktop) and `slint 1.19` (mobile/TV) while ada
 | Mirror phone display & zoom/touch comfortably | **Phone Screen** (Desktop Phone Scope) | Can I view, tap, and pinch-zoom my phone screen (`1.0x–5.0x`) from my desk? | Start mirror / Pinch-Zoom touchpad / Tap & swipe |
 | Pop out phone apps, push APKs, & pair wireless `adb` | **Phone Apps** (Desktop Phone Scope) | Which apps can open in an OS window, install via APK push, or pair wirelessly? | Pop out OS Window / Push BLAKE3 APK / Pair `adb` (`ip:port` + 6-digit code) |
 | Pair, tunnel internet, & manage desk peers on the go | **Konnext Mobile (`konnext-mobile` — Material 3 / Cupertino)** | Is my phone or tablet paired safely, tunneling via PhoneNet, or backing up albums? | Pair QR/SAS / Toggle PhoneNet / Touchpad Pinch-Zoom / Start Photo Backup |
-| Receive desk screens, files, & cursor control on TV | **Konnext TV (`konnext-tv` — Android TV)** | What screen or file shelf is on my TV right now and where is D-pad focus? | Navigate via D-pad / View Screen / Accept File Shelf / Pair QR+SAS |
+| Navigate via D-pad & view desk streams/files on TV | **Konnext TV (`konnext-tv` — Android TV)** | What screen or file shelf is on my TV right now and where is D-pad focus? | Navigate via D-pad / View Screen / Accept File Shelf / Pair QR+SAS |
+
+### Phase 4 Desktop Screens (`Multi-device`, `Deck`, `ReZume`, `Login & admin`/`UAC`, `Phone unlock`, `AirPlay & SMB`, `Konnext iPhone`)
+
+| User Job | Screen / App | The Screen's One Question | Primary Action |
+|---|---|---|---|
+| Arrange up to 10 mesh screens, matrix shares, & wake sleeping PCs | **Multi-device** (`Mesh` Global) | Which mesh peers share screens/clipboard/power and who manages them? | Snap Screen Map / Toggle Matrix / Approve Manager / Wake-on-LAN |
+| Control media, dev CI/agents/quotas, OBS, & brightness/mixer from one pad | **Deck** (Computer Scope) | Which preset pad and live telemetry/OBS controls do I need right now? | Switch Preset / Apply Layout Space / Trigger Tile / Control OBS |
+| Hand off browser tabs, timestamped YouTube videos, & live documents | **ReZume** (Computer Scope) | What tab, video, or TLS-WebDAV document can I pick up seamlessly? | Stage Offer / Accept or Decline Preview / Select Window / Live Edit |
+| Configure `konnextd` system service elevation & portable mode status | **Login & admin / UAC** (Computer Scope) | Is `konnextd` authorized for login/greeter/UAC control or running Portable? | Select `Off` / `Simple` / `SystemWide` / Probe IPC & Readiness |
+| Lock automatically when walking away & unlock via phone biometrics | **Phone unlock** (Computer Scope) | Is my phone within BLE RSSI range and ready to verify biometric unlock? | Configure Proximity RSSI & Grace / Send Challenge / Approve or Deny |
+| Receive AirPlay mirroring/audio & expose sandboxed SMB2 shares to iOS | **AirPlay & SMB** (Computer Scope) | Are AirPlay streaming and local SMB2 shares active with PIN/token security? | Toggle AirPlay / Set 4-digit PIN / Toggle SMB / Regenerate Password |
+| Sideload `.ipa` builds on free Apple ID & relay USB iPhone screen/touch | **Konnext iPhone** (Computer Scope) | Is my iPhone connected over `usbmuxd` or ready for 7-day IPA signing? | Sign & Stage IPA / Probe USB Devices / Toggle USB Stream & Mesh Share |
 
 ---
 

@@ -391,7 +391,7 @@ jobs:
           fi
           printf '%s\n' "$perms"
           for forbidden in SEND_SMS READ_SMS READ_CALL_LOG REQUEST_INSTALL_PACKAGES BIND_ACCESSIBILITY_SERVICE; do
-            if printf '%s\n' "$perms" | grep -q "$forbidden"; then
+            if grep -q "$forbidden" <<< "$perms"; then
               echo "Disallowed permission '$forbidden' found in standard APK!" >&2
               exit 1
             fi

@@ -100,11 +100,13 @@ jobs:
           fi
       - name: Build release binary
         run: >-
-          cargo build --release --target ${{ matrix.target }} -p konnext-desktop
+          cargo build --release --target ${{ matrix.target }} -p konnext-desktop -p konnextd
       - name: Package tarball
         run: |
           mkdir -p dist "stage/${{ env.BIN_NAME }}/icons"
           cp "target/${{ matrix.target }}/release/${{ env.BIN_NAME }}" \
+            "stage/${{ env.BIN_NAME }}/"
+          cp "target/${{ matrix.target }}/release/konnextd" \
             "stage/${{ env.BIN_NAME }}/"
           cp LICENSE \
             "packaging/linux/${{ env.APP_ID }}.desktop" \
@@ -132,6 +134,8 @@ jobs:
             AppDir/usr/share/icons/hicolor/512x512/apps
           cp "target/${{ matrix.target }}/release/${{ env.BIN_NAME }}" \
             "AppDir/usr/bin/${{ env.BIN_NAME }}"
+          cp "target/${{ matrix.target }}/release/konnextd" \
+            "AppDir/usr/bin/konnextd"
           ln -sf "usr/bin/${{ env.BIN_NAME }}" AppDir/AppRun
           cp "packaging/linux/${{ env.APP_ID }}.desktop" \
             "AppDir/${{ env.APP_ID }}.desktop"
@@ -294,16 +298,22 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
       - run: >-
-          cargo build --release --target ${{ matrix.target }} -p konnext-desktop
+          cargo build --release --target ${{ matrix.target }} -p konnext-desktop -p konnextd
       - name: Package portable .zip
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           $bin = "target/${{ matrix.target }}/release/konnext.exe"
+          $daemonBin = "target/${{ matrix.target }}/release/konnextd.exe"
           $zip = "dist/konnext-windows-${{ matrix.arch }}.zip"
-          Compress-Archive -Path $bin,"LICENSE" -DestinationPath $zip -Force
+          Compress-Archive -Path $bin,$daemonBin,"LICENSE" -DestinationPath $zip -Force
           if (-not (Test-Path $zip) -or (Get-Item $zip).Length -le 0) {
             throw "Missing or empty ZIP artifact: $zip"
+          }
+          $portable = "dist/konnext-portable-windows-${{ matrix.arch }}.exe"
+          Copy-Item -Path $bin -Destination $portable -Force
+          if (-not (Test-Path $portable) -or (Get-Item $portable).Length -le 0) {
+            throw "Missing or empty portable EXE artifact: $portable"
           }
       - name: Build .msi (WiX 7.0.1)
         shell: pwsh
@@ -315,10 +325,12 @@ jobs:
           }
           wix eula accept wix7
           $bin = "target/${{ matrix.target }}/release/konnext.exe"
+          $daemonBin = "target/${{ matrix.target }}/release/konnextd.exe"
           $msi = "dist/konnext-windows-${{ matrix.arch }}.msi"
           wix build packaging/windows/main.wxs `
             -arch ${{ matrix.wix_arch }} `
             -d BinPath=$bin `
+            -d DaemonBinPath=$daemonBin `
             -d IconPath=packaging/icons/org.konnext.Konnext.ico `
             -o $msi
           if (-not (Test-Path $msi) -or (Get-Item $msi).Length -le 0) {
@@ -343,8 +355,8 @@ jobs:
       - name: Build Universal binary, sign, and verify .dmg
         run: |
           export MACOSX_DEPLOYMENT_TARGET=13.0
-          cargo build --release --target aarch64-apple-darwin -p konnext-desktop
-          cargo build --release --target x86_64-apple-darwin -p konnext-desktop
+          cargo build --release --target aarch64-apple-darwin -p konnext-desktop -p konnextd
+          cargo build --release --target x86_64-apple-darwin -p konnext-desktop -p konnextd
           mkdir -p \
             dist \
             stage/Konnext.app/Contents/MacOS \
@@ -352,15 +364,23 @@ jobs:
           lipo -create -output stage/Konnext.app/Contents/MacOS/konnext \
             target/aarch64-apple-darwin/release/konnext \
             target/x86_64-apple-darwin/release/konnext
+          lipo -create -output stage/Konnext.app/Contents/MacOS/konnextd \
+            target/aarch64-apple-darwin/release/konnextd \
+            target/x86_64-apple-darwin/release/konnextd
           cp packaging/macos/Info.plist stage/Konnext.app/Contents/Info.plist
           cp packaging/icons/Konnext.icns stage/Konnext.app/Contents/Resources/Konnext.icns
+          codesign --force --sign - stage/Konnext.app/Contents/MacOS/konnextd
           codesign --force --sign - stage/Konnext.app
 
           archs="$(lipo -archs stage/Konnext.app/Contents/MacOS/konnext)"
           echo "Universal binary archs: $archs"
-          printf '%s\n' "$archs" | grep -q x86_64
-          printf '%s\n' "$archs" | grep -q arm64
-          otool -l stage/Konnext.app/Contents/MacOS/konnext | grep -q "minos 13.0"
+          grep -q x86_64 <<< "$archs"
+          grep -q arm64 <<< "$archs"
+          daemon_archs="$(lipo -archs stage/Konnext.app/Contents/MacOS/konnextd)"
+          echo "Universal daemon archs: $daemon_archs"
+          grep -q x86_64 <<< "$daemon_archs"
+          grep -q arm64 <<< "$daemon_archs"
+          grep -q "minos 13.0" < <(otool -l stage/Konnext.app/Contents/MacOS/konnext)
           codesign --verify --strict stage/Konnext.app
 
           tar -C stage -czf dist/konnext-macos-universal.tar.gz Konnext.app
@@ -514,7 +534,7 @@ jobs:
           test -s "$std_apk"
           apk_listing="$(unzip -l "$std_apk")"
           for abi in arm64-v8a armeabi-v7a x86_64; do
-            printf '%s\n' "$apk_listing" | grep -q "lib/$abi/libkonnext_mobile_bridge.so" || {
+            grep -q "lib/$abi/libkonnext_mobile_bridge.so" <<< "$apk_listing" || {
               echo "Missing lib/$abi/libkonnext_mobile_bridge.so in $std_apk" >&2
               exit 1
             }
